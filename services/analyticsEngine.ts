@@ -149,6 +149,53 @@ export interface ProductOperationGroup {
   machines: ProductOperationMachineRow[];
 }
 
+export interface ProductCategoryMachineRow {
+  line: string;
+  machineId: string;
+  machineName: string;
+  machineCategory: string;
+  isTempMachine: boolean;
+  operations: string[];
+  operation: string;
+  runsCount: number;
+  splitRunsCount: number;
+  runNos: number[];
+  hasMergedDt: boolean;
+  stdOutput: number;
+  actualOutput: number;
+  rework: number;
+  goodOutput: number;
+  overtimeMinutes: number;
+  downtimeMinutes: number;
+  breakdownTotals: BreakdownTotals;
+  availabilityPct: number;
+  planAchievementPct: number;
+  qualityPct: number;
+  oeePct: number;
+  metrics: OeeMetrics;
+  minSrNo: number;
+}
+
+export interface ProductCategoryGroup {
+  categoryKey: string;
+  categoryName: string;
+  machinesCount: number;
+  runsCount: number;
+  splitRunsCount: number;
+  stdOutput: number;
+  actualOutput: number;
+  rework: number;
+  goodOutput: number;
+  overtimeMinutes: number;
+  downtimeMinutes: number;
+  availabilityPct: number;
+  planAchievementPct: number;
+  qualityPct: number;
+  oeePct: number;
+  metrics: OeeMetrics;
+  machines: ProductCategoryMachineRow[];
+}
+
 export interface ProductMatrixItem {
   productKey: string;
   productName: string;
@@ -157,6 +204,7 @@ export interface ProductMatrixItem {
   lines: string[];
   matrix: ProductMatrixRow[];
   operationGroups: ProductOperationGroup[];
+  categoryGroups: ProductCategoryGroup[];
   preQcProduction: number;
   finishedProduction: number; // Kept for backwards-compatibility aliased to preQcProduction
   dailyPreQcProduction: Record<string, number>;
@@ -647,14 +695,202 @@ export function buildProductOperationGroups(
   return operationGroups;
 }
 
+export interface MachineCategoryLookup {
+  byId: Map<string, string>;
+  byName: Map<string, string>;
+}
+
+export function buildMachineCategoryLookup(
+  machines?: MachineMaster[]
+): MachineCategoryLookup {
+  const byId = new Map<string, string>();
+  const byName = new Map<string, string>();
+  if (!machines || machines.length === 0) {
+    return { byId, byName };
+  }
+  for (const m of machines) {
+    const category = (m.type || "").trim();
+    if (!category) continue;
+    const idKey = (m.id || "").trim();
+    const nameKey = (m.name || "").trim().toLowerCase();
+    if (idKey && !byId.has(idKey)) byId.set(idKey, category);
+    if (nameKey && !byName.has(nameKey)) byName.set(nameKey, category);
+  }
+  return { byId, byName };
+}
+
+export function resolveMachineCategory(
+  row: { machineId?: string; machineName?: string; isTempMachine?: boolean },
+  lookup?: MachineCategoryLookup
+): string {
+  if (lookup) {
+    const idKey = (row.machineId || "").trim();
+    if (idKey && lookup.byId.has(idKey)) {
+      return lookup.byId.get(idKey)!;
+    }
+    const nameKey = (row.machineName || "").trim().toLowerCase();
+    if (nameKey && lookup.byName.has(nameKey)) {
+      return lookup.byName.get(nameKey)!;
+    }
+  }
+  return row.isTempMachine ? "Temp Machines" : "Uncategorized";
+}
+
+function getCategorySortRank(categoryName: string): number {
+  if (categoryName === "Temp Machines") return 1;
+  if (categoryName === "Uncategorized") return 2;
+  return 0;
+}
+
+function buildProductCategoryGroupsFromLookup(
+  productRows: EnrichedAnalyticsRow[],
+  lookup: MachineCategoryLookup
+): ProductCategoryGroup[] {
+  // 1. Group producing rows by resolved Machine Category (`public.machines.type`)
+  const catMap = new Map<
+    string,
+    { categoryName: string; rows: EnrichedAnalyticsRow[] }
+  >();
+
+  for (const r of productRows) {
+    const act = Number(r.actualOutput) || 0;
+    const rew = Number(r.rework) || 0;
+    if (act <= 0 && rew <= 0) continue;
+
+    const categoryName = resolveMachineCategory(r, lookup);
+    const categoryKey = categoryName.toLowerCase();
+    const entry = catMap.get(categoryKey) || { categoryName, rows: [] };
+    entry.rows.push(r);
+    catMap.set(categoryKey, entry);
+  }
+
+  const categoryGroups: ProductCategoryGroup[] = [];
+
+  for (const [categoryKey, { categoryName, rows: catRows }] of catMap.entries()) {
+    // 2. Sub-group by (line, machineId || machineName, isTempMachine)
+    const machineMap = new Map<string, EnrichedAnalyticsRow[]>();
+    for (const r of catRows) {
+      const line = r.line || "Line 1";
+      const mId = r.machineId || r.machineName || "Unknown";
+      const isTemp = Boolean(r.isTempMachine);
+      const subKey = `${line}__${mId}__${isTemp}`;
+      const list = machineMap.get(subKey) || [];
+      list.push(r);
+      machineMap.set(subKey, list);
+    }
+
+    const machines: ProductCategoryMachineRow[] = [];
+    for (const machineCatRows of machineMap.values()) {
+      const mMetrics = calculateOeeMetrics(machineCatRows);
+      if (mMetrics.totalActual <= 0 && mMetrics.totalRework <= 0) continue;
+
+      const s = machineCatRows[0];
+      const minSrNo = Math.min(
+        ...machineCatRows.map((r) => Number(r.srNo) || 9999)
+      );
+      const operations = Array.from(
+        new Set(
+          machineCatRows
+            .map((r) => (r.operation || "").trim())
+            .filter(Boolean)
+        )
+      );
+      const runNos = Array.from(
+        new Set(machineCatRows.map((r) => r.runNo || 1))
+      ).sort((a, b) => a - b);
+
+      machines.push({
+        line: s.line || "Line 1",
+        machineId: s.machineId || "",
+        machineName: s.machineName || s.machineId || "Unknown",
+        machineCategory: categoryName,
+        isTempMachine: machineCatRows.some((r) => r.isTempMachine),
+        operations,
+        operation: operations.join(" / ") || "-",
+        runsCount: machineCatRows.length,
+        splitRunsCount: machineCatRows.filter((r) => r.isSplitRun).length,
+        runNos,
+        hasMergedDt: machineCatRows.some((r) => Boolean(r.isMergedDt)),
+        stdOutput: mMetrics.totalStd,
+        actualOutput: mMetrics.totalActual,
+        rework: mMetrics.totalRework,
+        goodOutput: mMetrics.goodOutput,
+        overtimeMinutes: mMetrics.totalOvertimeMinutes,
+        downtimeMinutes: mMetrics.downtimeMinutes,
+        breakdownTotals: mMetrics.breakdownTotals,
+        availabilityPct: mMetrics.availabilityPct,
+        planAchievementPct: mMetrics.planAchievementPct,
+        qualityPct: mMetrics.qualityPct,
+        oeePct: mMetrics.oeePct,
+        metrics: mMetrics,
+        minSrNo,
+      });
+    }
+
+    if (machines.length === 0) continue;
+
+    // 3. Sort machines inside category by minSrNo ASC, line ASC, machineName ASC
+    machines.sort((a, b) => {
+      if (a.minSrNo !== b.minSrNo) return a.minSrNo - b.minSrNo;
+      const lineCmp = a.line.localeCompare(b.line);
+      if (lineCmp !== 0) return lineCmp;
+      return a.machineName.localeCompare(b.machineName);
+    });
+
+    const catMetrics = calculateOeeMetrics(catRows);
+
+    categoryGroups.push({
+      categoryKey,
+      categoryName,
+      machinesCount: machines.length,
+      runsCount: catMetrics.rowCount,
+      splitRunsCount: catMetrics.splitRunsCount,
+      stdOutput: catMetrics.totalStd,
+      actualOutput: catMetrics.totalActual,
+      rework: catMetrics.totalRework,
+      goodOutput: catMetrics.goodOutput,
+      overtimeMinutes: catMetrics.totalOvertimeMinutes,
+      downtimeMinutes: catMetrics.downtimeMinutes,
+      availabilityPct: catMetrics.availabilityPct,
+      planAchievementPct: catMetrics.planAchievementPct,
+      qualityPct: catMetrics.qualityPct,
+      oeePct: catMetrics.oeePct,
+      metrics: catMetrics,
+      machines,
+    });
+  }
+
+  // 4. Sort categoryGroups alphabetically ASC, putting Temp Machines and Uncategorized at the end
+  categoryGroups.sort((a, b) => {
+    const rankDiff =
+      getCategorySortRank(a.categoryName) - getCategorySortRank(b.categoryName);
+    if (rankDiff !== 0) return rankDiff;
+    return a.categoryName.localeCompare(b.categoryName);
+  });
+
+  return categoryGroups;
+}
+
+export function buildProductCategoryGroups(
+  productRows: EnrichedAnalyticsRow[],
+  machines?: MachineMaster[]
+): ProductCategoryGroup[] {
+  return buildProductCategoryGroupsFromLookup(
+    productRows,
+    buildMachineCategoryLookup(machines)
+  );
+}
+
 /**
  * Step 3A: Product-to-Line/Machine Traceability Matrix
  * Groups by Product (canonical itemName / itemId), returning overall OEE + Line & Machine Matrix Table.
  */
 export function buildProductLineMachineMatrix(
   enrichedRows: EnrichedAnalyticsRow[],
-  shiftItemTotals?: ShiftItemProductionRow[]
+  shiftItemTotals?: ShiftItemProductionRow[],
+  machines?: MachineMaster[]
 ): ProductMatrixItem[] {
+  const categoryLookup = buildMachineCategoryLookup(machines);
   const productMap = new Map<string, EnrichedAnalyticsRow[]>();
 
   for (const r of enrichedRows) {
@@ -774,6 +1010,10 @@ export function buildProductLineMachineMatrix(
 
     const qcMetrics = resolveProductQcMetrics(preQcProduction, hasLoggedProduction);
     const operationGroups = buildProductOperationGroups(rows);
+    const categoryGroups = buildProductCategoryGroupsFromLookup(
+      rows,
+      categoryLookup
+    );
 
     result.push({
       productKey: key,
@@ -783,6 +1023,7 @@ export function buildProductLineMachineMatrix(
       lines,
       matrix,
       operationGroups,
+      categoryGroups,
       preQcProduction,
       finishedProduction: preQcProduction,
       dailyPreQcProduction: dailyPreQc,
@@ -821,6 +1062,7 @@ export function buildProductLineMachineMatrix(
         lines,
         matrix: [],
         operationGroups: [],
+        categoryGroups: [],
         preQcProduction,
         finishedProduction: preQcProduction,
         dailyPreQcProduction: dailyPreQc,

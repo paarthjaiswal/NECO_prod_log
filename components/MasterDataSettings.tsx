@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   Sliders,
   Plus,
@@ -26,6 +26,7 @@ import {
 } from "@/types";
 import {
   upsertMachineMaster,
+  updateMachine,
   disableMachineMaster,
   upsertItemMaster,
   updateItemMaster,
@@ -105,6 +106,110 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
   const [newMachineType, setNewMachineType] = useState("VMC / CNC");
   const [newMachineLine, setNewMachineLine] = useState("Line 1");
   const [machineLineFilter, setMachineLineFilter] = useState("all");
+
+  // Edit Machine Modal state
+  const [editingMachine, setEditingMachine] = useState<MachineMaster | null>(null);
+  const [editMachineName, setEditMachineName] = useState<string>("");
+  const [editMachineCode, setEditMachineCode] = useState<string>("");
+  const [editMachineLine, setEditMachineLine] = useState<string>("Line 1");
+  const [editMachineType, setEditMachineType] = useState<string>("");
+  const [editMachineStatus, setEditMachineStatus] = useState<
+    "active" | "inactive" | "maintenance"
+  >("active");
+  const [editMachineSortOrder, setEditMachineSortOrder] = useState<string>("");
+  const [isSavingMachine, setIsSavingMachine] = useState<boolean>(false);
+
+  const machineCategoryOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const m of masterData.machines || []) {
+      const t = (m.type || "").trim();
+      if (t && !seen.has(t.toLowerCase())) {
+        seen.set(t.toLowerCase(), t);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [masterData.machines]);
+
+  useEffect(() => {
+    if (!editingMachine) return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && !isSavingMachine) {
+        setEditingMachine(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [editingMachine, isSavingMachine]);
+
+  const openEditMachineModal = (m: MachineMaster) => {
+    setEditingMachine(m);
+    setEditMachineName(m.name || "");
+    setEditMachineCode(m.code || "");
+    setEditMachineLine(m.line || lineOptions[0]?.name || "Line 1");
+    setEditMachineType(m.type || "");
+    const normStatus = (m.status || "").trim().toLowerCase();
+    setEditMachineStatus(
+      normStatus === "inactive" || normStatus === "maintenance"
+        ? normStatus
+        : "active"
+    );
+    setEditMachineSortOrder(
+      typeof m.sortOrder === "number" && Number.isFinite(m.sortOrder)
+        ? String(m.sortOrder)
+        : ""
+    );
+  };
+
+  const handleSaveMachineEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMachine || isSavingMachine) return;
+    const cleanName = editMachineName.trim();
+    const cleanCode = editMachineCode.trim();
+    if (!cleanName || !cleanCode) {
+      alert("Machine Name and Asset Code are required.");
+      return;
+    }
+
+    const parsedSort =
+      editMachineSortOrder.trim() === ""
+        ? undefined
+        : Number(editMachineSortOrder.trim());
+    if (parsedSort !== undefined && !Number.isFinite(parsedSort)) {
+      alert("Sort Order must be a valid number.");
+      return;
+    }
+
+    setIsSavingMachine(true);
+    try {
+      await runWithFeedback(
+        async () => {
+          const res = await updateMachine({
+            id: editingMachine.id,
+            name: cleanName,
+            code: cleanCode,
+            line: editMachineLine || lineOptions[0]?.name || "Line 1",
+            type: editMachineType.trim() || null,
+            status: editMachineStatus,
+            sortOrder: parsedSort,
+          });
+          if (!res.success) {
+            throw new Error(res.error || "Failed to update machine.");
+          }
+          await onRefreshMasterData();
+          setEditingMachine(null);
+          return res.data;
+        },
+        {
+          loadingMessage: "Updating machine details...",
+          successTitle: "Machine Updated",
+          successDetail: `Saved changes for "${cleanName}" (${cleanCode})`,
+          errorTitle: "Failed to Update Machine",
+        }
+      );
+    } finally {
+      setIsSavingMachine(false);
+    }
+  };
 
   const [newItemName, setNewItemName] = useState("");
   const [newItemCode, setNewItemCode] = useState("");
@@ -932,11 +1037,17 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  list="machine-category-options"
                   placeholder="e.g. CNC Turning, VMC"
                   value={newMachineType}
                   onChange={(e) => setNewMachineType(e.target.value)}
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
+                <datalist id="machine-category-options">
+                  {machineCategoryOptions.map((cat) => (
+                    <option key={cat} value={cat} />
+                  ))}
+                </datalist>
               </div>
             </div>
 
@@ -989,9 +1100,9 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   <th className="px-3 py-2.5">Machine Label</th>
                   <th className="px-3 py-2.5">Production Line</th>
                   <th className="px-3 py-2.5">Asset Code</th>
-                  <th className="px-3 py-2.5">Type</th>
+                  <th className="px-3 py-2.5">Category / Type</th>
                   <th className="px-3 py-2.5 text-center">Status</th>
-                  <th className="px-3 py-2.5 text-right w-20">Action</th>
+                  <th className="px-3 py-2.5 text-right w-24">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -1001,58 +1112,94 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                       machineLineFilter === "all" ||
                       (m.line || "Line 1") === machineLineFilter
                   )
-                  .map((m, idx) => (
-                    <tr key={m.id} className="hover:bg-slate-50">
-                      <td className="px-3 py-2 text-center font-mono font-bold text-slate-500">
-                        {idx + 1}
-                      </td>
-                      <td className="px-3 py-2 font-bold text-slate-900">
-                        {onOpenMachine ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenMachine({
-                                machineId: m.id,
-                                line: m.line,
-                                fromTab: "master",
-                              })
+                  .map((m, idx) => {
+                    const normStatus = (m.status || "active").trim().toLowerCase();
+                    const statusBadge =
+                      normStatus === "maintenance"
+                        ? {
+                            label: "Maintenance",
+                            cls: "bg-amber-100 text-amber-800",
+                          }
+                        : normStatus === "inactive"
+                          ? {
+                              label: "Inactive",
+                              cls: "bg-slate-200 text-slate-700",
                             }
-                            className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
-                            title={`Open ${m.name} in Operator Kiosk`}
+                          : {
+                              label: "Operational",
+                              cls: "bg-emerald-100 text-emerald-800",
+                            };
+
+                    return (
+                      <tr key={m.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 text-center font-mono font-bold text-slate-500">
+                          {idx + 1}
+                        </td>
+                        <td className="px-3 py-2 font-bold text-slate-900">
+                          {onOpenMachine ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenMachine({
+                                  machineId: m.id,
+                                  line: m.line,
+                                  fromTab: "master",
+                                })
+                              }
+                              className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
+                              title={`Open ${m.name} in Operator Kiosk`}
+                            >
+                              {m.name}
+                            </button>
+                          ) : (
+                            m.name
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-100 text-slate-800 border border-slate-200">
+                            {m.line || "Line 1"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-600">{m.code}</td>
+                        <td className="px-3 py-2 text-slate-600">
+                          {m.type?.trim() ? (
+                            m.type
+                          ) : (
+                            <span className="text-slate-400 italic">Uncategorized</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${statusBadge.cls}`}
                           >
-                            {m.name}
-                          </button>
-                        ) : (
-                          m.name
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-100 text-slate-800 border border-slate-200">
-                          {m.line || "Line 1"}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 font-mono text-slate-600">{m.code}</td>
-                      <td className="px-3 py-2 text-slate-600">
-                        {m.type || "CNC Machine"}
-                      </td>
-                      <td className="px-3 py-2 text-center">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                          Operational
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        {isAdmin && (
-                          <button
-                            onClick={() => handleDeleteMachine(m.id, m.name)}
-                            className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
-                            title="Delete machine"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                            {statusBadge.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditMachineModal(m)}
+                              className="p-1 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
+                              title={`Edit ${m.name}`}
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMachine(m.id, m.name)}
+                                className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                title="Delete machine"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>
@@ -2092,6 +2239,173 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </button>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Machine Modal */}
+      {editingMachine && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isSavingMachine) setEditingMachine(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Edit2 className="w-4 h-4 text-sky-400" />
+                  <span>Edit Machine Details</span>
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-0.5 font-mono">
+                  ID: {editingMachine.id} · Code: {editingMachine.code}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingMachine}
+                onClick={() => setEditingMachine(null)}
+                className="p-1 text-slate-400 hover:text-white rounded transition-colors cursor-pointer disabled:opacity-50"
+                title="Close (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveMachineEdit} className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Machine Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editMachineName}
+                    onChange={(e) => setEditMachineName(e.target.value)}
+                    placeholder="e.g. MAZAK-122"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                    required
+                    disabled={isSavingMachine}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Asset / Machine Code <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editMachineCode}
+                    onChange={(e) => setEditMachineCode(e.target.value)}
+                    placeholder="e.g. MZ-122"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none font-mono"
+                    required
+                    disabled={isSavingMachine}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Production Line
+                  </label>
+                  <select
+                    value={editMachineLine}
+                    onChange={(e) => setEditMachineLine(e.target.value)}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
+                    disabled={isSavingMachine}
+                  >
+                    {lineOptions.map((line) => (
+                      <option key={line.id} value={line.name}>
+                        {`${line.name}${line.description ? ` (${line.description})` : ""}`}
+                      </option>
+                    ))}
+                    {editMachineLine &&
+                      !lineOptions.some((l) => l.name === editMachineLine) && (
+                        <option value={editMachineLine}>{editMachineLine}</option>
+                      )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Equipment Category / Type
+                  </label>
+                  <input
+                    type="text"
+                    list="machine-category-options"
+                    value={editMachineType}
+                    onChange={(e) => setEditMachineType(e.target.value)}
+                    placeholder="e.g. VMC, CNC Turning, HMC"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                    disabled={isSavingMachine}
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Used to group machines by category in Analytics
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={editMachineStatus}
+                    onChange={(e) =>
+                      setEditMachineStatus(
+                        e.target.value as "active" | "inactive" | "maintenance"
+                      )
+                    }
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
+                    disabled={isSavingMachine}
+                  >
+                    <option value="active">Operational (active)</option>
+                    <option value="maintenance">Maintenance (maintenance)</option>
+                    <option value="inactive">Inactive (inactive)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Display Sort Order
+                  </label>
+                  <input
+                    type="number"
+                    value={editMachineSortOrder}
+                    onChange={(e) => setEditMachineSortOrder(e.target.value)}
+                    placeholder="e.g. 1"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none font-mono"
+                    disabled={isSavingMachine}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={isSavingMachine}
+                  onClick={() => setEditingMachine(null)}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isSavingMachine ||
+                    !editMachineName.trim() ||
+                    !editMachineCode.trim()
+                  }
+                  className="px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{isSavingMachine ? "Saving..." : "Save Changes"}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

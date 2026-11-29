@@ -1,11 +1,18 @@
 import * as XLSX from "xlsx-js-style";
-import { MachineShiftRow, MasterDataState, ItemProductionRollup, ShiftItemProductionRow } from "@/types";
+import {
+  MachineShiftRow,
+  MachineMaster,
+  MasterDataState,
+  ItemProductionRollup,
+  ShiftItemProductionRow,
+} from "@/types";
 import { calculateTotalBreakdown } from "@/services/storageService";
 import { INITIAL_MACHINES, PRODUCTION_LINES } from "@/data/initialData";
 import {
   computeAllocatedPlannedMinutes,
   calculateOeeMetrics,
   buildProductLineMachineMatrix,
+  buildProductCategoryGroups,
   groupByLine,
   groupByShift,
   groupByPeriod,
@@ -1976,11 +1983,15 @@ export interface ExportItemTraceabilityParams {
     splitOnly?: boolean;
   };
   shiftItemTotals?: ShiftItemProductionRow[];
+  viewMode?: "category" | "line_machine" | "operation";
   groupByOperation?: boolean;
+  machines?: MachineMaster[];
 }
 
 export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams): void {
   const { product, itemRows, activeFilters, groupByOperation = false } = params;
+  const effectiveViewMode: "category" | "line_machine" | "operation" =
+    params.viewMode ?? (groupByOperation ? "operation" : "line_machine");
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
 
@@ -1999,8 +2010,12 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     splitOnly: activeFilters.splitOnly,
   });
 
-  if (groupByOperation) {
+  if (effectiveViewMode === "category") {
+    metadataList.push({ label: "View Mode", value: "Grouped by Machine Category" });
+  } else if (effectiveViewMode === "operation") {
     metadataList.push({ label: "View Mode", value: "Grouped by Operation" });
+  } else {
+    metadataList.push({ label: "View Mode", value: "By Line & Machine" });
   }
 
   // --------------------------------------------------------------------------
@@ -2010,8 +2025,166 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
   let sheet1Rows: (string | number)[][];
   let sheet1Totals: (string | number)[];
   const dataMerges: Array<{ startRowIndex: number; endRowIndex: number; colIndex: number }> = [];
+  let sheet1RowStyleHints: Record<number, "group_header" | "group_subtotal"> | undefined;
 
-  if (groupByOperation && product.operationGroups && product.operationGroups.length > 0) {
+  const categoryGroups =
+    effectiveViewMode === "category"
+      ? product.categoryGroups && product.categoryGroups.length > 0
+        ? product.categoryGroups
+        : buildProductCategoryGroups(itemRows, params.machines)
+      : [];
+
+  if (effectiveViewMode === "category" && categoryGroups.length > 0) {
+    sheet1Headers = [
+      "Category",
+      "Line",
+      "Machine",
+      "Temp?",
+      "Operation",
+      "Split Runs",
+      "Runs",
+      "Std Output",
+      "Actual Output",
+      "Good Output",
+      "Rework",
+      "Plan %",
+      "OT (m)",
+      "NO/DISC",
+      "CHANGE",
+      "POWER",
+      "OPERATOR",
+      "BREAK DOWN",
+      "FIX/PROG",
+      "MISC.",
+      "Total BD (m)",
+      "Avail %",
+      "Qual %",
+      "OEE %",
+    ];
+
+    sheet1Rows = [];
+    sheet1RowStyleHints = {};
+
+    for (const group of categoryGroups) {
+      const headerIdx = sheet1Rows.length;
+      sheet1RowStyleHints[headerIdx] = "group_header";
+      sheet1Rows.push([
+        group.categoryName,
+        "—",
+        `${group.machinesCount} ${group.machinesCount === 1 ? "Machine" : "Machines"}`,
+        "—",
+        "—",
+        group.splitRunsCount > 0 ? `Split (${group.splitRunsCount})` : "—",
+        group.runsCount,
+        group.stdOutput,
+        group.actualOutput,
+        group.goodOutput,
+        group.rework,
+        `${group.planAchievementPct}%`,
+        group.overtimeMinutes,
+        group.metrics.breakdownTotals.noDisc,
+        group.metrics.breakdownTotals.change,
+        group.metrics.breakdownTotals.power,
+        group.metrics.breakdownTotals.operator,
+        group.metrics.breakdownTotals.machineBreakdown,
+        group.metrics.breakdownTotals.fixProgSettings,
+        group.metrics.breakdownTotals.miscellaneous,
+        group.downtimeMinutes,
+        `${group.availabilityPct}%`,
+        `${group.qualityPct}%`,
+        `${group.oeePct}%`,
+      ]);
+
+      for (const m of group.machines) {
+        sheet1Rows.push([
+          group.categoryName,
+          m.line,
+          m.machineName,
+          m.isTempMachine ? "TEMP" : "Perm",
+          m.operation,
+          m.splitRunsCount > 0 ? `Split (${m.runNos.join(",")})` : "1",
+          m.runsCount,
+          m.stdOutput,
+          m.actualOutput,
+          m.goodOutput,
+          m.rework,
+          `${m.planAchievementPct}%`,
+          m.overtimeMinutes,
+          m.breakdownTotals?.noDisc ?? 0,
+          m.breakdownTotals?.change ?? 0,
+          m.breakdownTotals?.power ?? 0,
+          m.breakdownTotals?.operator ?? 0,
+          m.breakdownTotals?.machineBreakdown ?? 0,
+          m.breakdownTotals?.fixProgSettings ?? 0,
+          m.breakdownTotals?.miscellaneous ?? 0,
+          m.downtimeMinutes,
+          `${m.availabilityPct}%`,
+          `${m.qualityPct}%`,
+          `${m.oeePct}%`,
+        ]);
+      }
+
+      const subIdx = sheet1Rows.length;
+      sheet1RowStyleHints[subIdx] = "group_subtotal";
+      sheet1Rows.push([
+        `${group.categoryName} — Subtotal`,
+        "—",
+        `${group.machinesCount} M/c(s)`,
+        "—",
+        "—",
+        group.splitRunsCount,
+        group.runsCount,
+        group.stdOutput,
+        group.actualOutput,
+        group.goodOutput,
+        group.rework,
+        `${group.planAchievementPct}%`,
+        group.overtimeMinutes,
+        group.metrics.breakdownTotals.noDisc,
+        group.metrics.breakdownTotals.change,
+        group.metrics.breakdownTotals.power,
+        group.metrics.breakdownTotals.operator,
+        group.metrics.breakdownTotals.machineBreakdown,
+        group.metrics.breakdownTotals.fixProgSettings,
+        group.metrics.breakdownTotals.miscellaneous,
+        group.downtimeMinutes,
+        `${group.availabilityPct}%`,
+        `${group.qualityPct}%`,
+        `${group.oeePct}%`,
+      ]);
+    }
+
+    sheet1Totals = [
+      "TOTALS / OVERALL",
+      "-",
+      `${categoryGroups.length} categories`,
+      "-",
+      "-",
+      "-",
+      overallMetrics.rowCount,
+      overallMetrics.totalStd,
+      overallMetrics.totalActual,
+      overallMetrics.goodOutput,
+      overallMetrics.totalRework,
+      `${overallMetrics.planAchievementPct}%`,
+      overallMetrics.totalOvertimeMinutes,
+      overallMetrics.breakdownTotals.noDisc,
+      overallMetrics.breakdownTotals.change,
+      overallMetrics.breakdownTotals.power,
+      overallMetrics.breakdownTotals.operator,
+      overallMetrics.breakdownTotals.machineBreakdown,
+      overallMetrics.breakdownTotals.fixProgSettings,
+      overallMetrics.breakdownTotals.miscellaneous,
+      overallMetrics.downtimeMinutes,
+      `${overallMetrics.availabilityPct}%`,
+      `${overallMetrics.qualityPct}%`,
+      `${overallMetrics.oeePct}%`,
+    ];
+  } else if (
+    effectiveViewMode === "operation" &&
+    product.operationGroups &&
+    product.operationGroups.length > 0
+  ) {
     sheet1Headers = [
       "Operation",
       "Line",
@@ -2201,11 +2374,17 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     title: `Product Traceability & Machine Matrix — ${product.productName}`,
     metadata: metadataList,
     kpiStrip: sheet1Kpis,
-    sectionTitle: groupByOperation ? "OPERATION-GROUPED MACHINE PROCESS MATRIX" : "FULL-PERIOD LINE & MACHINE MATRIX",
+    sectionTitle:
+      effectiveViewMode === "category"
+        ? "MACHINE-CATEGORY GROUPED PROCESS MATRIX"
+        : effectiveViewMode === "operation"
+          ? "OPERATION-GROUPED MACHINE PROCESS MATRIX"
+          : "FULL-PERIOD LINE & MACHINE MATRIX",
     headers: sheet1Headers,
     rows: sheet1Rows,
     totalsRow: sheet1Totals,
     dataMerges: dataMerges.length > 0 ? dataMerges : undefined,
+    rowStyleHints: sheet1RowStyleHints,
   });
   XLSX.utils.book_append_sheet(wb, ws1, sanitizeSheetName("Full Range Summary", usedNames));
 
@@ -3213,7 +3392,11 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "OEE %",
     ];
 
-    const products = buildProductLineMachineMatrix(filteredRows, shiftItemTotals);
+    const products = buildProductLineMachineMatrix(
+      filteredRows,
+      shiftItemTotals,
+      masterData?.machines
+    );
     for (const p of products) {
       for (const m of p.matrix) {
         tabRows.push([

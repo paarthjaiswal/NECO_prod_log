@@ -1648,6 +1648,83 @@ export async function upsertMachineMaster(
   };
 }
 
+export interface UpdateMachinePayload {
+  id: string;
+  name: string;
+  code: string;
+  line: string;
+  type?: string | null;
+  status?: "active" | "inactive" | "maintenance" | string;
+  sortOrder?: number;
+}
+
+export async function updateMachine(payload: UpdateMachinePayload): Promise<{
+  success: boolean;
+  data?: MachineMaster;
+  error?: string;
+}> {
+  const cleanId = (payload.id ?? "").trim();
+  const cleanName = (payload.name ?? "").trim();
+  const cleanCode = (payload.code ?? "").trim();
+  const cleanLine = (payload.line ?? "").trim() || "Line 1";
+  const cleanType = (payload.type ?? "").trim();
+  const cleanStatus = (payload.status ?? "").trim() || "active";
+
+  if (!cleanId) {
+    return { success: false, error: "Machine ID is required." };
+  }
+  if (!cleanName) {
+    return { success: false, error: "Machine name is required." };
+  }
+  if (!cleanCode) {
+    return { success: false, error: "Asset / machine code is required." };
+  }
+
+  try {
+    const supabase = createAdminClient();
+    const updateFields: Partial<DbMachineRow> = {
+      name: cleanName,
+      code: cleanCode,
+      line: cleanLine,
+      type: cleanType || null,
+      status: cleanStatus,
+    };
+
+    if (payload.sortOrder !== undefined && Number.isFinite(Number(payload.sortOrder))) {
+      updateFields.sort_order = Math.round(Number(payload.sortOrder));
+    }
+
+    const { data, error } = await supabase
+      .from("machines")
+      .update(updateFields)
+      .eq("id", cleanId)
+      .select()
+      .single();
+
+    if (error) {
+      const msg = error.message || "Failed to update machine.";
+      if (error.code === "23505" || /duplicate|unique/i.test(msg)) {
+        return {
+          success: false,
+          error: `A machine with code "${cleanCode}" or name "${cleanName}" already exists.`,
+        };
+      }
+      return { success: false, error: msg };
+    }
+
+    revalidatePath("/");
+    return {
+      success: true,
+      data: mapDbMachineToUi(data as DbMachineRow),
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to update machine.",
+    };
+  }
+}
+
 export async function disableMachineMaster(machineId: string) {
   await assertUnitHead("remove machines");
   const supabase = createAdminClient();
