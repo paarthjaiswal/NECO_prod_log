@@ -311,6 +311,21 @@ export interface PeriodRollupItem {
   shiftTotals: DailyShiftSummaryTotal[];
 }
 
+export interface BreakdownCategoryTotals {
+  bdNoDisc: number;
+  bdChange: number;
+  bdPower: number;
+  bdOperator: number;
+  bdMachine: number;
+  bdFixProg: number;
+  bdMisc: number;
+  totalBdMinutes: number;
+  totalWorkingMinutes: number;
+  bdPct: number;
+  topBdCategory: string | null;
+  topBdMinutes: number;
+}
+
 export interface MachineRollupItem {
   machineId: string;
   machineName: string;
@@ -319,6 +334,7 @@ export interface MachineRollupItem {
   splitRunsCount: number;
   itemsProduced: ItemSummary[];
   metrics: OeeMetrics;
+  breakdowns: BreakdownCategoryTotals;
   latestDate: string;
   latestShift: string;
   latestLine: string;
@@ -335,6 +351,7 @@ export interface MachineMatrixGroup {
   preQcProduction?: number;
   qcMetrics?: ProductQcMetrics;
   metrics: OeeMetrics;
+  breakdowns: BreakdownCategoryTotals;
   machines: MachineRollupItem[];
 }
 
@@ -1737,6 +1754,88 @@ export function groupByPeriod(
   return result;
 }
 
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+export function sumBreakdownCategories(
+  rows: EnrichedAnalyticsRow[]
+): BreakdownCategoryTotals {
+  let bdNoDisc = 0;
+  let bdChange = 0;
+  let bdPower = 0;
+  let bdOperator = 0;
+  let bdMachine = 0;
+  let bdFixProg = 0;
+  let bdMisc = 0;
+  let totalBdMinutes = 0;
+  let totalWorkingMinutes = 0;
+
+  for (const r of rows) {
+    totalWorkingMinutes += Number(r.allocatedPlannedMinutes) || 0;
+    totalBdMinutes += Number(r.totalBreakdownMinutes) || 0;
+    const b = r.breakdown;
+    if (b) {
+      bdNoDisc += Number(b.noDisc) || 0;
+      bdChange += Number(b.change) || 0;
+      bdPower += Number(b.power) || 0;
+      bdOperator += Number(b.operator) || 0;
+      bdMachine += Number(b.machineBreakdown) || 0;
+      bdFixProg += Number(b.fixProgSettings) || 0;
+      bdMisc += Number(b.miscellaneous) || 0;
+    }
+  }
+
+  bdNoDisc = round2(bdNoDisc);
+  bdChange = round2(bdChange);
+  bdPower = round2(bdPower);
+  bdOperator = round2(bdOperator);
+  bdMachine = round2(bdMachine);
+  bdFixProg = round2(bdFixProg);
+  bdMisc = round2(bdMisc);
+  totalBdMinutes = round2(totalBdMinutes);
+  totalWorkingMinutes = round2(totalWorkingMinutes);
+
+  const bdPct =
+    totalWorkingMinutes > 0
+      ? round2((totalBdMinutes / totalWorkingMinutes) * 100)
+      : 0;
+
+  const categories: Array<[string, number]> = [
+    ["NO/DISC", bdNoDisc],
+    ["CHANGE", bdChange],
+    ["POWER", bdPower],
+    ["OPERATOR", bdOperator],
+    ["BREAK DOWN", bdMachine],
+    ["FIX/PROG", bdFixProg],
+    ["MISC.", bdMisc],
+  ];
+
+  let topBdCategory: string | null = null;
+  let topBdMinutes = 0;
+  for (const [label, mins] of categories) {
+    if (mins > topBdMinutes) {
+      topBdMinutes = mins;
+      topBdCategory = label;
+    }
+  }
+
+  return {
+    bdNoDisc,
+    bdChange,
+    bdPower,
+    bdOperator,
+    bdMachine,
+    bdFixProg,
+    bdMisc,
+    totalBdMinutes,
+    totalWorkingMinutes,
+    bdPct,
+    topBdCategory,
+    topBdMinutes,
+  };
+}
+
 function buildMachineRollupItem(mId: string, rows: EnrichedAnalyticsRow[]): MachineRollupItem {
   const s = rows[0];
   const machineName = s.machineName || s.machineId || mId;
@@ -1744,6 +1843,7 @@ function buildMachineRollupItem(mId: string, rows: EnrichedAnalyticsRow[]): Mach
   const isTemp = rows.some((r) => r.isTempMachine);
   const splitCount = rows.filter((r) => r.isSplitRun).length;
   const metrics = calculateOeeMetrics(rows);
+  const breakdowns = sumBreakdownCategories(rows);
 
   const itemMap = new Map<string, ItemSummary>();
   for (const r of rows) {
@@ -1783,6 +1883,7 @@ function buildMachineRollupItem(mId: string, rows: EnrichedAnalyticsRow[]): Mach
     splitRunsCount: splitCount,
     itemsProduced,
     metrics,
+    breakdowns,
     latestDate: latest?.date || "",
     latestShift: latest?.shift || "",
     latestLine: latest?.line || line,
@@ -1832,6 +1933,7 @@ export function buildGroupedMachineMatrix(
         groupType: "none",
         machinesCount: machines.length,
         metrics: calculateOeeMetrics(enrichedRows),
+        breakdowns: sumBreakdownCategories(enrichedRows),
         machines,
       },
     ];
@@ -1855,6 +1957,7 @@ export function buildGroupedMachineMatrix(
         groupType: "line",
         machinesCount: machines.length,
         metrics: calculateOeeMetrics(lineRows),
+        breakdowns: sumBreakdownCategories(lineRows),
         machines,
       });
     }
@@ -1948,6 +2051,7 @@ export function buildGroupedMachineMatrix(
       preQcProduction,
       qcMetrics,
       metrics: calculateOeeMetrics(bucket.rows),
+      breakdowns: sumBreakdownCategories(bucket.rows),
       machines,
     });
   }

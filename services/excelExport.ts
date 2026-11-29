@@ -18,6 +18,7 @@ import {
   groupByPeriod,
   groupByMachine,
   buildGroupedMachineMatrix,
+  sumBreakdownCategories,
   resolveProductQcMetrics,
   EnrichedAnalyticsRow,
   OeeMetrics,
@@ -3336,6 +3337,7 @@ export interface ExportActiveAnalyticsTabParams {
   shiftItemTotals?: ShiftItemProductionRow[];
   machineGroupBy?: MachineGroupByMode;
   groupedMachines?: MachineMatrixGroup[];
+  machineMatrixView?: "oee" | "dt";
 }
 
 export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabParams): void {
@@ -3348,6 +3350,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     shiftItemTotals,
     machineGroupBy = "none",
     groupedMachines,
+    machineMatrixView = "oee",
   } = params;
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
@@ -3607,195 +3610,370 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     ];
   } else {
     // Machine
-    tabSheetTitle = "Machine Matrix";
-
-    if (machineGroupBy !== "none") {
-      const groups =
-        groupedMachines && groupedMachines.length > 0
-          ? groupedMachines
-          : buildGroupedMachineMatrix(
-              filteredRows,
-              machineGroupBy,
-              (a, b) => b.metrics.oeePct - a.metrics.oeePct,
-              shiftItemTotals,
-              masterData?.items
-            );
-
-      const groupLabelTitle = machineGroupBy === "line" ? "Line Group" : "Item Group";
+    if (machineMatrixView === "dt") {
+      tabSheetTitle = "Machine Downtime Matrix";
       metadataList.push({
-        label: "Group Mode",
-        value: machineGroupBy === "line" ? "Grouped by Line" : "Grouped by Item",
+        label: "View Mode",
+        value: "Machine Downtime Categories",
       });
-      tabSectionTitle =
-        machineGroupBy === "line"
-          ? "MACHINE MATRIX & RANKING (GROUPED BY LINE)"
-          : "MACHINE MATRIX & RANKING (GROUPED BY ITEM)";
 
       tabHeaders = [
-        groupLabelTitle,
-        "Machine Name",
-        "Machine ID",
+        "Machine",
         "Line",
-        "Type",
-        "Split Runs",
-        "Target (Std)",
-        "Actual Output",
-        "Good Output",
-        "Rework",
-        "Plan %",
-        "Downtime (m)",
-        "Avail %",
-        "Qual %",
-        "Machine OEE %",
+        "Runs",
+        "NO/DISC",
+        "CHANGE",
+        "POWER",
+        "OPERATOR",
+        "BREAK DOWN",
+        "FIX/PROG",
+        "MISC.",
+        "Total BD (m)",
+        "BD %",
+        "Top Cause",
       ];
 
-      tabRowStyleHints = {};
-      let totalMachinesAllocated = 0;
-      let totalSplitRuns = 0;
+      const grandDt = sumBreakdownCategories(filteredRows);
+      let totalRuns = 0;
 
-      for (const group of groups) {
-        const displayGroupName = group.groupSubLabel
-          ? `${group.groupLabel} (${group.groupSubLabel})`
-          : group.groupLabel;
+      if (machineGroupBy !== "none") {
+        const groups =
+          groupedMachines && groupedMachines.length > 0
+            ? groupedMachines
+            : buildGroupedMachineMatrix(
+                filteredRows,
+                machineGroupBy,
+                (a, b) => b.breakdowns.totalBdMinutes - a.breakdowns.totalBdMinutes,
+                shiftItemTotals,
+                masterData?.items
+              );
 
-        const headerRowIdx = tabRows.length;
-        tabRowStyleHints[headerRowIdx] = "group_header";
-        tabRows.push([
-          displayGroupName,
-          `${group.machinesCount} Machines`,
-          group.groupType === "item" && group.groupKey !== "__unspecified__"
-            ? `Pre-QC: ${(group.preQcProduction ?? 0).toLocaleString()} pcs`
-            : "—",
-          group.groupType === "line" ? group.groupLabel : "—",
-          "—",
-          group.machines.reduce((acc, m) => acc + m.splitRunsCount, 0),
-          group.metrics.totalStd,
-          group.metrics.totalActual,
-          group.metrics.goodOutput,
-          group.metrics.totalRework,
-          `${group.metrics.planAchievementPct}%`,
-          group.metrics.downtimeMinutes,
-          `${group.metrics.availabilityPct}%`,
-          `${group.metrics.qualityPct}%`,
-          `${group.metrics.oeePct}%`,
-        ]);
+        metadataList.push({
+          label: "Group Mode",
+          value: machineGroupBy === "line" ? "Grouped by Line" : "Grouped by Item",
+        });
+        tabSectionTitle =
+          machineGroupBy === "line"
+            ? "MACHINE DOWNTIME CATEGORY MATRIX (GROUPED BY LINE)"
+            : "MACHINE DOWNTIME CATEGORY MATRIX (GROUPED BY ITEM)";
 
-        for (const m of group.machines) {
-          totalMachinesAllocated++;
-          totalSplitRuns += m.splitRunsCount;
+        tabRowStyleHints = {};
+        let totalMachineEntries = 0;
+
+        for (const group of groups) {
+          const displayGroupName = group.groupSubLabel
+            ? `${group.groupLabel} (${group.groupSubLabel})`
+            : group.groupLabel;
+
+          const headerRowIdx = tabRows.length;
+          tabRowStyleHints[headerRowIdx] = "group_header";
           tabRows.push([
-            displayGroupName,
-            m.machineName,
-            m.machineId,
-            m.line,
-            m.isTempMachine ? "TEMP" : "Perm",
-            m.splitRunsCount,
-            m.metrics.totalStd,
-            m.metrics.totalActual,
-            m.metrics.goodOutput,
-            m.metrics.totalRework,
-            `${m.metrics.planAchievementPct}%`,
-            m.metrics.downtimeMinutes,
-            `${m.metrics.availabilityPct}%`,
-            `${m.metrics.qualityPct}%`,
-            `${m.metrics.oeePct}%`,
+            `${displayGroupName} (${group.machinesCount} ${group.machinesCount === 1 ? "Machine" : "Machines"})`,
+            group.groupType === "item" && group.groupKey !== "__unspecified__"
+              ? `Pre-QC: ${(group.preQcProduction ?? 0).toLocaleString()} pcs`
+              : group.groupType === "line"
+                ? group.groupLabel
+                : "—",
+            group.metrics.rowCount,
+            group.breakdowns.bdNoDisc,
+            group.breakdowns.bdChange,
+            group.breakdowns.bdPower,
+            group.breakdowns.bdOperator,
+            group.breakdowns.bdMachine,
+            group.breakdowns.bdFixProg,
+            group.breakdowns.bdMisc,
+            group.breakdowns.totalBdMinutes,
+            `${group.breakdowns.bdPct}%`,
+            group.breakdowns.topBdCategory ?? "None",
+          ]);
+
+          for (const m of group.machines) {
+            totalMachineEntries++;
+            totalRuns += m.metrics.rowCount;
+            tabRows.push([
+              m.isTempMachine ? `${m.machineName} [TEMP]` : m.machineName,
+              m.line,
+              m.metrics.rowCount,
+              m.breakdowns.bdNoDisc,
+              m.breakdowns.bdChange,
+              m.breakdowns.bdPower,
+              m.breakdowns.bdOperator,
+              m.breakdowns.bdMachine,
+              m.breakdowns.bdFixProg,
+              m.breakdowns.bdMisc,
+              m.breakdowns.totalBdMinutes,
+              `${m.breakdowns.bdPct}%`,
+              m.breakdowns.topBdCategory ?? "None",
+            ]);
+          }
+
+          const subIdx = tabRows.length;
+          tabRowStyleHints[subIdx] = "group_subtotal";
+          tabRows.push([
+            `${displayGroupName} — Subtotal`,
+            `${group.machinesCount} machines`,
+            group.metrics.rowCount,
+            group.breakdowns.bdNoDisc,
+            group.breakdowns.bdChange,
+            group.breakdowns.bdPower,
+            group.breakdowns.bdOperator,
+            group.breakdowns.bdMachine,
+            group.breakdowns.bdFixProg,
+            group.breakdowns.bdMisc,
+            group.breakdowns.totalBdMinutes,
+            `${group.breakdowns.bdPct}%`,
+            group.breakdowns.topBdCategory ?? "None",
           ]);
         }
 
-        const subIdx = tabRows.length;
-        tabRowStyleHints[subIdx] = "group_subtotal";
-        tabRows.push([
-          `${displayGroupName} — Subtotal`,
-          `${group.machinesCount} machines`,
-          "—",
-          "—",
-          "—",
-          group.machines.reduce((acc, m) => acc + m.splitRunsCount, 0),
-          group.metrics.totalStd,
-          group.metrics.totalActual,
-          group.metrics.goodOutput,
-          group.metrics.totalRework,
-          `${group.metrics.planAchievementPct}%`,
-          group.metrics.downtimeMinutes,
-          `${group.metrics.availabilityPct}%`,
-          `${group.metrics.qualityPct}%`,
-          `${group.metrics.oeePct}%`,
-        ]);
+        tabTotals = [
+          "TOTALS / OVERALL",
+          `${totalMachineEntries} entries (${groups.length} groups)`,
+          totalRuns || filteredRows.length,
+          grandDt.bdNoDisc,
+          grandDt.bdChange,
+          grandDt.bdPower,
+          grandDt.bdOperator,
+          grandDt.bdMachine,
+          grandDt.bdFixProg,
+          grandDt.bdMisc,
+          grandDt.totalBdMinutes,
+          `${grandDt.bdPct}%`,
+          grandDt.topBdCategory ?? "None",
+        ];
+      } else {
+        tabSectionTitle = "MACHINE DOWNTIME CATEGORY MATRIX";
+        const machines =
+          groupedMachines && groupedMachines[0]
+            ? groupedMachines[0].machines
+            : groupByMachine(filteredRows);
+
+        tabRows = machines.map((m) => {
+          totalRuns += m.metrics.rowCount;
+          return [
+            m.isTempMachine ? `${m.machineName} [TEMP]` : m.machineName,
+            m.line,
+            m.metrics.rowCount,
+            m.breakdowns.bdNoDisc,
+            m.breakdowns.bdChange,
+            m.breakdowns.bdPower,
+            m.breakdowns.bdOperator,
+            m.breakdowns.bdMachine,
+            m.breakdowns.bdFixProg,
+            m.breakdowns.bdMisc,
+            m.breakdowns.totalBdMinutes,
+            `${m.breakdowns.bdPct}%`,
+            m.breakdowns.topBdCategory ?? "None",
+          ];
+        });
+
+        tabTotals = [
+          "TOTALS / OVERALL",
+          `${machines.length} machines`,
+          totalRuns || filteredRows.length,
+          grandDt.bdNoDisc,
+          grandDt.bdChange,
+          grandDt.bdPower,
+          grandDt.bdOperator,
+          grandDt.bdMachine,
+          grandDt.bdFixProg,
+          grandDt.bdMisc,
+          grandDt.totalBdMinutes,
+          `${grandDt.bdPct}%`,
+          grandDt.topBdCategory ?? "None",
+        ];
       }
-
-      tabTotals = [
-        "TOTALS / OVERALL",
-        `${totalMachinesAllocated} machine entries (${groups.length} groups)`,
-        "—",
-        "—",
-        "—",
-        totalSplitRuns,
-        overallMetrics.totalStd,
-        overallMetrics.totalActual,
-        overallMetrics.goodOutput,
-        overallMetrics.totalRework,
-        `${overallMetrics.planAchievementPct}%`,
-        overallMetrics.downtimeMinutes,
-        `${overallMetrics.availabilityPct}%`,
-        `${overallMetrics.qualityPct}%`,
-        `${overallMetrics.oeePct}%`,
-      ];
     } else {
-      tabSectionTitle = "MACHINE MATRIX & RANKING";
-      tabHeaders = [
-        "Machine Name",
-        "Machine ID",
-        "Line",
-        "Type",
-        "Split Runs",
-        "Target (Std)",
-        "Actual Output",
-        "Good Output",
-        "Rework",
-        "Plan %",
-        "Downtime (m)",
-        "Avail %",
-        "Qual %",
-        "Machine OEE %",
-      ];
+      tabSheetTitle = "Machine Matrix";
 
-      const machines =
-        groupedMachines && groupedMachines[0]
-          ? groupedMachines[0].machines
-          : groupByMachine(filteredRows);
-      tabRows = machines.map((m) => [
-        m.machineName,
-        m.machineId,
-        m.line,
-        m.isTempMachine ? "TEMP" : "Perm",
-        m.splitRunsCount,
-        m.metrics.totalStd,
-        m.metrics.totalActual,
-        m.metrics.goodOutput,
-        m.metrics.totalRework,
-        `${m.metrics.planAchievementPct}%`,
-        m.metrics.downtimeMinutes,
-        `${m.metrics.availabilityPct}%`,
-        `${m.metrics.qualityPct}%`,
-        `${m.metrics.oeePct}%`,
-      ]);
+      if (machineGroupBy !== "none") {
+        const groups =
+          groupedMachines && groupedMachines.length > 0
+            ? groupedMachines
+            : buildGroupedMachineMatrix(
+                filteredRows,
+                machineGroupBy,
+                (a, b) => b.metrics.oeePct - a.metrics.oeePct,
+                shiftItemTotals,
+                masterData?.items
+              );
 
-      tabTotals = [
-        "TOTALS / OVERALL",
-        `${machines.length} machines`,
-        "-",
-        "-",
-        machines.reduce((acc, m) => acc + m.splitRunsCount, 0),
-        overallMetrics.totalStd,
-        overallMetrics.totalActual,
-        overallMetrics.goodOutput,
-        overallMetrics.totalRework,
-        `${overallMetrics.planAchievementPct}%`,
-        overallMetrics.downtimeMinutes,
-        `${overallMetrics.availabilityPct}%`,
-        `${overallMetrics.qualityPct}%`,
-        `${overallMetrics.oeePct}%`,
-      ];
+        const groupLabelTitle = machineGroupBy === "line" ? "Line Group" : "Item Group";
+        metadataList.push({
+          label: "Group Mode",
+          value: machineGroupBy === "line" ? "Grouped by Line" : "Grouped by Item",
+        });
+        tabSectionTitle =
+          machineGroupBy === "line"
+            ? "MACHINE MATRIX & RANKING (GROUPED BY LINE)"
+            : "MACHINE MATRIX & RANKING (GROUPED BY ITEM)";
+
+        tabHeaders = [
+          groupLabelTitle,
+          "Machine Name",
+          "Machine ID",
+          "Line",
+          "Type",
+          "Split Runs",
+          "Target (Std)",
+          "Actual Output",
+          "Good Output",
+          "Rework",
+          "Plan %",
+          "Downtime (m)",
+          "Avail %",
+          "Qual %",
+          "Machine OEE %",
+        ];
+
+        tabRowStyleHints = {};
+        let totalMachinesAllocated = 0;
+        let totalSplitRuns = 0;
+
+        for (const group of groups) {
+          const displayGroupName = group.groupSubLabel
+            ? `${group.groupLabel} (${group.groupSubLabel})`
+            : group.groupLabel;
+
+          const headerRowIdx = tabRows.length;
+          tabRowStyleHints[headerRowIdx] = "group_header";
+          tabRows.push([
+            displayGroupName,
+            `${group.machinesCount} Machines`,
+            group.groupType === "item" && group.groupKey !== "__unspecified__"
+              ? `Pre-QC: ${(group.preQcProduction ?? 0).toLocaleString()} pcs`
+              : "—",
+            group.groupType === "line" ? group.groupLabel : "—",
+            "—",
+            group.machines.reduce((acc, m) => acc + m.splitRunsCount, 0),
+            group.metrics.totalStd,
+            group.metrics.totalActual,
+            group.metrics.goodOutput,
+            group.metrics.totalRework,
+            `${group.metrics.planAchievementPct}%`,
+            group.metrics.downtimeMinutes,
+            `${group.metrics.availabilityPct}%`,
+            `${group.metrics.qualityPct}%`,
+            `${group.metrics.oeePct}%`,
+          ]);
+
+          for (const m of group.machines) {
+            totalMachinesAllocated++;
+            totalSplitRuns += m.splitRunsCount;
+            tabRows.push([
+              displayGroupName,
+              m.machineName,
+              m.machineId,
+              m.line,
+              m.isTempMachine ? "TEMP" : "Perm",
+              m.splitRunsCount,
+              m.metrics.totalStd,
+              m.metrics.totalActual,
+              m.metrics.goodOutput,
+              m.metrics.totalRework,
+              `${m.metrics.planAchievementPct}%`,
+              m.metrics.downtimeMinutes,
+              `${m.metrics.availabilityPct}%`,
+              `${m.metrics.qualityPct}%`,
+              `${m.metrics.oeePct}%`,
+            ]);
+          }
+
+          const subIdx = tabRows.length;
+          tabRowStyleHints[subIdx] = "group_subtotal";
+          tabRows.push([
+            `${displayGroupName} — Subtotal`,
+            `${group.machinesCount} machines`,
+            "—",
+            "—",
+            "—",
+            group.machines.reduce((acc, m) => acc + m.splitRunsCount, 0),
+            group.metrics.totalStd,
+            group.metrics.totalActual,
+            group.metrics.goodOutput,
+            group.metrics.totalRework,
+            `${group.metrics.planAchievementPct}%`,
+            group.metrics.downtimeMinutes,
+            `${group.metrics.availabilityPct}%`,
+            `${group.metrics.qualityPct}%`,
+            `${group.metrics.oeePct}%`,
+          ]);
+        }
+
+        tabTotals = [
+          "TOTALS / OVERALL",
+          `${totalMachinesAllocated} machine entries (${groups.length} groups)`,
+          "—",
+          "—",
+          "—",
+          totalSplitRuns,
+          overallMetrics.totalStd,
+          overallMetrics.totalActual,
+          overallMetrics.goodOutput,
+          overallMetrics.totalRework,
+          `${overallMetrics.planAchievementPct}%`,
+          overallMetrics.downtimeMinutes,
+          `${overallMetrics.availabilityPct}%`,
+          `${overallMetrics.qualityPct}%`,
+          `${overallMetrics.oeePct}%`,
+        ];
+      } else {
+        tabSectionTitle = "MACHINE MATRIX & RANKING";
+        tabHeaders = [
+          "Machine Name",
+          "Machine ID",
+          "Line",
+          "Type",
+          "Split Runs",
+          "Target (Std)",
+          "Actual Output",
+          "Good Output",
+          "Rework",
+          "Plan %",
+          "Downtime (m)",
+          "Avail %",
+          "Qual %",
+          "Machine OEE %",
+        ];
+
+        const machines =
+          groupedMachines && groupedMachines[0]
+            ? groupedMachines[0].machines
+            : groupByMachine(filteredRows);
+        tabRows = machines.map((m) => [
+          m.machineName,
+          m.machineId,
+          m.line,
+          m.isTempMachine ? "TEMP" : "Perm",
+          m.splitRunsCount,
+          m.metrics.totalStd,
+          m.metrics.totalActual,
+          m.metrics.goodOutput,
+          m.metrics.totalRework,
+          `${m.metrics.planAchievementPct}%`,
+          m.metrics.downtimeMinutes,
+          `${m.metrics.availabilityPct}%`,
+          `${m.metrics.qualityPct}%`,
+          `${m.metrics.oeePct}%`,
+        ]);
+
+        tabTotals = [
+          "TOTALS / OVERALL",
+          `${machines.length} machines`,
+          "-",
+          "-",
+          machines.reduce((acc, m) => acc + m.splitRunsCount, 0),
+          overallMetrics.totalStd,
+          overallMetrics.totalActual,
+          overallMetrics.goodOutput,
+          overallMetrics.totalRework,
+          `${overallMetrics.planAchievementPct}%`,
+          overallMetrics.downtimeMinutes,
+          `${overallMetrics.availabilityPct}%`,
+          `${overallMetrics.qualityPct}%`,
+          `${overallMetrics.oeePct}%`,
+        ];
+      }
     }
   }
 
