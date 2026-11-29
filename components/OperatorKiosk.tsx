@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   CheckCircle2,
   AlertTriangle,
@@ -47,6 +47,12 @@ import {
   upsertMachineMaster,
   upsertMachineItemCycleTime,
 } from "@/actions/shiftActions";
+import {
+  allocateMergedSplitGroup,
+  extractCombinedSplitTotals,
+  isMergedSplitGroup,
+  round2,
+} from "@/lib/splitAllocation";
 import { useFeedback } from "@/context/FeedbackContext";
 
 export interface OperatorKioskProps {
@@ -164,6 +170,78 @@ const REMARKS_CHIPS = [
   "Maintenance checked spindle",
 ];
 
+type JobSetupFieldKey = "operator" | "item" | "operation" | "cycleTime";
+
+interface MissingFieldEntry {
+  key: JobSetupFieldKey;
+  label: string;
+}
+
+interface RunMissingFields {
+  runNo: number;
+  fields: MissingFieldEntry[];
+}
+
+interface MissingFieldsWarningState {
+  machineName: string;
+  isMultiRun: boolean;
+  runs: RunMissingFields[];
+}
+
+/**
+ * Evaluates the 4 Job & Cycle Setup fields on a machine run and returns any missing ones.
+ */
+function getRowMissingJobSetupFields(row: MachineShiftRow): MissingFieldEntry[] {
+  const missing: MissingFieldEntry[] = [];
+  if (!(row.operatorName ?? "").trim()) {
+    missing.push({ key: "operator", label: "Operator" });
+  }
+  if (!(row.itemName ?? "").trim() && !(row.itemId ?? "").trim()) {
+    missing.push({ key: "item", label: "Item" });
+  }
+  if (!(row.operation ?? "").trim()) {
+    missing.push({ key: "operation", label: "Operation" });
+  }
+  const ct = Number(row.cycleTime);
+  if (!Number.isFinite(ct) || ct <= 0) {
+    missing.push({ key: "cycleTime", label: "Cycle Time" });
+  }
+  return missing;
+}
+
+/**
+ * Collects missing Job & Cycle Setup fields across the run(s) being saved.
+ * Returns null when every run has all 4 fields populated (fast save path).
+ */
+function getMissingJobSetupFields(
+  runsToSave: MachineShiftRow[],
+  machineName: string,
+  isMultiRunSave: boolean
+): MissingFieldsWarningState | null {
+  const orderedRuns = [...runsToSave].sort(
+    (a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1)
+  );
+  const runsWithMissing: RunMissingFields[] = [];
+
+  for (const run of orderedRuns) {
+    const fields = getRowMissingJobSetupFields(run);
+    if (fields.length > 0) {
+      runsWithMissing.push({
+        runNo: Number(run.runNo) || 1,
+        fields,
+      });
+    }
+  }
+
+  if (runsWithMissing.length === 0) return null;
+
+  return {
+    machineName: machineName || "this machine",
+    isMultiRun: isMultiRunSave && orderedRuns.length > 1,
+    runs: runsWithMissing,
+  };
+}
+
 export function OperatorKiosk({
   masterData,
   rows,
@@ -253,6 +331,15 @@ export function OperatorKiosk({
   const [draft, setDraft] = useState<MachineShiftRow | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState(false);
+  const [missingFieldsWarning, setMissingFieldsWarning] =
+    useState<MissingFieldsWarningState | null>(null);
+
+  // Refs for focusing the first missing Job & Cycle Setup input
+  const operatorSelectRef = useRef<HTMLSelectElement>(null);
+  const itemSelectRef = useRef<HTMLSelectElement>(null);
+  const operationSelectRef = useRef<HTMLSelectElement>(null);
+  const operationTextRef = useRef<HTMLInputElement>(null);
+  const cycleTimeInputRef = useRef<HTMLInputElement>(null);
 
   // Active breakdown field editing state (to prevent text jump on decimal typing)
   const [editingBdField, setEditingBdField] = useState<BreakdownKey | null>(null);
@@ -260,6 +347,10 @@ export function OperatorKiosk({
 
   // Active cycle time input editing state
   const [editingCtText, setEditingCtText] = useState<string | null>(null);
+  const [editingSplitCt, setEditingSplitCt] = useState<{ runNo: number; text: string } | null>(null);
+  const [splitAddOpRunNo, setSplitAddOpRunNo] = useState<number | null>(null);
+  const [quickAddTargetRunNo, setQuickAddTargetRunNo] = useState<number | null>(null);
+  const splitFieldRefs = useRef<Record<string, HTMLSelectElement | HTMLInputElement | null>>({});
 
   // Grid view search & filter state
   const [gridSearchQuery, setGridSearchQuery] = useState("");
@@ -310,6 +401,7 @@ export function OperatorKiosk({
 
   // Sync draft when selectedMachineId or activeRunNo changes (and auto-hydrate cycleTime if missing)
   useEffect(() => {
+    setMissingFieldsWarning(null);
     if (!selectedMachineId) {
       setDraft(null);
       setValidationError(null);
@@ -340,6 +432,8 @@ export function OperatorKiosk({
         setActiveRunNo(existingRow.runNo || 1);
       }
       setDraft((prev) => {
+        const isMergedExisting =
+          matchingRows.length >= 2 && isMergedSplitGroup(matchingRows);
         const baseRow =
           !isShiftLocked &&
           prev &&
@@ -353,8 +447,9 @@ export function OperatorKiosk({
                 ...existingRow,
                 runNo: existingRow.runNo || 1,
                 line: selectedLine,
-                totalWorkingMinutes:
-                  shiftWorkingMinutes || existingRow.totalWorkingMinutes,
+                totalWorkingMinutes: isMergedExisting
+                  ? existingRow.totalWorkingMinutes
+                  : shiftWorkingMinutes || existingRow.totalWorkingMinutes,
               };
 
         // If item is already set but cycleTime is 0, auto-resolve from masterData.cycleTimes (only when editable)
@@ -470,6 +565,65 @@ export function OperatorKiosk({
     return calculateMachineGroupTimeBalance(currentMachineRuns, selectedMachineId, rowShiftMins);
   }, [currentMachineRuns, selectedMachineId, draft, rowShiftMins]);
 
+  const isMergedMode = useMemo(
+    () => isMergedSplitGroup(currentMachineRuns),
+    [currentMachineRuns]
+  );
+
+  // Replace all runs for the selected machine inside parent rows & keep active draft synced
+  const applyMachineGroupUpdate = useCallback(
+    (nextGroupRuns: MachineShiftRow[], preferredRunNo?: number) => {
+      if (!selectedMachineId) return;
+      const orderedGroup = [...nextGroupRuns].sort(
+        (a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1)
+      );
+      let replaced = false;
+      const rebuiltRows: MachineShiftRow[] = [];
+      for (const r of rows) {
+        if (r.machineId === selectedMachineId) {
+          if (!replaced) {
+            rebuiltRows.push(...orderedGroup);
+            replaced = true;
+          }
+        } else {
+          rebuiltRows.push(r);
+        }
+      }
+      if (!replaced) {
+        rebuiltRows.push(...orderedGroup);
+      }
+
+      if (onRowsChange) {
+        onRowsChange(rebuiltRows);
+      }
+
+      const targetRunNo = preferredRunNo ?? (draft?.runNo || 1);
+      const nextDraft =
+        orderedGroup.find((r) => (r.runNo || 1) === targetRunNo) || orderedGroup[0] || null;
+      if (nextDraft) {
+        setDraft(nextDraft);
+      }
+      if (preferredRunNo !== undefined) {
+        setActiveRunNo(preferredRunNo);
+      }
+    },
+    [selectedMachineId, rows, onRowsChange, draft?.runNo]
+  );
+
+  // Helper returning base shift minutes for this machine (excluding OT)
+  const getBaseShiftMins = useCallback(
+    (sampleRow?: MachineShiftRow | null) =>
+      shiftWorkingMinutes ||
+      Number(sampleRow?.shiftWorkingMinutes) ||
+      Math.max(
+        0,
+        (Number(sampleRow?.totalWorkingMinutes) || 465) -
+          (Number(sampleRow?.overtimeMinutes) || 0)
+      ) ||
+      465,
+    [shiftWorkingMinutes]
+  );
+
   // Update current active run draft, sync to rows, and recalculate proportional stdOutput
   const updateDraft = (updates: Partial<MachineShiftRow>) => {
     if (isShiftLocked || !draft) return;
@@ -489,7 +643,6 @@ export function OperatorKiosk({
           )
         : [...rows, updatedDraft];
 
-      // If single run, recalculate stdOutput. If multi-run and user explicitly changed stdOutput, preserve manual entry
       const balanced = recalculateMachineGroupStdOutputs(
         syncedRows,
         selectedMachineId,
@@ -499,7 +652,11 @@ export function OperatorKiosk({
       const refreshedDraft = balanced.find(
         (r) => r.machineId === selectedMachineId && (r.runNo || 1) === (draft.runNo || 1)
       );
-      if (refreshedDraft && refreshedDraft.stdOutput !== updatedDraft.stdOutput && currentMachineRuns.length === 1) {
+      if (
+        refreshedDraft &&
+        refreshedDraft.stdOutput !== updatedDraft.stdOutput &&
+        currentMachineRuns.length === 1
+      ) {
         setDraft(refreshedDraft);
       }
       if (onRowsChange) {
@@ -508,17 +665,154 @@ export function OperatorKiosk({
     }
   };
 
-  // Add a split run to this machine
+  // Update a specific split run inside a Combined-DT group and re-allocate immediately
+  const updateSplitRun = useCallback(
+    (runNo: number, updates: Partial<MachineShiftRow>) => {
+      if (isShiftLocked || !selectedMachineId) return;
+      setValidationError(null);
+      const baseShiftMins = getBaseShiftMins(currentMachineRuns[0] || draft);
+      const combined = extractCombinedSplitTotals(currentMachineRuns);
+      const patched = currentMachineRuns.map((r) =>
+        (r.runNo || 1) === runNo ? { ...r, ...updates, isMergedDt: true } : { ...r, isMergedDt: true }
+      );
+      const allocated = allocateMergedSplitGroup(patched, combined, baseShiftMins);
+      applyMachineGroupUpdate(allocated);
+    },
+    [
+      isShiftLocked,
+      selectedMachineId,
+      getBaseShiftMins,
+      currentMachineRuns,
+      draft,
+      applyMachineGroupUpdate,
+    ]
+  );
+
+  // Manual Std override / Auto reset on a split run
+  const handleManualSplitStdChange = useCallback(
+    (runNo: number, rawVal: string, resetToAuto = false) => {
+      if (isShiftLocked) return;
+      if (resetToAuto) {
+        updateSplitRun(runNo, { isManualStd: false });
+        return;
+      }
+      const parsedStd = rawVal === "" ? 0 : Math.max(0, parseInt(rawVal, 10) || 0);
+      updateSplitRun(runNo, { stdOutput: parsedStd, isManualStd: true });
+    },
+    [isShiftLocked, updateSplitRun]
+  );
+
+  // Combined Overtime update across a Merged-DT split group
+  const updateCombinedOvertime = useCallback(
+    (nextOt: number) => {
+      if (isShiftLocked || !selectedMachineId || currentMachineRuns.length < 2) return;
+      setValidationError(null);
+      const baseShiftMins = getBaseShiftMins(currentMachineRuns[0] || draft);
+      const combined = extractCombinedSplitTotals(currentMachineRuns);
+      const nextCombined = {
+        ...combined,
+        overtimeMinutes: Math.round(Math.max(0, nextOt)),
+      };
+      const flagged = currentMachineRuns.map((r) => ({ ...r, isMergedDt: true }));
+      const allocated = allocateMergedSplitGroup(flagged, nextCombined, baseShiftMins);
+      applyMachineGroupUpdate(allocated);
+    },
+    [
+      isShiftLocked,
+      selectedMachineId,
+      currentMachineRuns,
+      getBaseShiftMins,
+      draft,
+      applyMachineGroupUpdate,
+    ]
+  );
+
+  // Combined Breakdown update across a Merged-DT split group
+  const updateCombinedBreakdown = useCallback(
+    (field: BreakdownKey, nextVal: number) => {
+      if (isShiftLocked || !selectedMachineId || currentMachineRuns.length < 2) return;
+      setValidationError(null);
+      const baseShiftMins = getBaseShiftMins(currentMachineRuns[0] || draft);
+      const combined = extractCombinedSplitTotals(currentMachineRuns);
+      const nextCombined = {
+        ...combined,
+        [field]: round2(Math.max(0, nextVal)),
+      };
+      const flagged = currentMachineRuns.map((r) => ({ ...r, isMergedDt: true }));
+      const allocated = allocateMergedSplitGroup(flagged, nextCombined, baseShiftMins);
+      applyMachineGroupUpdate(allocated);
+    },
+    [
+      isShiftLocked,
+      selectedMachineId,
+      currentMachineRuns,
+      getBaseShiftMins,
+      draft,
+      applyMachineGroupUpdate,
+    ]
+  );
+
+  // Toggle between Combined DT (1 Page) and Separate All
+  const handleToggleMergedMode = useCallback(
+    (makeMerged: boolean) => {
+      if (isShiftLocked || !selectedMachineId || currentMachineRuns.length < 2) return;
+      setValidationError(null);
+      setEditingBdField(null);
+      setEditingBdText("");
+      setEditingCtText(null);
+      setEditingSplitCt(null);
+      setSplitAddOpRunNo(null);
+
+      const baseShiftMins = getBaseShiftMins(currentMachineRuns[0] || draft);
+      let nextGroup: MachineShiftRow[];
+      if (!makeMerged) {
+        // Combined DT -> Separate All: preserve current allocated DT/OT values per split
+        const combined = extractCombinedSplitTotals(currentMachineRuns);
+        const reconciled = allocateMergedSplitGroup(currentMachineRuns, combined, baseShiftMins);
+        nextGroup = reconciled.map((r) => ({
+          ...r,
+          isMergedDt: false,
+        }));
+      } else {
+        // Separate All -> Combined DT: combine OT & 7 BDs and re-allocate across splits
+        const combined = extractCombinedSplitTotals(currentMachineRuns);
+        const flagged = currentMachineRuns.map((r) => ({ ...r, isMergedDt: true }));
+        nextGroup = allocateMergedSplitGroup(flagged, combined, baseShiftMins);
+      }
+
+      applyMachineGroupUpdate(nextGroup, draft?.runNo || 1);
+    },
+    [
+      isShiftLocked,
+      selectedMachineId,
+      currentMachineRuns,
+      getBaseShiftMins,
+      draft,
+      applyMachineGroupUpdate,
+    ]
+  );
+
+  // Add a split run to this machine (initial split defaults to Combined DT = true)
   const handleAddSplitRun = () => {
     if (isShiftLocked || !selectedMachineId || !draft) return;
+    setValidationError(null);
     const currentDraft = draft;
     const baseRun = currentDraft || rows.find((r) => r.machineId === selectedMachineId);
     if (!baseRun) return;
 
     const existingWithDraft: MachineShiftRow[] = rows.map((r) =>
-      r.machineId === selectedMachineId && (r.runNo || 1) === (currentDraft.runNo || 1) ? currentDraft : r
+      r.machineId === selectedMachineId && (r.runNo || 1) === (currentDraft.runNo || 1)
+        ? currentDraft
+        : r
     );
-    const runsForMach = existingWithDraft.filter((r) => r.machineId === selectedMachineId);
+    const runsForMach = existingWithDraft
+      .filter((r) => r.machineId === selectedMachineId)
+      .sort((a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1));
+
+    const isInitialSplit = runsForMach.length <= 1;
+    const makeMerged = isInitialSplit ? true : isMergedSplitGroup(runsForMach);
+    const existingCombined = extractCombinedSplitTotals(runsForMach);
+    const baseShiftMins = getBaseShiftMins(baseRun);
     const nextRunNo = Math.max(...runsForMach.map((r) => r.runNo || 1), 0) + 1;
 
     const newRun: MachineShiftRow = {
@@ -530,6 +824,8 @@ export function OperatorKiosk({
       srNo: baseRun.srNo,
       runNo: nextRunNo,
       isTempMachine: Boolean(baseRun.isTempMachine || baseRun.machineId?.startsWith("temp_")),
+      isMergedDt: makeMerged,
+      isManualStd: false,
       machineId: selectedMachineId,
       machineName: baseRun.machineName,
       machineCode: baseRun.machineCode,
@@ -541,7 +837,9 @@ export function OperatorKiosk({
       stdOutput: 0,
       actualOutput: 0,
       rework: 0,
-      totalWorkingMinutes: shiftWorkingMinutes || baseRun.totalWorkingMinutes,
+      overtimeMinutes: 0,
+      shiftWorkingMinutes: baseShiftMins,
+      totalWorkingMinutes: makeMerged ? 0 : baseShiftMins,
       breakdown: {
         noDisc: 0,
         change: 0,
@@ -553,6 +851,20 @@ export function OperatorKiosk({
       },
       remarks: "",
     };
+
+    if (makeMerged) {
+      const nextGroupRaw = [
+        ...runsForMach.map((r) => ({ ...r, isMergedDt: true })),
+        newRun,
+      ];
+      const allocatedGroup = allocateMergedSplitGroup(
+        nextGroupRaw,
+        existingCombined,
+        baseShiftMins
+      );
+      applyMachineGroupUpdate(allocatedGroup, nextRunNo);
+      return;
+    }
 
     const lastIdx = existingWithDraft.reduce(
       (last, r, i) => (r.machineId === selectedMachineId ? i : last),
@@ -568,7 +880,7 @@ export function OperatorKiosk({
     const balancedRows = recalculateMachineGroupStdOutputs(
       nextRows,
       selectedMachineId,
-      shiftWorkingMinutes || baseRun.totalWorkingMinutes
+      baseShiftMins
     );
 
     if (onRowsChange) {
@@ -583,45 +895,85 @@ export function OperatorKiosk({
     }
   };
 
-  // Remove a split run
+  // Remove a split run (restoring combined DT/OT when down to 1 remaining row)
   const handleRemoveSplitRun = (runNoToRemove: number) => {
     if (isShiftLocked || !selectedMachineId || runNoToRemove <= 1) return;
-    const remaining = rows.filter(
-      (r) => !(r.machineId === selectedMachineId && (r.runNo || 1) === runNoToRemove)
+    setValidationError(null);
+    setEditingSplitCt(null);
+    setSplitAddOpRunNo(null);
+
+    const existingWithDraft = rows.map((r) =>
+      r.machineId === selectedMachineId && draft && (r.runNo || 1) === (draft.runNo || 1)
+        ? draft
+        : r
     );
-    let runCounter = 1;
-    const renumbered = remaining.map((r) => {
-      if (r.machineId === selectedMachineId) {
-        const updated = {
+    const machineRuns = existingWithDraft
+      .filter((r) => r.machineId === selectedMachineId)
+      .sort((a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1));
+
+    const existingCombined = extractCombinedSplitTotals(machineRuns);
+    const wasMerged = isMergedSplitGroup(machineRuns);
+    const baseShiftMins = getBaseShiftMins(machineRuns[0] || draft);
+
+    const filteredGroup = machineRuns
+      .filter((r) => (r.runNo || 1) !== runNoToRemove)
+      .map((r, idx) => {
+        const nextNum = idx + 1;
+        return {
           ...r,
-          runNo: runCounter,
+          runNo: nextNum,
           id:
-            runCounter === 1
+            nextNum === 1
               ? `${selectedDate}_${selectedShift}_${selectedLine}_${r.machineId}`
-              : `${selectedDate}_${selectedShift}_${selectedLine}_${r.machineId}_r${runCounter}`,
+              : `${selectedDate}_${selectedShift}_${selectedLine}_${r.machineId}_r${nextNum}`,
         };
-        runCounter++;
-        return updated;
-      }
-      return r;
-    });
+      });
 
+    if (filteredGroup.length === 1) {
+      const sole = filteredGroup[0];
+      const ct = Number(sole.cycleTime) || 0;
+      const effectiveMins = round2(baseShiftMins + existingCombined.overtimeMinutes);
+      const finalSole: MachineShiftRow = {
+        ...sole,
+        isMergedDt: false,
+        isManualStd: false,
+        shiftWorkingMinutes: baseShiftMins,
+        totalWorkingMinutes: effectiveMins,
+        overtimeMinutes: existingCombined.overtimeMinutes,
+        stdOutput: ct > 0 ? Math.floor(effectiveMins / ct) : 0,
+        breakdown: {
+          noDisc: existingCombined.noDisc,
+          change: existingCombined.change,
+          power: existingCombined.power,
+          operator: existingCombined.operator,
+          machineBreakdown: existingCombined.machineBreakdown,
+          fixProgSettings: existingCombined.fixProgSettings,
+          miscellaneous: existingCombined.miscellaneous,
+        },
+      };
+      applyMachineGroupUpdate([finalSole], 1);
+      return;
+    }
+
+    if (wasMerged) {
+      const allocatedGroup = allocateMergedSplitGroup(
+        filteredGroup,
+        existingCombined,
+        baseShiftMins
+      );
+      applyMachineGroupUpdate(allocatedGroup, 1);
+      return;
+    }
+
+    const otherRows = existingWithDraft.filter((r) => r.machineId !== selectedMachineId);
+    const combinedAll = [...otherRows, ...filteredGroup];
     const balancedRows = recalculateMachineGroupStdOutputs(
-      renumbered,
+      combinedAll,
       selectedMachineId,
-      shiftWorkingMinutes || (draft?.totalWorkingMinutes ?? 465)
+      baseShiftMins
     );
-
-    if (onRowsChange) {
-      onRowsChange(balancedRows);
-    }
-    setActiveRunNo(1);
-    const nextDraft = balancedRows.find(
-      (r) => r.machineId === selectedMachineId && (r.runNo || 1) === 1
-    );
-    if (nextDraft) {
-      setDraft(nextDraft);
-    }
+    const nextGroup = balancedRows.filter((r) => r.machineId === selectedMachineId);
+    applyMachineGroupUpdate(nextGroup, 1);
   };
 
   // Switch active split run tab
@@ -632,7 +984,9 @@ export function OperatorKiosk({
     }
     const currentDraft = draft;
     const syncedRows: MachineShiftRow[] = rows.map((r) =>
-      r.machineId === selectedMachineId && (r.runNo || 1) === (currentDraft.runNo || 1) ? currentDraft : r
+      r.machineId === selectedMachineId && (r.runNo || 1) === (currentDraft.runNo || 1)
+        ? currentDraft
+        : r
     );
     const balancedRows = recalculateMachineGroupStdOutputs(
       syncedRows,
@@ -652,7 +1006,7 @@ export function OperatorKiosk({
     setValidationError(null);
   };
 
-  // Item dropdown selection
+  // Item dropdown selection (Single/Separate mode)
   const handleItemSelect = (itemId: string) => {
     if (isShiftLocked || !draft) return;
     setValidationError(null);
@@ -683,12 +1037,7 @@ export function OperatorKiosk({
     const draftOt = Math.max(0, Number(draft.overtimeMinutes) || 0);
     const effectiveMins = baseMins + draftOt;
     const targetStd = isSplit
-      ? calculateSplitRowSuggestedStd(
-          rows,
-          draft.id,
-          target.cycleTime,
-          baseMins
-        )
+      ? calculateSplitRowSuggestedStd(rows, draft.id, target.cycleTime, baseMins)
       : target.cycleTime > 0
       ? Math.floor(effectiveMins / target.cycleTime)
       : 0;
@@ -704,7 +1053,41 @@ export function OperatorKiosk({
     });
   };
 
-  // Operation dropdown selection
+  // Item dropdown selection for a split card in Combined DT mode
+  const handleSplitItemSelect = (runNo: number, itemId: string) => {
+    if (isShiftLocked) return;
+    const run = currentMachineRuns.find((r) => (r.runNo || 1) === runNo);
+    if (!run) return;
+    if (!itemId) {
+      updateSplitRun(runNo, {
+        itemId: "",
+        itemName: "",
+        operation: "",
+        cycleTime: 0,
+        stdOutput: 0,
+        isManualStd: false,
+      });
+      return;
+    }
+
+    const target = resolveMachineItemTarget(
+      run.machineId,
+      itemId,
+      items,
+      cycleTimes,
+      undefined,
+      shiftWorkingMinutes,
+      run.machineName
+    );
+    updateSplitRun(runNo, {
+      itemId,
+      itemName: target.itemName,
+      operation: target.operation,
+      cycleTime: target.cycleTime,
+    });
+  };
+
+  // Operation dropdown selection (Single/Separate mode)
   const handleOperationSelect = (operationName: string) => {
     if (isShiftLocked || !draft) return;
     setValidationError(null);
@@ -729,12 +1112,7 @@ export function OperatorKiosk({
     const draftOt = Math.max(0, Number(draft.overtimeMinutes) || 0);
     const effectiveMins = baseMins + draftOt;
     const targetStd = isSplit
-      ? calculateSplitRowSuggestedStd(
-          rows,
-          draft.id,
-          target.cycleTime,
-          baseMins
-        )
+      ? calculateSplitRowSuggestedStd(rows, draft.id, target.cycleTime, baseMins)
       : target.cycleTime > 0
       ? Math.floor(effectiveMins / target.cycleTime)
       : 0;
@@ -745,6 +1123,30 @@ export function OperatorKiosk({
       stdOutput: targetStd,
       shiftWorkingMinutes: baseMins,
       totalWorkingMinutes: effectiveMins,
+    });
+  };
+
+  // Operation dropdown selection for a split card in Combined DT mode
+  const handleSplitOperationSelect = (runNo: number, operationName: string) => {
+    if (isShiftLocked) return;
+    const run = currentMachineRuns.find((r) => (r.runNo || 1) === runNo);
+    if (!run) return;
+    if (!run.itemId) {
+      updateSplitRun(runNo, { operation: operationName });
+      return;
+    }
+    const target = resolveMachineItemTarget(
+      run.machineId,
+      run.itemId,
+      items,
+      cycleTimes,
+      operationName,
+      shiftWorkingMinutes,
+      run.machineName
+    );
+    updateSplitRun(runNo, {
+      operation: operationName,
+      cycleTime: target.cycleTime,
     });
   };
 
@@ -770,6 +1172,11 @@ export function OperatorKiosk({
       setEditingBdField(null);
       setEditingBdText("");
     }
+    if (isMergedMode && currentMachineRuns.length >= 2) {
+      const combined = extractCombinedSplitTotals(currentMachineRuns);
+      updateCombinedBreakdown(field, (Number(combined[field]) || 0) + delta);
+      return;
+    }
     const currentVal = Number(draft.breakdown?.[field]) || 0;
     const nextVal = Number(Math.max(0, currentVal + delta).toFixed(2));
     updateDraft({
@@ -787,6 +1194,11 @@ export function OperatorKiosk({
     if (editingBdField === field) {
       setEditingBdField(null);
       setEditingBdText("");
+    }
+    if (isMergedMode && currentMachineRuns.length >= 2) {
+      const combined = extractCombinedSplitTotals(currentMachineRuns);
+      updateCombinedBreakdown(field, (Number(combined[field]) || 0) + unaccountedMins);
+      return;
     }
     const currentVal = Number(draft.breakdown?.[field]) || 0;
     const nextVal = Number(Math.max(0, currentVal + unaccountedMins).toFixed(2));
@@ -895,14 +1307,26 @@ export function OperatorKiosk({
           if (onRefreshMasterData) await onRefreshMasterData();
 
           if (draft) {
-            setDraft((prev) => (prev ? { ...prev, operatorName: res.operator.name } : null));
-            if (onRowsChange) {
-              const updated = rows.map((r) =>
-                r.machineId === draft.machineId ? { ...r, operatorName: res.operator.name } : r
+            const targetRunNo = quickAddTargetRunNo ?? (draft.runNo || 1);
+            if (isMergedMode && currentMachineRuns.length >= 2) {
+              updateSplitRun(targetRunNo, { operatorName: res.operator.name });
+            } else {
+              setDraft((prev) =>
+                prev && (prev.runNo || 1) === targetRunNo
+                  ? { ...prev, operatorName: res.operator.name }
+                  : prev
               );
-              onRowsChange(updated);
+              if (onRowsChange) {
+                const updated = rows.map((r) =>
+                  r.machineId === draft.machineId && (r.runNo || 1) === targetRunNo
+                    ? { ...r, operatorName: res.operator.name }
+                    : r
+                );
+                onRowsChange(updated);
+              }
             }
           }
+          setQuickAddTargetRunNo(null);
           setNewOperatorName("");
           setShowAddOperatorModal(false);
           return res;
@@ -937,29 +1361,49 @@ export function OperatorKiosk({
           if (onRefreshMasterData) await onRefreshMasterData();
 
           if (draft) {
-            const ct = Number(draft.cycleTime) || 0;
-            const shiftMins =
-              Number(draft.shiftWorkingMinutes ?? draft.totalWorkingMinutes) ||
-              shiftWorkingMinutes ||
-              465;
-            const std = ct > 0 ? Math.floor(shiftMins / ct) : draft.stdOutput;
+            const targetRunNo = quickAddTargetRunNo ?? (draft.runNo || 1);
+            if (isMergedMode && currentMachineRuns.length >= 2) {
+              updateSplitRun(targetRunNo, {
+                itemId: res.item.id,
+                itemName: res.item.itemName,
+                operation: res.item.operation,
+              });
+            } else {
+              const ct = Number(draft.cycleTime) || 0;
+              const shiftMins =
+                Number(draft.shiftWorkingMinutes ?? draft.totalWorkingMinutes) ||
+                shiftWorkingMinutes ||
+                465;
+              const std = ct > 0 ? Math.floor(shiftMins / ct) : draft.stdOutput;
 
-            const updatedDraft = {
-              ...draft,
-              itemId: res.item.id,
-              itemName: res.item.itemName,
-              operation: res.item.operation,
-              stdOutput: std,
-            };
-            setDraft(updatedDraft);
+              const updatedDraft = {
+                ...draft,
+                itemId: res.item.id,
+                itemName: res.item.itemName,
+                operation: res.item.operation,
+                stdOutput: std,
+              };
+              if ((draft.runNo || 1) === targetRunNo) {
+                setDraft(updatedDraft);
+              }
 
-            if (onRowsChange) {
-              const updated = rows.map((r) =>
-                r.machineId === draft.machineId ? { ...r, ...updatedDraft } : r
-              );
-              onRowsChange(updated);
+              if (onRowsChange) {
+                const updated = rows.map((r) =>
+                  r.machineId === draft.machineId && (r.runNo || 1) === targetRunNo
+                    ? {
+                        ...r,
+                        itemId: res.item.id,
+                        itemName: res.item.itemName,
+                        operation: res.item.operation,
+                        stdOutput: ct > 0 ? Math.floor(shiftMins / ct) : r.stdOutput,
+                      }
+                    : r
+                );
+                onRowsChange(updated);
+              }
             }
           }
+          setQuickAddTargetRunNo(null);
           setNewItemName("");
           setNewItemCode("");
           setNewItemOperation("");
@@ -983,14 +1427,19 @@ export function OperatorKiosk({
 
   const handleQuickCreateOperation = async () => {
     const opName = newOperationName.trim();
-    if (!opName || !draft?.itemId) return;
+    const targetRunNo = splitAddOpRunNo ?? (draft?.runNo || 1);
+    const targetRow =
+      (isMergedMode
+        ? currentMachineRuns.find((r) => (r.runNo || 1) === targetRunNo)
+        : draft) || draft;
+    if (!opName || !targetRow?.itemId) return;
 
     setIsInlineSaving(true);
     setQuickAddError(null);
     try {
       await runWithFeedback(
         async () => {
-          const currentItem = items.find((i) => i.id === draft.itemId);
+          const currentItem = items.find((i) => i.id === targetRow.itemId);
           if (currentItem) {
             const existingOps = (currentItem.operation || "")
               .split(/[,/]/)
@@ -1007,24 +1456,29 @@ export function OperatorKiosk({
           }
 
           if (
-            draft.machineId &&
-            !draft.machineId.startsWith("temp_") &&
-            !draft.isTempMachine &&
-            draft.itemId &&
-            (draft.cycleTime || 0) > 0
+            targetRow.machineId &&
+            !targetRow.machineId.startsWith("temp_") &&
+            !targetRow.isTempMachine &&
+            targetRow.itemId &&
+            (targetRow.cycleTime || 0) > 0
           ) {
             await upsertMachineItemCycleTime({
-              machineId: draft.machineId,
-              itemId: draft.itemId,
+              machineId: targetRow.machineId,
+              itemId: targetRow.itemId,
               operation: opName,
-              cycleTime: draft.cycleTime || 0,
-              stdOutput: draft.stdOutput || 0,
+              cycleTime: targetRow.cycleTime || 0,
+              stdOutput: targetRow.stdOutput || 0,
             });
           }
 
           if (onRefreshMasterData) await onRefreshMasterData();
-          handleOperationSelect(opName);
+          if (isMergedMode && currentMachineRuns.length >= 2) {
+            handleSplitOperationSelect(targetRunNo, opName);
+          } else {
+            handleOperationSelect(opName);
+          }
           setShowAddOpInput(false);
+          setSplitAddOpRunNo(null);
           setNewOperationName("");
         },
         {
@@ -1162,16 +1616,49 @@ export function OperatorKiosk({
     }
   };
 
-  // Submit entry with full validation
-  const handleSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (isShiftLocked || !draft || !selectedMachineId) return;
-
+  // Build the list of run(s) targeted for save
+  const getRunsForSave = useCallback((): MachineShiftRow[] => {
+    if (!draft || !selectedMachineId) return [];
     const allMachineRuns = rows
       .filter((r) => r.machineId === selectedMachineId)
       .map((r) => ((r.runNo || 1) === (draft.runNo || 1) ? draft : r));
+    return allMachineRuns.length > 0 ? allMachineRuns : [draft];
+  }, [draft, selectedMachineId, rows]);
 
-    const runsToSave = allMachineRuns.length > 0 ? allMachineRuns : [draft];
+  // Focus the first missing Job & Cycle Setup input when returning to edit
+  const focusJobSetupField = useCallback(
+    (fieldKey: JobSetupFieldKey, runNo?: number) => {
+      if (isMergedMode && currentMachineRuns.length >= 2 && runNo !== undefined) {
+        const el = splitFieldRefs.current[`${runNo}_${fieldKey}`];
+        if (el) {
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+          el.focus();
+          return;
+        }
+      }
+      if (fieldKey === "operator") {
+        operatorSelectRef.current?.focus();
+      } else if (fieldKey === "item") {
+        itemSelectRef.current?.focus();
+      } else if (fieldKey === "operation") {
+        (operationSelectRef.current || operationTextRef.current)?.focus();
+      } else if (fieldKey === "cycleTime") {
+        cycleTimeInputRef.current?.focus();
+      }
+    },
+    [isMergedMode, currentMachineRuns.length]
+  );
+
+  // Executes existing validation + save flow (reconciling Merged DT split groups first)
+  const executeSave = () => {
+    if (isShiftLocked || isSaving || !draft || !selectedMachineId) return;
+
+    let runsToSave = getRunsForSave();
+    if (isMergedSplitGroup(runsToSave)) {
+      const baseShiftMins = getBaseShiftMins(runsToSave[0] || draft);
+      const combined = extractCombinedSplitTotals(runsToSave);
+      runsToSave = allocateMergedSplitGroup(runsToSave, combined, baseShiftMins);
+    }
 
     const hasAnyActivity = runsToSave.some(
       (r) =>
@@ -1251,6 +1738,75 @@ export function OperatorKiosk({
     setSaveSuccessMsg(true);
     setTimeout(() => setSaveSuccessMsg(false), 2500);
   };
+
+  // Submit entry: check the 4 Job & Cycle Setup fields first (non-blocking)
+  const handleSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isShiftLocked || isSaving || !draft || !selectedMachineId) return;
+
+    const runsToSave = getRunsForSave();
+    const checkedRuns = onSaveMachineRuns ? runsToSave : [draft];
+    const missingSummary = getMissingJobSetupFields(
+      checkedRuns,
+      draft.machineName,
+      Boolean(onSaveMachineRuns)
+    );
+
+    if (missingSummary) {
+      setMissingFieldsWarning(missingSummary);
+      return;
+    }
+
+    executeSave();
+  };
+
+  const handleGoBackAndFill = useCallback(() => {
+    const firstMissingRun = missingFieldsWarning?.runs[0];
+    const firstMissingField = firstMissingRun?.fields[0]?.key;
+    setMissingFieldsWarning(null);
+
+    if (!firstMissingRun || !firstMissingField) return;
+    if (isMergedMode && currentMachineRuns.length >= 2) {
+      requestAnimationFrame(() =>
+        focusJobSetupField(firstMissingField, firstMissingRun.runNo)
+      );
+      return;
+    }
+
+    const currentRunNo = draft?.runNo || 1;
+    if (firstMissingRun.runNo !== currentRunNo) {
+      setActiveRunNo(firstMissingRun.runNo);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => focusJobSetupField(firstMissingField));
+      });
+    } else {
+      requestAnimationFrame(() => focusJobSetupField(firstMissingField));
+    }
+  }, [
+    missingFieldsWarning,
+    isMergedMode,
+    currentMachineRuns.length,
+    draft?.runNo,
+    focusJobSetupField,
+  ]);
+
+  const handleConfirmSaveAnyway = () => {
+    if (isSaving) return;
+    setMissingFieldsWarning(null);
+    executeSave();
+  };
+
+  // Close missing-fields modal on Escape
+  useEffect(() => {
+    if (!missingFieldsWarning) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        handleGoBackAndFill();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [missingFieldsWarning, handleGoBackAndFill]);
 
   // Prev / Next Machine Navigation
   const allNavigableMachines = useMemo(() => {
@@ -1795,11 +2351,26 @@ export function OperatorKiosk({
               ? "border-l-4 border-l-emerald-500 bg-white border-slate-200 hover:border-emerald-400"
               : "border-l-4 border-l-slate-300 bg-white border-slate-200 hover:border-slate-400";
 
+            const machIsMerged = machRuns.length >= 2 && isMergedSplitGroup(machRuns);
+            const itemSummary =
+              machRuns.length >= 2
+                ? Array.from(
+                    new Set(machRuns.map((r) => r.itemName || r.itemId).filter(Boolean))
+                  ).join(" / ") || "No Item Assigned"
+                : machRuns[0]?.itemName || machRuns[0]?.itemId || "No Item Assigned";
+
             return (
-              <button
+              <div
                 key={machine.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onSelectMachineId(machine.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectMachineId(machine.id);
+                  }
+                }}
                 className={`relative text-left p-2.5 sm:p-3 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[118px] group cursor-pointer ${cardBorderClass}`}
               >
                 <div>
@@ -1810,8 +2381,14 @@ export function OperatorKiosk({
                         #{index + 1}
                       </span>
                       {machRuns.length > 1 && (
-                        <span className="px-1 py-0.2 rounded bg-blue-100 text-blue-800 text-[9px] font-bold">
-                          {machRuns.length} runs
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                            machIsMerged
+                              ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
+                              : "bg-blue-100 text-blue-800"
+                          }`}
+                        >
+                          {machIsMerged ? `${machRuns.length} Splits` : `${machRuns.length} Runs · Sep`}
                         </span>
                       )}
                       {totalOt > 0 && (
@@ -1863,8 +2440,33 @@ export function OperatorKiosk({
                     {machine.name}
                   </h3>
                   <p className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
-                    {machRuns[0]?.itemName || machRuns[0]?.itemId || "No Item Assigned"}
+                    {itemSummary}
                   </p>
+
+                  {/* Separate-mode quick run selection pills */}
+                  {machRuns.length >= 2 && !machIsMerged && (
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {[...machRuns]
+                        .sort((a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1))
+                        .map((runRow, rIdx) => {
+                          const runNum = Number(runRow.runNo) || rIdx + 1;
+                          return (
+                            <button
+                              key={runRow.id || runNum}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectMachineId(machine.id);
+                                setActiveRunNo(runNum);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-600 hover:text-white text-[9px] font-mono font-bold text-slate-700 border border-slate-200 transition-colors"
+                            >
+                              Run {runNum}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Card Footer: Metrics & Time */}
@@ -1891,7 +2493,7 @@ export function OperatorKiosk({
                     </span>
                   )}
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -1942,9 +2544,24 @@ export function OperatorKiosk({
 
   const hasEntryError = hasEnteredOutputOrBd && !timeBalance.isBalanced;
 
+  const isUnifiedSplitView = currentMachineRuns.length >= 2 && isMergedMode;
+  const combinedTotals = extractCombinedSplitTotals(currentMachineRuns);
+  const combinedTotalBd = round2(
+    combinedTotals.noDisc +
+      combinedTotals.change +
+      combinedTotals.power +
+      combinedTotals.operator +
+      combinedTotals.machineBreakdown +
+      combinedTotals.fixProgSettings +
+      combinedTotals.miscellaneous
+  );
+
   // Shift progress bar percentages (including Overtime)
   const effectiveShiftMins = timeBalance.shiftMinutes || rowShiftMins;
   const draftOvertimeMins = Math.max(0, Number(draft.overtimeMinutes) || 0);
+  const activeOvertimeMins = isUnifiedSplitView
+    ? combinedTotals.overtimeMinutes
+    : draftOvertimeMins;
   const totalMachineOtMins = currentMachineRuns.reduce(
     (sum, r) => sum + Math.max(0, Number(r.overtimeMinutes) || 0),
     0
@@ -1957,6 +2574,191 @@ export function OperatorKiosk({
     effectiveShiftMins > 0
       ? Math.min(100 - prodPct, Math.round((timeBalance.loggedBreakdownMinutes / effectiveShiftMins) * 100))
       : 0;
+
+  // Shared 7-category Breakdown & Downtime section for both Single/Separate and Unified Combined-DT views
+  const renderBreakdownCardGrid = (opts: {
+    isCombined: boolean;
+    bdValues: Record<BreakdownKey, number>;
+    totalBdMins: number;
+    pctDenominator: number;
+  }) => (
+    <div className="bg-white p-2.5 sm:p-3 rounded-lg border-2 border-slate-300 shadow-xs space-y-2.5">
+      {/* Header Strip with Unaccounted Time status */}
+      <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-2 flex-wrap gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className={`w-2 h-2 rounded-full ${TOTAL_DOWNTIME_THEME.dotBgClass}`} />
+          <span>Breakdown &amp; Downtime Minutes</span>
+          {opts.isCombined && (
+            <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+              Combined Shift DT
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 font-mono text-[11px] flex-wrap">
+          <span className="text-slate-600">
+            {opts.isCombined ? "Total BD (m):" : "Run BD:"}{" "}
+            <strong className={TOTAL_DOWNTIME_THEME.textClass}>{opts.totalBdMins}m</strong>
+          </span>
+
+          {opts.isCombined && (
+            <span className="text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded font-bold">
+              BD %: {calculateDowntimePct(opts.totalBdMins, opts.pctDenominator)}%
+            </span>
+          )}
+
+          {timeBalance.isBalanced ? (
+            <span className="text-emerald-700 bg-emerald-100 border border-emerald-300 px-1.5 py-0.2 rounded font-bold flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+              <span>
+                {timeBalance.isFullTargetBalanced && (timeBalance.cycleRemainderMinutes ?? 0) > 0
+                  ? `Balanced ✓ (100% Target · ${timeBalance.cycleRemainderMinutes}m rem.)`
+                  : "Balanced"}
+              </span>
+            </span>
+          ) : (
+            <span
+              className={`px-1.5 py-0.2 rounded font-bold flex items-center gap-1 ${
+                timeBalance.isProductionExceeded || timeBalance.isOver
+                  ? "bg-rose-100 text-rose-800 border border-rose-300"
+                  : "bg-amber-100 text-amber-900 border border-amber-300"
+              }`}
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              <span>
+                {timeBalance.isProductionExceeded
+                  ? "Exceeds Shift"
+                  : timeBalance.isOver
+                  ? `Over +${Math.abs(timeBalance.unaccountedMinutes)}m`
+                  : `Fill +${timeBalance.unaccountedMinutes}m`}
+              </span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* 7 Breakdown Cards in tight responsive grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2">
+        {BD_CONFIG.map((cfg) => {
+          const val = Number(opts.bdValues[cfg.key]) || 0;
+          const catDowntimePct = calculateDowntimePct(val, opts.pctDenominator);
+
+          return (
+            <div
+              key={cfg.key}
+              className={`p-2 rounded-lg border bg-slate-50/50 hover:bg-slate-50 transition-colors flex flex-col justify-between ${cfg.cardBorder}`}
+            >
+              {/* Top Row: Label & % Pill */}
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <span
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800 truncate"
+                  title={cfg.sublabel}
+                >
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${cfg.dotBg}`} />
+                  <span className="truncate">{cfg.label}</span>
+                </span>
+                <span
+                  className={`text-[9px] font-bold font-mono px-1 py-0.2 rounded border ${cfg.badgeBg}`}
+                >
+                  {catDowntimePct}%
+                </span>
+              </div>
+
+              {/* Middle: Decimal Input */}
+              <div className="my-1">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  inputMode="decimal"
+                  disabled={isShiftLocked}
+                  value={
+                    editingBdField === cfg.key
+                      ? editingBdText
+                      : val > 0
+                      ? val
+                      : ""
+                  }
+                  onFocus={() => {
+                    setEditingBdField(cfg.key);
+                    setEditingBdText(val > 0 ? String(val) : "");
+                  }}
+                  onChange={(e) => {
+                    setEditingBdText(e.target.value);
+                    const parsed = parseFloat(e.target.value);
+                    const nextNum =
+                      !isNaN(parsed) && parsed >= 0
+                        ? Number(parsed.toFixed(2))
+                        : e.target.value === ""
+                        ? 0
+                        : null;
+                    if (nextNum === null) return;
+                    if (opts.isCombined) {
+                      updateCombinedBreakdown(cfg.key, nextNum);
+                    } else {
+                      updateDraft({
+                        breakdown: {
+                          ...draft.breakdown,
+                          [cfg.key]: nextNum,
+                        },
+                      });
+                    }
+                  }}
+                  onBlur={() => {
+                    setEditingBdField(null);
+                    setEditingBdText("");
+                  }}
+                  placeholder="0"
+                  className="w-full min-h-[40px] lg:min-h-[32px] text-base lg:text-sm font-semibold font-mono text-center bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+                />
+              </div>
+
+              {/* Bottom Action Row: Quick add chips & 1-tap Fill */}
+              <div className="flex items-center justify-between gap-1 mt-0.5 pt-1 border-t border-slate-200/60">
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={isShiftLocked}
+                    onClick={() => handleBreakdownStep(cfg.key, cfg.step1)}
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
+                  >
+                    +{cfg.step1}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isShiftLocked}
+                    onClick={() => handleBreakdownStep(cfg.key, cfg.step2)}
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
+                  >
+                    +{cfg.step2}
+                  </button>
+                </div>
+
+                {!isShiftLocked && !timeBalance.isFullTargetBalanced && timeBalance.unaccountedMinutes > 0.01 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleFillUnaccountedToField(cfg.key, timeBalance.unaccountedMinutes)
+                    }
+                    className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-colors shrink-0 cursor-pointer"
+                    title={`Assign remaining ${timeBalance.unaccountedMinutes} mins to ${cfg.label}`}
+                  >
+                    Fill {timeBalance.unaccountedMinutes}m
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {opts.isCombined && (
+        <p className="text-[11px] text-slate-500 border-t-2 border-slate-200 pt-2">
+          Combined shift downtime is automatically allocated across split runs on save.
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <div className="w-full space-y-2">
@@ -2126,7 +2928,7 @@ export function OperatorKiosk({
         {/* Center: Overtime (mins) Input & Quick Presets */}
         <div className="flex flex-wrap items-center gap-1.5 bg-slate-950/70 px-2.5 py-1 rounded border border-slate-800 text-xs">
           <span className="text-[11px] font-bold text-amber-300 whitespace-nowrap">
-            Overtime (mins):
+            {isUnifiedSplitView ? "Shared OT (mins):" : "Overtime (mins):"}
           </span>
           <input
             type="number"
@@ -2134,9 +2936,13 @@ export function OperatorKiosk({
             step="1"
             inputMode="numeric"
             disabled={isShiftLocked}
-            value={draftOvertimeMins > 0 ? draftOvertimeMins : ""}
+            value={activeOvertimeMins > 0 ? activeOvertimeMins : ""}
             onChange={(e) => {
               const ot = Math.round(Math.max(0, parseInt(e.target.value, 10) || 0));
+              if (isUnifiedSplitView) {
+                updateCombinedOvertime(ot);
+                return;
+              }
               const baseMins = shiftWorkingMinutes || draft.shiftWorkingMinutes || rowShiftMins || 465;
               updateDraft({
                 overtimeMinutes: ot,
@@ -2154,7 +2960,11 @@ export function OperatorKiosk({
                   key={preset}
                   type="button"
                   onClick={() => {
-                    const nextOt = draftOvertimeMins + preset;
+                    const nextOt = activeOvertimeMins + preset;
+                    if (isUnifiedSplitView) {
+                      updateCombinedOvertime(nextOt);
+                      return;
+                    }
                     const baseMins = shiftWorkingMinutes || draft.shiftWorkingMinutes || rowShiftMins || 465;
                     updateDraft({
                       overtimeMinutes: nextOt,
@@ -2167,10 +2977,14 @@ export function OperatorKiosk({
                   +{preset}m
                 </button>
               ))}
-              {draftOvertimeMins > 0 && (
+              {activeOvertimeMins > 0 && (
                 <button
                   type="button"
                   onClick={() => {
+                    if (isUnifiedSplitView) {
+                      updateCombinedOvertime(0);
+                      return;
+                    }
                     const baseMins = shiftWorkingMinutes || draft.shiftWorkingMinutes || rowShiftMins || 465;
                     updateDraft({
                       overtimeMinutes: 0,
@@ -2179,9 +2993,9 @@ export function OperatorKiosk({
                     });
                   }}
                   className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-950 hover:bg-rose-800 text-rose-200 border border-rose-700 cursor-pointer"
-                  title="Clear run overtime"
+                  title="Clear overtime"
                 >
-                  0
+                  Clear
                 </button>
               )}
             </div>
@@ -2279,95 +3093,638 @@ export function OperatorKiosk({
         </div>
       </div>
 
-      {/* 2. Split-Run Tab Bar (Horizontal Scrollable Strip, Zero Vertical Stacking) */}
-      <div className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 shadow-2xs flex items-center justify-between gap-2 overflow-x-auto">
-        <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
-          <span className="text-[11px] font-bold text-slate-600 shrink-0 flex items-center gap-1">
-            <span>Runs:</span>
-          </span>
+      {/* 2. Unified Split Control Bar (Stable Left-Anchored Toggle Across Modes) */}
+      <div className="bg-white px-3 py-2 rounded-lg border-2 border-slate-300 shadow-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {currentMachineRuns.length >= 2 && (
+              <>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 shrink-0">
+                  {currentMachineRuns.length} Split Runs
+                </span>
 
-          {currentMachineRuns.map((r, idx) => {
-            const runNum = r.runNo || idx + 1;
-            const isSelected = (draft.runNo || 1) === runNum;
-            const rProd = (Number(r.actualOutput) || 0) * (Number(r.cycleTime) || 0);
-            const rBd = calculateTotalBreakdown(r.breakdown);
-            const rTotalMins = Math.round(rProd + rBd);
-
-            return (
-              <div
-                key={r.id || runNum}
-                className={`inline-flex items-center rounded-md border text-xs font-semibold transition-all shrink-0 ${
-                  isSelected
-                    ? "bg-blue-600 text-white border-blue-700 shadow-2xs"
-                    : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => handleSelectRun(runNum)}
-                  className="px-2.5 py-1 flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Run #{runNum}</span>
-                  <span
-                    className={`text-[10px] font-mono ${
-                      isSelected ? "text-blue-100" : "text-slate-500"
-                    }`}
-                  >
-                    ({rTotalMins}m)
-                  </span>
-                </button>
-
-                {/* Remove button for split runs (run > 1) */}
-                {!isShiftLocked && runNum > 1 && (
+                {/* Mode Segmented Toggle — Always stays on the left side */}
+                <div className="inline-flex items-center rounded-md bg-slate-100 p-0.5 border border-slate-300 text-[11px] font-bold shrink-0">
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRemoveSplitRun(runNum);
+                    disabled={isShiftLocked}
+                    onClick={() => {
+                      if (!isMergedMode) handleToggleMergedMode(true);
                     }}
-                    className={`pr-1.5 pl-0.5 hover:text-rose-300 cursor-pointer ${
-                      isSelected ? "text-blue-200" : "text-slate-400 hover:text-rose-600"
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer disabled:opacity-50 ${
+                      isMergedMode
+                        ? "bg-slate-900 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
                     }`}
-                    title={`Delete Run #${runNum}`}
                   >
-                    <X className="w-3 h-3" />
+                    Combined DT (1 Page)
                   </button>
-                )}
-              </div>
-            );
-          })}
+                  <button
+                    type="button"
+                    disabled={isShiftLocked}
+                    onClick={() => {
+                      if (isMergedMode) handleToggleMergedMode(false);
+                    }}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer disabled:opacity-50 ${
+                      !isMergedMode
+                        ? "bg-slate-900 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+                    }`}
+                  >
+                    Separate All
+                  </button>
+                </div>
 
-          {/* + Split Run Button */}
-          {!isShiftLocked && (
-            <button
-              type="button"
-              onClick={handleAddSplitRun}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-900 hover:bg-slate-800 text-white shadow-2xs transition-colors shrink-0 cursor-pointer"
-              title="Add another split run to this machine"
-            >
-              <Plus className="w-3 h-3 text-emerald-400" />
-              <span>+ Split Run</span>
-            </button>
+                <span className="hidden sm:inline-block h-5 w-px bg-slate-300 shrink-0" />
+              </>
+            )}
+
+            {!isUnifiedSplitView && (
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                <span className="text-[11px] font-bold text-slate-600 shrink-0">
+                  Runs:
+                </span>
+
+                {currentMachineRuns.map((r, idx) => {
+                  const runNum = r.runNo || idx + 1;
+                  const isSelected = (draft.runNo || 1) === runNum;
+                  const rProd = (Number(r.actualOutput) || 0) * (Number(r.cycleTime) || 0);
+                  const rBd = calculateTotalBreakdown(r.breakdown);
+                  const rTotalMins = Math.round(rProd + rBd);
+
+                  return (
+                    <div
+                      key={r.id || runNum}
+                      className={`inline-flex items-center rounded-md border text-xs font-semibold transition-all shrink-0 ${
+                        isSelected
+                          ? "bg-blue-600 text-white border-blue-700 shadow-2xs"
+                          : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectRun(runNum)}
+                        className="px-2.5 py-1 flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Run #{runNum}</span>
+                        <span
+                          className={`text-[10px] font-mono ${
+                            isSelected ? "text-blue-100" : "text-slate-500"
+                          }`}
+                        >
+                          ({rTotalMins}m)
+                        </span>
+                      </button>
+
+                      {/* Remove button for split runs (run > 1) */}
+                      {!isShiftLocked && runNum > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveSplitRun(runNum);
+                          }}
+                          className={`pr-1.5 pl-0.5 hover:text-rose-300 cursor-pointer ${
+                            isSelected ? "text-blue-200" : "text-slate-400 hover:text-rose-600"
+                          }`}
+                          title={`Delete Run #${runNum}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* + Add Split / + Split Run Button */}
+            {!isShiftLocked && (
+              <button
+                type="button"
+                onClick={handleAddSplitRun}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md bg-slate-900 hover:bg-slate-800 text-white shadow-2xs transition-colors shrink-0 cursor-pointer"
+                title="Add another split run to this machine"
+              >
+                <Plus className="w-3 h-3 text-emerald-400" />
+                <span>{isUnifiedSplitView ? "+ Add Split" : "+ Split Run"}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Right: Combined Machine Totals */}
+          {currentMachineRuns.length > 1 && (
+            <div className="text-[11px] text-slate-600 font-mono shrink-0">
+              Machine Total: <strong className="text-slate-900">{totalMachAct}</strong> /{" "}
+              {totalMachStd} pcs ({machEfficiency}%)
+            </div>
           )}
         </div>
 
-        {/* Combined Machine Status Badge */}
-        {currentMachineRuns.length > 1 && (
-          <div className="text-[10px] text-slate-500 font-mono shrink-0 hidden sm:block">
-            Machine Total: <strong>{totalMachAct}</strong> / {totalMachStd} pcs ({machEfficiency}%)
+        {/* Combined Shift Time Balance Bar (Shown in Unified Combined DT mode) */}
+        {isUnifiedSplitView && (
+          <div className="border-t-2 border-slate-200 pt-2">
+            <div className="bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+              <div className="flex flex-wrap items-center gap-3 text-slate-700">
+                <span>
+                  Planned:{" "}
+                  <strong className="text-slate-900">{effectiveShiftMins}m</strong>
+                  {totalMachineOtMins > 0 && (
+                    <span className="ml-1 text-[10px] text-amber-700 font-bold">
+                      (+{totalMachineOtMins}m OT)
+                    </span>
+                  )}
+                </span>
+                <span>
+                  Total Prod:{" "}
+                  <strong className="text-emerald-700">{timeBalance.productionMinutes}m</strong>
+                </span>
+                <span>
+                  Combined DT:{" "}
+                  <strong className={TOTAL_DOWNTIME_THEME.textClass}>{combinedTotalBd}m</strong>
+                </span>
+                <span>
+                  Balance:{" "}
+                  {timeBalance.isBalanced ? (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold">
+                      0m ✓
+                    </span>
+                  ) : (
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold border ${
+                        timeBalance.isProductionExceeded || timeBalance.isOver
+                          ? "bg-rose-100 text-rose-800 border-rose-300"
+                          : "bg-amber-100 text-amber-900 border-amber-300"
+                      }`}
+                    >
+                      {timeBalance.isProductionExceeded
+                        ? "Exceeds"
+                        : timeBalance.isOver
+                        ? `-${Math.abs(timeBalance.unaccountedMinutes)}m (Over)`
+                        : `+${timeBalance.unaccountedMinutes}m`}
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              <div className="w-full sm:w-44 h-1.5 bg-slate-200 rounded-full overflow-hidden flex border border-slate-300">
+                <div
+                  style={{ width: `${prodPct}%` }}
+                  className="bg-emerald-500 h-full"
+                  title={`Total Production: ${timeBalance.productionMinutes}m`}
+                />
+                <div
+                  style={{ width: `${bdPct}%` }}
+                  className={`${TOTAL_DOWNTIME_THEME.dotBgClass} h-full`}
+                  title={`Combined Breakdown: ${combinedTotalBd}m`}
+                />
+              </div>
+            </div>
           </div>
         )}
       </div>
 
-      {/* 3. Main Workspace Grid (Left Column 5 cols + Right Column 7 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pb-32 lg:pb-1">
+      {/* 3. Main Workspace: Unified Single Page (when Combined DT) OR Standard 2-Column Cockpit */}
+      {isUnifiedSplitView ? (
+        <div className="space-y-3 border-t-2 border-slate-300 pt-2.5 pb-32 lg:pb-1">
+          {/* Band 2: Per-Split Run Cards (Stacked Vertically with Clear Split Dividers) */}
+          <div className="space-y-2.5">
+            {[...currentMachineRuns]
+              .sort((a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1))
+              .map((run, splitIdx) => {
+                const runNum = Number(run.runNo) || 1;
+                const splitProdMins = round2(
+                  (Number(run.actualOutput) || 0) * (Number(run.cycleTime) || 0)
+                );
+                const splitAllocMins = round2(Number(run.totalWorkingMinutes) || 0);
+                const splitEff =
+                  run.stdOutput > 0
+                    ? calculateEfficiency(run.actualOutput, run.stdOutput)
+                    : 0;
+                const splitOperations = run.itemId
+                  ? getOperationsForItem(
+                      run.itemId,
+                      items,
+                      cycleTimes,
+                      run.machineId,
+                      run.machineName
+                    )
+                  : [];
+
+                return (
+                  <React.Fragment key={run.id || runNum}>
+                    {splitIdx > 0 && (
+                      <div className="flex items-center gap-2 py-0.5">
+                        <div className="flex-1 border-t-2 border-dashed border-slate-300" />
+                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 bg-slate-100 border border-slate-300 px-2 py-0.5 rounded-full">
+                          Split Run #{runNum}
+                        </span>
+                        <div className="flex-1 border-t-2 border-dashed border-slate-300" />
+                      </div>
+                    )}
+                    <div className="bg-white rounded-lg border-2 border-slate-300 border-l-4 border-l-blue-600 shadow-xs p-3 space-y-2.5">
+                      {/* Split Card Header */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 border-b-2 border-slate-200 -mx-3 -mt-3 px-3 py-2 rounded-t-md">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-600 text-white text-xs font-bold font-mono">
+                            Run {runNum}
+                          </span>
+                          <span className="text-xs font-mono text-slate-600">
+                            Prod: <strong className="text-slate-900">{splitProdMins}m</strong>
+                          </span>
+                          <span className="text-xs font-mono text-slate-500">
+                            Alloc: <strong className="text-slate-800">{splitAllocMins}m</strong>
+                          </span>
+                          {run.isManualStd && (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                              <span>Manual Std</span>
+                              {!isShiftLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleManualSplitStdChange(runNum, "", true)}
+                                  className="underline text-amber-950 hover:text-blue-700 cursor-pointer"
+                                >
+                                  Reset to Auto
+                                </button>
+                              )}
+                            </span>
+                          )}
+                        </div>
+
+                        {!isShiftLocked && runNum > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSplitRun(runNum)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition-colors cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                            <span>Remove Split</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 2-Column Per-Split Body with Explicit Divider Between Setup & Output */}
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 lg:gap-0 lg:divide-x-2 lg:divide-slate-200">
+                        {/* Section A: Job & Cycle Setup */}
+                        <div className="space-y-2 bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 lg:mr-2.5">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
+                            <Wrench className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Job &amp; Cycle Setup</span>
+                          </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          {/* Operator */}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Operator *
+                            </label>
+                            <div className="flex gap-1">
+                              <select
+                                ref={(el) => {
+                                  splitFieldRefs.current[`${runNum}_operator`] = el;
+                                }}
+                                disabled={isShiftLocked}
+                                value={run.operatorName || ""}
+                                onChange={(e) =>
+                                  updateSplitRun(runNum, { operatorName: e.target.value })
+                                }
+                                className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                              >
+                                <option value="">— Select Operator —</option>
+                                {operators.map((op) => (
+                                  <option key={op} value={op}>
+                                    {op}
+                                  </option>
+                                ))}
+                              </select>
+                              {!isShiftLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setQuickAddTargetRunNo(runNum);
+                                    setShowAddOperatorModal(true);
+                                  }}
+                                  className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0"
+                                  title="Add Operator"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Item */}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Part / Component *
+                            </label>
+                            <div className="flex gap-1">
+                              <select
+                                ref={(el) => {
+                                  splitFieldRefs.current[`${runNum}_item`] = el;
+                                }}
+                                disabled={isShiftLocked}
+                                value={run.itemId || ""}
+                                onChange={(e) => handleSplitItemSelect(runNum, e.target.value)}
+                                className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                              >
+                                <option value="">— Select Item —</option>
+                                {uniqueItems.map((it) => (
+                                  <option key={it.id} value={it.id}>
+                                    {it.itemCode} — {it.itemName}
+                                  </option>
+                                ))}
+                              </select>
+                              {!isShiftLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setQuickAddTargetRunNo(runNum);
+                                    setShowAddItemModal(true);
+                                  }}
+                                  className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0"
+                                  title="Add Item"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Operation */}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Operation
+                            </label>
+                            <div className="flex gap-1">
+                              {splitOperations.length > 0 ? (
+                                <select
+                                  ref={(el) => {
+                                    splitFieldRefs.current[`${runNum}_operation`] = el;
+                                  }}
+                                  disabled={isShiftLocked}
+                                  value={run.operation || ""}
+                                  onChange={(e) =>
+                                    handleSplitOperationSelect(runNum, e.target.value)
+                                  }
+                                  className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                                >
+                                  <option value="">— Select Operation —</option>
+                                  {splitOperations.map((op) => (
+                                    <option key={op} value={op}>
+                                      {op}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  ref={(el) => {
+                                    splitFieldRefs.current[`${runNum}_operation`] = el;
+                                  }}
+                                  type="text"
+                                  disabled={isShiftLocked}
+                                  placeholder="e.g. OP-10"
+                                  value={run.operation || ""}
+                                  onChange={(e) =>
+                                    updateSplitRun(runNum, { operation: e.target.value })
+                                  }
+                                  className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                                />
+                              )}
+                              {!isShiftLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSplitAddOpRunNo(runNum);
+                                    setShowAddOpInput(true);
+                                  }}
+                                  className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0"
+                                  title="Add Operation"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Cycle Time */}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Cycle Time (min) *
+                            </label>
+                            <input
+                              ref={(el) => {
+                                splitFieldRefs.current[`${runNum}_cycleTime`] = el;
+                              }}
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              inputMode="decimal"
+                              disabled={isShiftLocked}
+                              value={
+                                editingSplitCt && editingSplitCt.runNo === runNum
+                                  ? editingSplitCt.text
+                                  : run.cycleTime > 0
+                                  ? run.cycleTime
+                                  : ""
+                              }
+                              onFocus={() =>
+                                setEditingSplitCt({
+                                  runNo: runNum,
+                                  text: run.cycleTime > 0 ? String(run.cycleTime) : "",
+                                })
+                              }
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setEditingSplitCt({ runNo: runNum, text: raw });
+                                const ctVal = parseFloat(raw);
+                                if (!isNaN(ctVal) && ctVal >= 0) {
+                                  updateSplitRun(runNum, {
+                                    cycleTime: Number(ctVal.toFixed(2)),
+                                  });
+                                } else if (raw === "") {
+                                  updateSplitRun(runNum, { cycleTime: 0 });
+                                }
+                              }}
+                              onBlur={() => setEditingSplitCt(null)}
+                              placeholder="e.g. 1.25"
+                              className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 font-mono font-semibold bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                            />
+                          </div>
+                        </div>
+
+                        {showAddOpInput && splitAddOpRunNo === runNum && !isShiftLocked && (
+                          <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200">
+                            <input
+                              type="text"
+                              placeholder="New Operation (e.g. OP-20 Milling)"
+                              value={newOperationName}
+                              onChange={(e) => setNewOperationName(e.target.value)}
+                              className="flex-1 text-xs px-2 py-1 border border-slate-300 rounded bg-white focus:border-slate-800 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={isInlineSaving || !newOperationName.trim() || !run.itemId}
+                              onClick={handleQuickCreateOperation}
+                              className="px-2.5 py-1 text-xs font-bold bg-slate-900 text-white rounded hover:bg-slate-800 disabled:opacity-40"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAddOpInput(false);
+                                setSplitAddOpRunNo(null);
+                              }}
+                              className="text-xs text-slate-500 hover:text-slate-800 px-1"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Section B: Production & Output */}
+                      <div className="space-y-2 bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 lg:ml-2.5">
+                        <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
+                          <span>Production &amp; Output</span>
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                            <span className="text-slate-500">Run Eff:</span>
+                            <span
+                              className={`font-bold px-1.5 py-0.2 rounded ${
+                                splitEff >= 90
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : splitEff >= 75
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-800"
+                              }`}
+                            >
+                              {splitEff}%
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-xs">
+                          {/* Std Output */}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Std Output
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              inputMode="numeric"
+                              disabled={isShiftLocked}
+                              value={run.stdOutput || ""}
+                              onChange={(e) =>
+                                handleManualSplitStdChange(runNum, e.target.value)
+                              }
+                              placeholder="0"
+                              className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs text-center font-mono font-bold rounded-md focus:outline-none ${
+                                run.isManualStd
+                                  ? "bg-amber-50 border border-amber-400 text-amber-950 focus:border-amber-600"
+                                  : "bg-blue-50/40 border border-blue-300 text-slate-900 focus:border-blue-600"
+                              }`}
+                            />
+                          </div>
+
+                          {/* Actual Output */}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-900 mb-0.5">
+                              Actual Output *
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              inputMode="numeric"
+                              disabled={isShiftLocked}
+                              value={run.actualOutput > 0 ? run.actualOutput : ""}
+                              onChange={(e) =>
+                                updateSplitRun(runNum, {
+                                  actualOutput: Math.max(
+                                    0,
+                                    parseInt(e.target.value, 10) || 0
+                                  ),
+                                })
+                              }
+                              placeholder="0"
+                              className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-sm text-center font-mono font-black text-slate-900 bg-white border-2 border-slate-300 rounded-md focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+
+                          {/* Rework */}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-rose-700 mb-0.5">
+                              Rework (pcs)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              inputMode="numeric"
+                              disabled={isShiftLocked}
+                              value={run.rework > 0 ? run.rework : ""}
+                              onChange={(e) =>
+                                updateSplitRun(runNum, {
+                                  rework: Math.max(0, parseInt(e.target.value, 10) || 0),
+                                })
+                              }
+                              placeholder="0"
+                              className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs text-center font-mono font-semibold text-rose-700 bg-white border border-slate-300 rounded-md focus:border-rose-600 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Remarks */}
+                        <div className="border-t border-slate-200 pt-2">
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                            Remarks
+                          </label>
+                          <input
+                            type="text"
+                            disabled={isShiftLocked}
+                            placeholder={`Remarks for Run ${runNum}...`}
+                            value={run.remarks || ""}
+                            onChange={(e) =>
+                              updateSplitRun(runNum, { remarks: e.target.value })
+                            }
+                            className="w-full min-h-[36px] lg:min-h-[30px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  </React.Fragment>
+                );
+              })}
+          </div>
+
+          {/* Band 3: Shared Combined Breakdown & Downtime Minutes */}
+          <div className="border-t-2 border-slate-300 pt-3">
+            {renderBreakdownCardGrid({
+              isCombined: true,
+              bdValues: {
+                noDisc: combinedTotals.noDisc,
+                change: combinedTotals.change,
+                power: combinedTotals.power,
+                operator: combinedTotals.operator,
+                machineBreakdown: combinedTotals.machineBreakdown,
+                fixProgSettings: combinedTotals.fixProgSettings,
+                miscellaneous: combinedTotals.miscellaneous,
+              },
+              totalBdMins: combinedTotalBd,
+              pctDenominator: effectiveShiftMins,
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 border-t-2 border-slate-300 pt-2.5 pb-32 lg:pb-1">
         {/* ==================================================================== */}
         {/* LEFT COLUMN (Job Details, Production Output & Remarks) */}
         {/* ==================================================================== */}
         <div className="lg:col-span-5 flex flex-col gap-2.5">
           {/* CARD A: Job & Component Setup */}
-          <div className="bg-white p-2.5 sm:p-3 rounded-lg border border-slate-200 shadow-2xs space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b border-slate-100 pb-1.5">
+          <div className="bg-white p-2.5 sm:p-3 rounded-lg border-2 border-slate-300 shadow-xs space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
               <span className="flex items-center gap-1.5">
                 <Wrench className="w-3.5 h-3.5 text-blue-600" />
                 <span>Job & Cycle Setup</span>
@@ -2385,6 +3742,7 @@ export function OperatorKiosk({
                 </label>
                 <div className="flex gap-1">
                   <select
+                    ref={operatorSelectRef}
                     disabled={isShiftLocked}
                     value={draft.operatorName || ""}
                     onChange={(e) => updateDraft({ operatorName: e.target.value })}
@@ -2417,6 +3775,7 @@ export function OperatorKiosk({
                 </label>
                 <div className="flex gap-1">
                   <select
+                    ref={itemSelectRef}
                     disabled={isShiftLocked}
                     value={draft.itemId || ""}
                     onChange={(e) => handleItemSelect(e.target.value)}
@@ -2450,6 +3809,7 @@ export function OperatorKiosk({
                 <div className="flex gap-1">
                   {draftOperations.length > 0 ? (
                     <select
+                      ref={operationSelectRef}
                       disabled={isShiftLocked}
                       value={draft.operation || ""}
                       onChange={(e) => handleOperationSelect(e.target.value)}
@@ -2464,6 +3824,7 @@ export function OperatorKiosk({
                     </select>
                   ) : (
                     <input
+                      ref={operationTextRef}
                       type="text"
                       disabled={isShiftLocked}
                       placeholder="e.g. OP-10"
@@ -2491,6 +3852,7 @@ export function OperatorKiosk({
                   Cycle Time (min) *
                 </label>
                 <input
+                  ref={cycleTimeInputRef}
                   type="number"
                   step="0.01"
                   min="0"
@@ -2559,8 +3921,8 @@ export function OperatorKiosk({
           </div>
 
           {/* CARD B: Production Output & Efficiency */}
-          <div className="bg-white p-2.5 sm:p-3 rounded-lg border border-slate-200 shadow-2xs space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b border-slate-100 pb-1.5">
+          <div className="bg-white p-2.5 sm:p-3 rounded-lg border-2 border-slate-300 shadow-xs space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
               <span>Production & Output</span>
               <div className="flex items-center gap-2 text-[10px] font-mono">
                 <span className="text-slate-500">Run Eff:</span>
@@ -2706,8 +4068,8 @@ export function OperatorKiosk({
           </div>
 
           {/* CARD C: Remarks & Quick Chips */}
-          <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs space-y-1.5">
-            <label className="block text-[11px] font-semibold text-slate-700">
+          <div className="bg-white p-2.5 rounded-lg border-2 border-slate-300 shadow-xs space-y-1.5">
+            <label className="block text-[11px] font-bold text-slate-800 border-b-2 border-slate-200 pb-1">
               Shift Remarks / Problem Description
             </label>
             <input
@@ -2739,163 +4101,24 @@ export function OperatorKiosk({
         {/* ==================================================================== */}
         {/* RIGHT COLUMN (7-Category Breakdown Matrix) */}
         {/* ==================================================================== */}
-        <div className="lg:col-span-7 flex flex-col gap-2">
-          <div className="bg-white p-2.5 sm:p-3 rounded-lg border border-slate-200 shadow-2xs space-y-2">
-            {/* Header Strip with Unaccounted Time status */}
-            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b border-slate-100 pb-1.5 flex-wrap gap-1">
-              <span className="flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${TOTAL_DOWNTIME_THEME.dotBgClass}`} />
-                <span>Breakdown & Downtime Minutes</span>
-              </span>
-
-              <div className="flex items-center gap-2 font-mono text-[11px]">
-                <span className="text-slate-500">
-                  Run BD: <strong className={TOTAL_DOWNTIME_THEME.textClass}>{totalBreakdown}m</strong>
-                </span>
-
-                {timeBalance.isBalanced ? (
-                  <span className="text-emerald-700 bg-emerald-100 border border-emerald-300 px-1.5 py-0.2 rounded font-bold flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                    <span>
-                      {timeBalance.isFullTargetBalanced && (timeBalance.cycleRemainderMinutes ?? 0) > 0
-                        ? `Balanced ✓ (100% Target · ${timeBalance.cycleRemainderMinutes}m rem.)`
-                        : "Balanced"}
-                    </span>
-                  </span>
-                ) : (
-                  <span
-                    className={`px-1.5 py-0.2 rounded font-bold flex items-center gap-1 ${
-                      timeBalance.isProductionExceeded || timeBalance.isOver
-                        ? "bg-rose-100 text-rose-800 border border-rose-300"
-                        : "bg-amber-100 text-amber-900 border border-amber-300"
-                    }`}
-                  >
-                    <AlertTriangle className="w-3 h-3 shrink-0" />
-                    <span>
-                      {timeBalance.isProductionExceeded
-                        ? "Exceeds Shift"
-                        : timeBalance.isOver
-                        ? `Over +${Math.abs(timeBalance.unaccountedMinutes)}m`
-                        : `Fill +${timeBalance.unaccountedMinutes}m`}
-                    </span>
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* 7 Breakdown Cards in tight responsive grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2">
-              {BD_CONFIG.map((cfg) => {
-                const val = Number(draft.breakdown?.[cfg.key]) || 0;
-                const catDowntimePct = calculateDowntimePct(val, rowShiftMins);
-
-                return (
-                  <div
-                    key={cfg.key}
-                    className={`p-2 rounded-lg border bg-slate-50/50 hover:bg-slate-50 transition-colors flex flex-col justify-between ${cfg.cardBorder}`}
-                  >
-                    {/* Top Row: Label & % Pill */}
-                    <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800 truncate" title={cfg.sublabel}>
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${cfg.dotBg}`} />
-                        <span className="truncate">{cfg.label}</span>
-                      </span>
-                      <span
-                        className={`text-[9px] font-bold font-mono px-1 py-0.2 rounded border ${cfg.badgeBg}`}
-                      >
-                        {catDowntimePct}%
-                      </span>
-                    </div>
-
-                    {/* Middle: Decimal Input */}
-                    <div className="my-1">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        inputMode="decimal"
-                        disabled={isShiftLocked}
-                        value={
-                          editingBdField === cfg.key
-                            ? editingBdText
-                            : val > 0
-                            ? val
-                            : ""
-                        }
-                        onFocus={() => {
-                          setEditingBdField(cfg.key);
-                          setEditingBdText(val > 0 ? String(val) : "");
-                        }}
-                        onChange={(e) => {
-                          setEditingBdText(e.target.value);
-                          const parsed = parseFloat(e.target.value);
-                          if (!isNaN(parsed) && parsed >= 0) {
-                            updateDraft({
-                              breakdown: {
-                                ...draft.breakdown,
-                                [cfg.key]: Number(parsed.toFixed(2)),
-                              },
-                            });
-                          } else if (e.target.value === "") {
-                            updateDraft({
-                              breakdown: {
-                                ...draft.breakdown,
-                                [cfg.key]: 0,
-                              },
-                            });
-                          }
-                        }}
-                        onBlur={() => {
-                          setEditingBdField(null);
-                          setEditingBdText("");
-                        }}
-                        placeholder="0"
-                        className="w-full min-h-[40px] lg:min-h-[32px] text-base lg:text-sm font-semibold font-mono text-center bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
-                      />
-                    </div>
-
-                    {/* Bottom Action Row: Quick add chips & 1-tap Fill */}
-                    <div className="flex items-center justify-between gap-1 mt-0.5 pt-1 border-t border-slate-200/60">
-                      <div className="flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          disabled={isShiftLocked}
-                          onClick={() => handleBreakdownStep(cfg.key, cfg.step1)}
-                          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
-                        >
-                          +{cfg.step1}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isShiftLocked}
-                          onClick={() => handleBreakdownStep(cfg.key, cfg.step2)}
-                          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
-                        >
-                          +{cfg.step2}
-                        </button>
-                      </div>
-
-                      {/* 1-Tap Fill Button (Shown when unaccounted minutes remain) */}
-                      {!isShiftLocked && !timeBalance.isFullTargetBalanced && timeBalance.unaccountedMinutes > 0.01 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleFillUnaccountedToField(cfg.key, timeBalance.unaccountedMinutes)
-                          }
-                          className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-colors shrink-0 cursor-pointer"
-                          title={`Assign remaining ${timeBalance.unaccountedMinutes} mins to ${cfg.label}`}
-                        >
-                          Fill {timeBalance.unaccountedMinutes}m
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+        <div className="lg:col-span-7 flex flex-col gap-2 border-t-2 border-slate-300 pt-2.5 lg:border-t-0 lg:pt-0 lg:border-l-2 lg:border-slate-300 lg:pl-3">
+          {renderBreakdownCardGrid({
+            isCombined: false,
+            bdValues: {
+              noDisc: Number(draft.breakdown?.noDisc) || 0,
+              change: Number(draft.breakdown?.change) || 0,
+              power: Number(draft.breakdown?.power) || 0,
+              operator: Number(draft.breakdown?.operator) || 0,
+              machineBreakdown: Number(draft.breakdown?.machineBreakdown) || 0,
+              fixProgSettings: Number(draft.breakdown?.fixProgSettings) || 0,
+              miscellaneous: Number(draft.breakdown?.miscellaneous) || 0,
+            },
+            totalBdMins: totalBreakdown,
+            pctDenominator: rowShiftMins,
+          })}
         </div>
       </div>
+      )}
 
       {/* Desktop Bottom Navigation Strip (hidden lg:flex - Keep Zero-Scroll Compact) */}
       <div className="hidden lg:flex items-center justify-between gap-2 mt-2 pt-2 border-t border-slate-200">
@@ -3004,6 +4227,94 @@ export function OperatorKiosk({
           </button>
         </div>
       </div>
+
+      {missingFieldsWarning && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="missing-setup-title"
+          onClick={handleGoBackAndFill}
+        >
+          <div
+            className="max-w-md w-full bg-white rounded-xl shadow-xl border border-slate-200 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-amber-600" />
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id="missing-setup-title"
+                  className="text-sm font-bold text-slate-900"
+                >
+                  Missing Job &amp; Cycle Setup Info
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  The following field(s) are empty for{" "}
+                  <span className="font-semibold text-slate-800">
+                    {missingFieldsWarning.machineName}
+                  </span>
+                  :
+                </p>
+              </div>
+            </div>
+
+            {missingFieldsWarning.isMultiRun ? (
+              <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                {missingFieldsWarning.runs.map((runItem) => (
+                  <div
+                    key={runItem.runNo}
+                    className="flex flex-wrap items-center gap-1.5 text-xs"
+                  >
+                    <span className="font-mono font-bold text-slate-700 mr-0.5">
+                      Run {runItem.runNo}:
+                    </span>
+                    {runItem.fields.map((field) => (
+                      <span
+                        key={field.key}
+                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-300"
+                      >
+                        {field.label}
+                      </span>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                {missingFieldsWarning.runs[0]?.fields.map((field) => (
+                  <span
+                    key={field.key}
+                    className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-900 border border-amber-300"
+                  >
+                    {field.label}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={handleGoBackAndFill}
+                className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer"
+              >
+                Go Back &amp; Fill
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleConfirmSaveAnyway}
+                className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors cursor-pointer"
+              >
+                {isSaving ? "Saving..." : "Save Anyway"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {renderQuickAddModals()}
     </div>

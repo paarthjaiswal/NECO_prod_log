@@ -1177,6 +1177,47 @@ async function syncMachineItemCycleTimes(
   }
 }
 
+function reconcileMergedSplitGroups(
+  normalizedRows: MachineShiftRow[],
+  shiftMinutesLookup: Map<string, number>
+): MachineShiftRow[] {
+  const groupIndicesMap = new Map<string, number[]>();
+  normalizedRows.forEach((r, idx) => {
+    const isTemp = Boolean(r.isTempMachine || r.machineId?.startsWith("temp_"));
+    const gKey = `${r.date}__${r.shift}__${r.line}__${r.machineId}__${isTemp ? "temp" : "perm"}`;
+    const list = groupIndicesMap.get(gKey) || [];
+    list.push(idx);
+    groupIndicesMap.set(gKey, list);
+  });
+
+  const reconciledRows = [...normalizedRows];
+  for (const indices of groupIndicesMap.values()) {
+    const groupRows = indices.map((i) => reconciledRows[i]);
+    if (groupRows.length >= 2 && groupRows.some((r) => Boolean(r.isMergedDt))) {
+      const sample = groupRows[0];
+      const shiftLower = (sample.shift || "").trim().toLowerCase();
+      const shiftCodeLower = extractShiftCode(sample.shift || "").trim().toLowerCase();
+      const dbShiftMins =
+        shiftMinutesLookup.get(shiftLower) ||
+        shiftMinutesLookup.get(shiftCodeLower) ||
+        (shiftCodeLower.includes("c") ? 375 : 465);
+      const baseShiftMins = Number(sample.shiftWorkingMinutes) || dbShiftMins;
+      const combined = extractCombinedSplitTotals(groupRows);
+      const allocatedGroup = allocateMergedSplitGroup(groupRows, combined, baseShiftMins);
+      indices.forEach((rowIdx, pos) => {
+        reconciledRows[rowIdx] = allocatedGroup[pos];
+      });
+    } else if (groupRows.length === 1 && reconciledRows[indices[0]].isMergedDt) {
+      reconciledRows[indices[0]] = {
+        ...reconciledRows[indices[0]],
+        isMergedDt: false,
+        isManualStd: false,
+      };
+    }
+  }
+  return reconciledRows;
+}
+
 /**
  * ACTION 3: Batch Save Shift Sheet (DailyShiftSheet.tsx)
  */
@@ -1267,40 +1308,7 @@ export async function saveShiftSheetRows(rows: MachineShiftRow[]) {
   });
 
   // 3B. Reconcile any Merged-DT multi-run split groups via allocateMergedSplitGroup
-  const groupIndicesMap = new Map<string, number[]>();
-  normalizedRows.forEach((r, idx) => {
-    const isTemp = Boolean(r.isTempMachine || r.machineId?.startsWith("temp_"));
-    const gKey = `${r.date}__${r.shift}__${r.line}__${r.machineId}__${isTemp ? "temp" : "perm"}`;
-    const list = groupIndicesMap.get(gKey) || [];
-    list.push(idx);
-    groupIndicesMap.set(gKey, list);
-  });
-
-  const reconciledRows = [...normalizedRows];
-  for (const indices of groupIndicesMap.values()) {
-    const groupRows = indices.map((i) => reconciledRows[i]);
-    if (groupRows.length >= 2 && groupRows.some((r) => Boolean(r.isMergedDt))) {
-      const sample = groupRows[0];
-      const shiftLower = (sample.shift || "").trim().toLowerCase();
-      const shiftCodeLower = extractShiftCode(sample.shift || "").trim().toLowerCase();
-      const dbShiftMins =
-        shiftMinutesLookup.get(shiftLower) ||
-        shiftMinutesLookup.get(shiftCodeLower) ||
-        (shiftCodeLower.includes("c") ? 375 : 465);
-      const baseShiftMins = Number(sample.shiftWorkingMinutes) || dbShiftMins;
-      const combined = extractCombinedSplitTotals(groupRows);
-      const allocatedGroup = allocateMergedSplitGroup(groupRows, combined, baseShiftMins);
-      indices.forEach((rowIdx, pos) => {
-        reconciledRows[rowIdx] = allocatedGroup[pos];
-      });
-    } else if (groupRows.length === 1 && reconciledRows[indices[0]].isMergedDt) {
-      reconciledRows[indices[0]] = {
-        ...reconciledRows[indices[0]],
-        isMergedDt: false,
-        isManualStd: false,
-      };
-    }
-  }
+  const reconciledRows = reconcileMergedSplitGroups(normalizedRows, shiftMinutesLookup);
 
   const dbPayloads = reconciledRows.map((r) => mapUiRowToDbRow(r, validItemIdSet));
 
@@ -1456,8 +1464,16 @@ export async function saveMachineRuns(runs: MachineShiftRow[]) {
   const shiftCode = extractShiftCode(rawShift);
   const cleanShift = resolveCleanShiftDisplayName(shiftCode, rawShift);
 
-  // 1. Filter out empty runs
-  const activeRuns = runs.filter((r) => !isShiftRowEmpty(r));
+  // 1. Filter out completely untouched empty runs (keep split runs with configured setup fields)
+  const isSplitGroupSave = runs.length >= 2;
+  const activeRuns = runs.filter(
+    (r) =>
+      !isShiftRowEmpty(r) ||
+      (isSplitGroupSave &&
+        (Boolean((r.itemId || "").trim()) ||
+          Boolean((r.operatorName || "").trim()) ||
+          (Number(r.cycleTime) || 0) > 0))
+  );
 
   // If ALL runs for this machine are empty, delete any existing saved rows for this machine
   if (activeRuns.length === 0) {
@@ -1476,9 +1492,20 @@ export async function saveMachineRuns(runs: MachineShiftRow[]) {
     return { success: true, count: 0, rows: [] };
   }
 
-  // 2. Fetch valid item IDs from public.items to sanitize item_id foreign references
-  const { data: dbItems } = await supabase.from("items").select("id");
+  // 2. Fetch valid item IDs from public.items and base shift minutes from public.shifts
+  const [{ data: dbItems }, { data: dbShifts }] = await Promise.all([
+    supabase.from("items").select("id"),
+    supabase.from("shifts").select("shift_code, display_name, shift_working_minutes"),
+  ]);
   const validItemIdSet = new Set((dbItems || []).map((i) => i.id.trim()));
+  const shiftMinutesLookup = new Map<string, number>();
+  for (const s of dbShifts || []) {
+    const mins = Number(s.shift_working_minutes) || 0;
+    if (mins > 0) {
+      if (s.shift_code) shiftMinutesLookup.set(s.shift_code.trim().toLowerCase(), mins);
+      if (s.display_name) shiftMinutesLookup.set(s.display_name.trim().toLowerCase(), mins);
+    }
+  }
 
   // 3. Normalize runNo sequentially 1, 2, 3... and deterministic id
   const normalizedRuns: MachineShiftRow[] = activeRuns.map((r, idx) => {
@@ -1495,7 +1522,10 @@ export async function saveMachineRuns(runs: MachineShiftRow[]) {
     };
   });
 
-  const dbPayloads = normalizedRuns.map((r) => mapUiRowToDbRow(r, validItemIdSet));
+  // 3B. Reconcile Merged-DT splits cleanly using shared helper
+  const reconciledRuns = reconcileMergedSplitGroups(normalizedRuns, shiftMinutesLookup);
+
+  const dbPayloads = reconciledRuns.map((r) => mapUiRowToDbRow(r, validItemIdSet));
 
   // 4. Deduplicate dbPayloads in memory before touching Supabase
   type DbPayload = ReturnType<typeof mapUiRowToDbRow>;
@@ -1552,7 +1582,7 @@ export async function saveMachineRuns(runs: MachineShiftRow[]) {
   if (error) throw new Error(error.message);
 
   // Auto-sync valid cycle times
-  await syncMachineItemCycleTimes(supabase, normalizedRuns);
+  await syncMachineItemCycleTimes(supabase, reconciledRuns);
 
   revalidatePath("/");
   return {

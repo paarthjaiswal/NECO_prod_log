@@ -1141,13 +1141,13 @@ export default function DashboardClient({
           const firstTargetIdx = displayRows.findIndex(
             (r) => r.machineId === targetMachineId
           );
-          const currentCount = displayRows.filter(
-            (r) => r.machineId === targetMachineId
-          ).length;
+          const filteredRows = displayRows.filter(
+            (r) => r.machineId !== targetMachineId
+          );
 
-          const newRows = [...displayRows];
+          const newRows = [...filteredRows];
           if (firstTargetIdx >= 0) {
-            newRows.splice(firstTargetIdx, currentCount, ...result.rows);
+            newRows.splice(firstTargetIdx, 0, ...result.rows);
           } else {
             newRows.push(...result.rows);
           }
