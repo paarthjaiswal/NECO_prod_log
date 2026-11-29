@@ -37,6 +37,7 @@ import {
   evaluateShiftLock,
   isShiftRowEmpty,
 } from "@/services/storageService";
+import { resolveMachineGroupTwoMinuteBuffer } from "@/lib/timeBuffer";
 import { useFeedback } from "@/context/FeedbackContext";
 
 // Lazy-loaded: zero RAM impact on shop-floor PCs unless clicked
@@ -949,7 +950,8 @@ export default function DashboardClient({
 
   const handleSaveShiftSheet = async (
     rowsToSave: MachineShiftRow[],
-    itemTotalsToSave?: ShiftItemProductionRow[]
+    itemTotalsToSave?: ShiftItemProductionRow[],
+    autoBalancedCountParam?: number
   ) => {
     if (isShiftLocked) {
       alert(shiftLock.reason || "Shift is locked. Data is read-only.");
@@ -965,8 +967,54 @@ export default function DashboardClient({
       rowsToSave[0]?.totalWorkingMinutes ??
       0;
 
+    // Apply ±2m buffer automatically if triggered directly (e.g. Header "Save Shift Log *" button)
+    let workingRows = rowsToSave;
+    let totalAutoBalanced = autoBalancedCountParam ?? 0;
+
+    if (autoBalancedCountParam === undefined) {
+      const mIds = Array.from(new Set(rowsToSave.map((r) => r.machineId)));
+      const adjustedByMachine = new Map<string, MachineShiftRow[]>();
+      for (const mId of mIds) {
+        const mRows = rowsToSave.filter((r) => r.machineId === mId);
+        const isTouched = mRows.some(
+          (r) =>
+            !!r.itemId ||
+            !!r.operatorName ||
+            (r.actualOutput || 0) > 0 ||
+            (r.overtimeMinutes || 0) > 0 ||
+            calculateTotalBreakdown(r.breakdown) > 0 ||
+            (r.cycleTime || 0) > 0
+        );
+        if (!isTouched) {
+          adjustedByMachine.set(mId, mRows);
+          continue;
+        }
+        const bufOutcome = resolveMachineGroupTwoMinuteBuffer(
+          mRows,
+          shiftWorkingMinutes || mRows[0]?.shiftWorkingMinutes || mRows[0]?.totalWorkingMinutes || 0
+        );
+        if (bufOutcome.applied) {
+          totalAutoBalanced += bufOutcome.adjustedCount;
+          adjustedByMachine.set(mId, bufOutcome.rows);
+        } else {
+          adjustedByMachine.set(mId, mRows);
+        }
+      }
+      if (totalAutoBalanced > 0) {
+        const seen = new Set<string>();
+        const nextBuffered: MachineShiftRow[] = [];
+        for (const r of rowsToSave) {
+          if (seen.has(r.machineId)) continue;
+          seen.add(r.machineId);
+          nextBuffered.push(...(adjustedByMachine.get(r.machineId) || [r]));
+        }
+        workingRows = nextBuffered;
+        setCurrentShiftRows(nextBuffered);
+      }
+    }
+
     const touchedMachineIds = new Set<string>();
-    rowsToSave.forEach((row) => {
+    workingRows.forEach((row) => {
       const isTouched =
         !!row.itemId ||
         !!row.operatorName ||
@@ -983,7 +1031,7 @@ export default function DashboardClient({
     const machineBalances = new Map<string, ReturnType<typeof calculateMachineGroupTimeBalance>>();
 
     touchedMachineIds.forEach((mId) => {
-      const balance = calculateMachineGroupTimeBalance(rowsToSave, mId, shiftWorkingMinutes);
+      const balance = calculateMachineGroupTimeBalance(workingRows, mId, shiftWorkingMinutes);
       machineBalances.set(mId, balance);
       if (!balance.isBalanced) {
         unbalancedMachineIds.push(mId);
@@ -993,7 +1041,7 @@ export default function DashboardClient({
     if (unbalancedMachineIds.length > 0) {
       const firstBadId = unbalancedMachineIds[0];
       const bal = machineBalances.get(firstBadId)!;
-      const firstBadRow = rowsToSave.find((r) => r.machineId === firstBadId)!;
+      const firstBadRow = workingRows.find((r) => r.machineId === firstBadId)!;
       let details = '';
       if (bal.missingCycleTime) {
         details =
@@ -1023,12 +1071,17 @@ export default function DashboardClient({
       return;
     }
 
-    const sanitizedRows = rowsToSave.map((r) => ({
+    const sanitizedRows = workingRows.map((r) => ({
       ...r,
       shift: selectedShift || r.shift,
       date: selectedDate || r.date,
       line: selectedLine || r.line,
     }));
+
+    const bufferToastSuffix =
+      totalAutoBalanced > 0
+        ? ` (auto-balanced ${totalAutoBalanced} ${totalAutoBalanced === 1 ? "row" : "rows"} within ±2m buffer)`
+        : "";
 
     await runWithFeedback(
       async () => {
@@ -1063,13 +1116,16 @@ export default function DashboardClient({
       {
         loadingMessage: "Saving shift log & finished production...",
         successTitle: "Shift Log Saved",
-        successDetail: `${selectedLine} • ${selectedShift} synced to database`,
+        successDetail: `${selectedLine} • ${selectedShift} synced to database${bufferToastSuffix}`,
         errorTitle: "Could Not Save Shift Log",
       }
     );
   };
 
-  const handleSaveSingleKioskRow = async (singleRow: MachineShiftRow) => {
+  const handleSaveSingleKioskRow = async (
+    singleRow: MachineShiftRow,
+    autoBalancedCount = 0
+  ) => {
     if (isShiftLocked) {
       alert("Shift is locked — changes cannot be saved.");
       return;
@@ -1081,6 +1137,11 @@ export default function DashboardClient({
       date: selectedDate || singleRow.date,
       line: selectedLine || singleRow.line,
     };
+
+    const bufferToastSuffix =
+      autoBalancedCount > 0
+        ? ` (auto-balanced ${autoBalancedCount} ${autoBalancedCount === 1 ? "row" : "rows"} within ±2m buffer)`
+        : "";
 
     await runWithFeedback(
       async () => {
@@ -1113,13 +1174,16 @@ export default function DashboardClient({
       {
         loadingMessage: "Saving machine entry...",
         successTitle: "Machine Entry Saved",
-        successDetail: `${singleRow.machineName} updated successfully`,
+        successDetail: `${singleRow.machineName} updated successfully${bufferToastSuffix}`,
         errorTitle: "Could Not Save Machine Entry",
       }
     );
   };
 
-  const handleSaveMachineRuns = async (machineRuns: MachineShiftRow[]) => {
+  const handleSaveMachineRuns = async (
+    machineRuns: MachineShiftRow[],
+    autoBalancedCount = 0
+  ) => {
     if (isShiftLocked) {
       alert("Shift is locked — changes cannot be saved.");
       return;
@@ -1132,6 +1196,11 @@ export default function DashboardClient({
       date: selectedDate || r.date,
       line: selectedLine || r.line,
     }));
+
+    const bufferToastSuffix =
+      autoBalancedCount > 0
+        ? ` (auto-balanced ${autoBalancedCount} ${autoBalancedCount === 1 ? "row" : "rows"} within ±2m buffer)`
+        : "";
 
     await runWithFeedback(
       async () => {
@@ -1169,7 +1238,7 @@ export default function DashboardClient({
       {
         loadingMessage: "Saving machine runs...",
         successTitle: "Machine Runs Saved",
-        successDetail: `${sanitizedRuns[0]?.machineName || "Machine"} runs synced to database`,
+        successDetail: `${sanitizedRuns[0]?.machineName || "Machine"} runs synced to database${bufferToastSuffix}`,
         errorTitle: "Could Not Save Machine Runs",
       }
     );

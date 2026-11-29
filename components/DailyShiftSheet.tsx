@@ -36,8 +36,16 @@ import {
   calculateMachineGroupTimeBalance,
   calculateSplitRowSuggestedStd,
   recalculateMachineGroupStdOutputs,
+  normalizeOperationLabel,
   MachineGroupTimeBalance,
 } from '@/services/storageService';
+import {
+  BdFieldKey,
+  BD_UI_TO_BUFFER_KEY,
+  getRowBdTrackKey,
+  resolveMachineGroupTwoMinuteBuffer,
+  MachineGroupBufferOutcome,
+} from '@/lib/timeBuffer';
 import {
   upsertMachineItemCycleTime,
   addOperatorMaster,
@@ -85,9 +93,9 @@ interface DailyShiftSheetProps {
   currentLine: string;
   isShiftLocked: boolean;
   isAdmin: boolean;
-  onSaveShift: (rowsToSave: MachineShiftRow[], itemTotalsToSave?: ShiftItemProductionRow[]) => Promise<void> | void;
+  onSaveShift: (rowsToSave: MachineShiftRow[], itemTotalsToSave?: ShiftItemProductionRow[], autoBalancedCount?: number) => Promise<void> | void;
   // Backwards compatibility props
-  onSave?: (rowsToSave: MachineShiftRow[], itemTotalsToSave?: ShiftItemProductionRow[]) => void | Promise<void>;
+  onSave?: (rowsToSave: MachineShiftRow[], itemTotalsToSave?: ShiftItemProductionRow[], autoBalancedCount?: number) => void | Promise<void>;
   isSaving?: boolean;
   selectedDate?: string;
   selectedShift?: ShiftType;
@@ -139,7 +147,6 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   const isShiftLocked = isReadOnly;
   const { runWithFeedback } = useFeedback();
   const onSaveShift = propOnSaveShift ?? propOnSave ?? (async () => {});
-  const onSave = onSaveShift;
   const operators = useMemo(() => masterData?.operators ?? [], [masterData?.operators]);
   const items = useMemo(() => masterData?.items ?? [], [masterData?.items]);
   const uniqueItems = useMemo(() => getUniqueItems(items), [items]);
@@ -453,6 +460,9 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
 
   // Tracks active text being typed in breakdown cells so mid-entry decimals like "12." are not swallowed
   const [bdDrafts, setBdDrafts] = useState<Record<string, string>>({});
+
+  // Tracks the latest edited (>0) breakdown category per row ID / Merged-DT machine group for the ±2m save buffer
+  const [lastEditedBdByKey, setLastEditedBdByKey] = useState<Record<string, BdFieldKey>>({});
 
   // State for Line-Wide Bulk Breakdown Applier (e.g., Power Cut across all machines)
   const [bulkBdField, setBulkBdField] = useState<BreakdownKey>('power');
@@ -1186,19 +1196,30 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         async () => {
           const currentItem = items.find((i) => i.id === currentRow.itemId);
           if (currentItem) {
-            const existingOps = (currentItem.operation || "")
-              .split(/[,/]/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-            if (!existingOps.includes(opName)) {
-              const updatedOps =
-                existingOps.length > 0
-                  ? `${currentItem.operation}, ${opName}`
-                  : opName;
-              await upsertItemMaster({
-                ...currentItem,
-                operation: updatedOps,
-              });
+            const cleanOp = normalizeOperationLabel(opName);
+            const cleanCode = (currentItem.itemCode || "").trim().toLowerCase();
+            const cleanName = (currentItem.itemName || "").trim().toLowerCase();
+            const siblingOps = items.filter((it) => {
+              const sameCode = cleanCode && (it.itemCode || "").trim().toLowerCase() === cleanCode;
+              const sameName = cleanName && (it.itemName || "").trim().toLowerCase() === cleanName;
+              return it.id === currentItem.id || sameCode || sameName;
+            });
+            const alreadyExists = siblingOps.some(
+              (it) => normalizeOperationLabel(it.operation).toLowerCase() === cleanOp.toLowerCase()
+            );
+            if (!alreadyExists) {
+              if (!normalizeOperationLabel(currentItem.operation)) {
+                await upsertItemMaster({
+                  ...currentItem,
+                  operation: cleanOp,
+                });
+              } else {
+                await upsertItemMaster({
+                  itemCode: currentItem.itemCode,
+                  itemName: currentItem.itemName,
+                  operation: cleanOp,
+                });
+              }
             }
           }
 
@@ -1560,8 +1581,17 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
           r.machineId === targetRow.machineId &&
           Boolean(r.isTempMachine || r.machineId?.startsWith("temp_")) === isTemp
       );
+      const isMerged = isMergedSplitGroup(machineRuns);
 
-      if (isMergedSplitGroup(machineRuns)) {
+      if (safeVal > 0) {
+        const trackKey = getRowBdTrackKey(targetRow, isMerged);
+        const bufKey = BD_UI_TO_BUFFER_KEY[field];
+        setLastEditedBdByKey((prev) =>
+          prev[trackKey] === bufKey ? prev : { ...prev, [trackKey]: bufKey }
+        );
+      }
+
+      if (isMerged) {
         const baseMins =
           shiftWorkingMinutes || Number(targetRow.shiftWorkingMinutes) || 465;
         const combined = extractCombinedSplitTotals(machineRuns);
@@ -1671,6 +1701,8 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
     setBdDrafts({});
     const seenMergedKeys = new Set<string>();
     const updated: MachineShiftRow[] = [];
+    const recordedTrackKeys: Record<string, BdFieldKey> = {};
+    const bulkBufKey = BD_UI_TO_BUFFER_KEY[bulkBdField];
 
     for (const row of rows) {
       const isTemp = Boolean(row.isTempMachine || row.machineId?.startsWith("temp_"));
@@ -1684,6 +1716,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       if (isMergedSplitGroup(machineRuns)) {
         if (seenMergedKeys.has(gKey)) continue;
         seenMergedKeys.add(gKey);
+        recordedTrackKeys[getRowBdTrackKey(row, true)] = bulkBufKey;
         const baseMins = shiftWorkingMinutes || Number(row.shiftWorkingMinutes) || 465;
         const combined = extractCombinedSplitTotals(machineRuns);
         const allocated = allocateMergedSplitGroup(
@@ -1693,6 +1726,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         );
         updated.push(...allocated);
       } else {
+        recordedTrackKeys[getRowBdTrackKey(row, false)] = bulkBufKey;
         const currentBd = row.breakdown || {
           noDisc: 0,
           change: 0,
@@ -1712,6 +1746,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         });
       }
     }
+    setLastEditedBdByKey((prev) => ({ ...prev, ...recordedTrackKeys }));
     onRowsChange(updated);
     setBulkBdMinutes('');
   };
@@ -1862,12 +1897,79 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       return;
     }
 
-    // Group rows by machineId to validate each machine group
-    const uniqueMachineIds = Array.from(new Set(cleanRows.map((r) => r.machineId)));
+    // Step A: Normalize working minutes cleanly and apply ±2m buffer to touched machine groups
+    const normalizedPreBuffer = cleanRows.map((r) => {
+      const otMins = round2(Math.max(0, Number(r.overtimeMinutes) || 0));
+      const baseMins =
+        shiftWorkingMinutes ||
+        Number(r.shiftWorkingMinutes) ||
+        Math.max(0, (Number(r.totalWorkingMinutes) || 1305) - otMins) ||
+        1305;
+      return {
+        ...r,
+        date: currentDate || r.date,
+        shift: currentShift || r.shift,
+        line: currentLine || r.line,
+        overtimeMinutes: otMins,
+        shiftWorkingMinutes: baseMins,
+        totalWorkingMinutes: r.isMergedDt
+          ? round2(Math.max(0, Number(r.totalWorkingMinutes) || 0))
+          : round2(baseMins + otMins),
+      };
+    });
+
+    const uniqueMachineIds = Array.from(new Set(normalizedPreBuffer.map((r) => r.machineId)));
+    const adjustedByMachineId = new Map<string, MachineShiftRow[]>();
+    let autoBalancedCount = 0;
+
+    for (const mId of uniqueMachineIds) {
+      const mRows = normalizedPreBuffer.filter((r) => r.machineId === mId);
+      const isTouched = mRows.some(
+        (r) =>
+          !!r.itemId ||
+          !!r.operatorName ||
+          (r.actualOutput || 0) > 0 ||
+          (r.overtimeMinutes || 0) > 0 ||
+          calculateTotalBreakdown(r.breakdown) > 0 ||
+          (r.cycleTime || 0) > 0
+      );
+      if (!isTouched) {
+        adjustedByMachineId.set(mId, mRows);
+        continue;
+      }
+
+      const rowShiftMins = shiftWorkingMinutes || mRows[0]?.shiftWorkingMinutes || mRows[0]?.totalWorkingMinutes || 1305;
+      const bufOutcome = resolveMachineGroupTwoMinuteBuffer(
+        mRows,
+        rowShiftMins,
+        lastEditedBdByKey
+      );
+      if (bufOutcome.applied) {
+        autoBalancedCount += bufOutcome.adjustedCount;
+        adjustedByMachineId.set(mId, bufOutcome.rows);
+      } else {
+        adjustedByMachineId.set(mId, mRows);
+      }
+    }
+
+    const seenOrderMachines = new Set<string>();
+    const bufferedRows: MachineShiftRow[] = [];
+    for (const r of normalizedPreBuffer) {
+      if (seenOrderMachines.has(r.machineId)) continue;
+      seenOrderMachines.add(r.machineId);
+      bufferedRows.push(...(adjustedByMachineId.get(r.machineId) || [r]));
+    }
+
+    if (autoBalancedCount > 0) {
+      setBdDrafts({});
+      onRowsChange(bufferedRows);
+    }
+
+    // Group rows by machineId to validate each machine group after applying buffer
     const unbalancedGroups: { machineId: string; machineName: string; balance: MachineGroupTimeBalance; firstRow: MachineShiftRow }[] = [];
 
     for (const mId of uniqueMachineIds) {
-      const mRows = cleanRows.filter((r) => r.machineId === mId);
+      const mRows = bufferedRows.filter((r) => r.machineId === mId);
       const isTouched = mRows.some(
         (r) =>
           !!r.itemId ||
@@ -1879,8 +1981,8 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       );
       if (!isTouched) continue;
 
-      const rowShiftMins = shiftWorkingMinutes || mRows[0]?.totalWorkingMinutes || 1305;
-      const bal = calculateMachineGroupTimeBalance(cleanRows, mId, rowShiftMins);
+      const rowShiftMins = shiftWorkingMinutes || mRows[0]?.shiftWorkingMinutes || mRows[0]?.totalWorkingMinutes || 1305;
+      const bal = calculateMachineGroupTimeBalance(bufferedRows, mId, rowShiftMins);
       if (!bal.isBalanced) {
         unbalancedGroups.push({
           machineId: mId,
@@ -1937,28 +2039,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         remarks: it.remarks,
       }));
 
-    const cleanRowsToSave = cleanRows.map((r) => {
-      const otMins = round2(Math.max(0, Number(r.overtimeMinutes) || 0));
-      const baseMins =
-        shiftWorkingMinutes ||
-        Number(r.shiftWorkingMinutes) ||
-        Math.max(0, (Number(r.totalWorkingMinutes) || 1305) - otMins) ||
-        1305;
-      return {
-        ...r,
-        date: currentDate || r.date,
-        shift: currentShift || r.shift,
-        line: currentLine || r.line,
-        overtimeMinutes: otMins,
-        shiftWorkingMinutes: baseMins,
-        totalWorkingMinutes: r.isMergedDt
-          ? round2(Math.max(0, Number(r.totalWorkingMinutes) || 0))
-          : round2(baseMins + otMins),
-      };
-    });
-
-    onSave(cleanRowsToSave, finishedTotalsToSave);
-    onSaveShift(cleanRowsToSave, finishedTotalsToSave);
+    onSaveShift(bufferedRows, finishedTotalsToSave, autoBalancedCount);
   };
 
   // Split group metadata for contiguous merged DT rowSpan rendering
@@ -2030,7 +2111,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
     ).size;
   }, [cleanRows]);
 
-  // Machine group time balances
+  // Machine group time balances & ±2m buffer previews
   const machineBalances = useMemo(() => {
     const map = new Map<string, MachineGroupTimeBalance>();
     const mIds = new Set(cleanRows.map((r) => r.machineId));
@@ -2040,6 +2121,21 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
     });
     return map;
   }, [cleanRows, shiftWorkingMinutes]);
+
+  const machineBufferOutcomes = useMemo(() => {
+    const map = new Map<string, MachineGroupBufferOutcome>();
+    const mIds = new Set(cleanRows.map((r) => r.machineId));
+    mIds.forEach((mId) => {
+      const mRows = cleanRows.filter((r) => r.machineId === mId);
+      const baseMins =
+        shiftWorkingMinutes || Number(mRows[0]?.shiftWorkingMinutes) || Number(mRows[0]?.totalWorkingMinutes) || 0;
+      map.set(
+        mId,
+        resolveMachineGroupTwoMinuteBuffer(mRows, baseMins, lastEditedBdByKey)
+      );
+    });
+    return map;
+  }, [cleanRows, shiftWorkingMinutes, lastEditedBdByKey]);
 
   const activeMachineIds = useMemo(() => {
     const set = new Set<string>();
@@ -2060,10 +2156,11 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
     const bad = new Set<string>();
     activeMachineIds.forEach((mId) => {
       const bal = machineBalances.get(mId);
-      if (bal && !bal.isBalanced) bad.add(mId);
+      const buf = machineBufferOutcomes.get(mId);
+      if (bal && !bal.isBalanced && !buf?.applied) bad.add(mId);
     });
     return bad;
-  }, [activeMachineIds, machineBalances]);
+  }, [activeMachineIds, machineBalances, machineBufferOutcomes]);
 
   const unbalancedCount = unbalancedMachineIds.size;
 
@@ -2682,6 +2779,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                   Math.max(0, (row.totalWorkingMinutes || 0) - (Number(row.overtimeMinutes) || 0)) ||
                   row.totalWorkingMinutes;
                 const timeBalance = machineBalances.get(row.machineId) || calculateMachineGroupTimeBalance(cleanRows, row.machineId, rowShiftMins);
+                const bufferOutcome = machineBufferOutcomes.get(row.machineId);
                 const rowWorkingMinutes = timeBalance.shiftMinutes || row.totalWorkingMinutes || shiftWorkingMinutes;
                 const rowMeta = splitGroupMeta[index] || {
                   splits: [row],
@@ -3614,6 +3712,16 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                                 title={timeBalance.errorMessage}
                               >
                                 ⚠️ Set Cycle Time
+                              </span>
+                            ) : bufferOutcome?.applied ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 font-bold text-[10px] border border-teal-300 shadow-2xs"
+                                title={`Within ±2m buffer — will auto-adjust into ${bufferOutcome.targetLabel} on Save`}
+                              >
+                                <CheckCircle2 className="w-3 h-3 text-teal-600 shrink-0" />
+                                <span>
+                                  {bufferOutcome.delta > 0 ? `+${bufferOutcome.delta}m` : `${bufferOutcome.delta}m`} → {bufferOutcome.targetLabel}
+                                </span>
                               </span>
                             ) : timeBalance.isProductionExceeded ? (
                               <span

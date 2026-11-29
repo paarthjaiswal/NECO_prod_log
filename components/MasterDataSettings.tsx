@@ -425,23 +425,26 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
       return i.id && siblingSet.has(i.id.toLowerCase());
     });
 
-    const opsSet = new Set<string>();
+    const opsByLower = new Map<string, string>();
+    const addOp = (raw?: string | null) => {
+      const clean = (raw || "").trim().replace(/\s+/g, " ");
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!opsByLower.has(key)) opsByLower.set(key, clean);
+    };
+
     matchingItems.forEach((item) => {
-      (item.operation || "")
-        .split(/[,/]/)
-        .map((op) => op.trim())
-        .filter(Boolean)
-        .forEach((op) => opsSet.add(op));
+      addOp(item.operation);
     });
 
     // Also include operations configured in machine_item_cycle_times for this item
     (masterData.cycleTimes ?? [])
       .filter((ct) => ct.itemId && siblingSet.has(ct.itemId.toLowerCase()))
       .forEach((ct) => {
-        if (ct.operation?.trim()) opsSet.add(ct.operation.trim());
+        addOp(ct.operation);
       });
 
-    return Array.from(opsSet);
+    return Array.from(opsByLower.values());
   }, [ctItemId, masterData.items, masterData.cycleTimes]);
 
   // Auto-fills Operation and existing Cycle Time when Machine, Item, or Operation changes
@@ -465,28 +468,22 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
       return;
     }
 
-    // Determine operation list for this item
+    // Determine operation list for this item without splitting on special characters
     const matchingItems = (masterData.items ?? []).filter(
       (i) => i.id && siblingSet.has(i.id.toLowerCase())
     );
-    const opsList: string[] = [];
-    matchingItems.forEach((item) => {
-      (item.operation || "")
-        .split(/[,/]/)
-        .map((op) => op.trim())
-        .filter(Boolean)
-        .forEach((op) => {
-          if (!opsList.includes(op)) opsList.push(op);
-        });
-    });
-
+    const opsByLower = new Map<string, string>();
+    const pushOp = (raw?: string | null) => {
+      const clean = (raw || "").trim().replace(/\s+/g, " ");
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!opsByLower.has(key)) opsByLower.set(key, clean);
+    };
+    matchingItems.forEach((item) => pushOp(item.operation));
     (masterData.cycleTimes ?? [])
       .filter((ct) => ct.itemId && siblingSet.has(ct.itemId.toLowerCase()))
-      .forEach((ct) => {
-        if (ct.operation?.trim() && !opsList.includes(ct.operation.trim())) {
-          opsList.push(ct.operation.trim());
-        }
-      });
+      .forEach((ct) => pushOp(ct.operation));
+    const opsList = Array.from(opsByLower.values());
 
     const chosenOp = explicitOperation ?? opsList[0] ?? selectedItem?.operation ?? "";
     setCtOperation(chosenOp);

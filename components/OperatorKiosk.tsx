@@ -40,6 +40,7 @@ import {
   getOperationsForItem,
   getUniqueItems,
   resolveMachineItemTarget,
+  normalizeOperationLabel,
 } from "@/services/storageService";
 import {
   addOperatorMaster,
@@ -53,6 +54,12 @@ import {
   isMergedSplitGroup,
   round2,
 } from "@/lib/splitAllocation";
+import {
+  BdFieldKey,
+  BD_UI_TO_BUFFER_KEY,
+  getRowBdTrackKey,
+  resolveMachineGroupTwoMinuteBuffer,
+} from "@/lib/timeBuffer";
 import { useFeedback } from "@/context/FeedbackContext";
 
 export interface OperatorKioskProps {
@@ -61,8 +68,8 @@ export interface OperatorKioskProps {
   selectedDate: string;
   selectedShift: ShiftType;
   selectedLine: string;
-  onSaveMachine: (updatedRow: MachineShiftRow) => void;
-  onSaveMachineRuns?: (updatedRuns: MachineShiftRow[]) => void;
+  onSaveMachine: (updatedRow: MachineShiftRow, autoBalancedCount?: number) => void;
+  onSaveMachineRuns?: (updatedRuns: MachineShiftRow[], autoBalancedCount?: number) => void;
   onRefreshMasterData?: () => Promise<void>;
   onRowsChange?: (rows: MachineShiftRow[]) => void;
   isSaving?: boolean;
@@ -344,6 +351,7 @@ export function OperatorKiosk({
   // Active breakdown field editing state (to prevent text jump on decimal typing)
   const [editingBdField, setEditingBdField] = useState<BreakdownKey | null>(null);
   const [editingBdText, setEditingBdText] = useState<string>("");
+  const [lastEditedBdByKey, setLastEditedBdByKey] = useState<Record<string, BdFieldKey>>({});
 
   // Active cycle time input editing state
   const [editingCtText, setEditingCtText] = useState<string | null>(null);
@@ -1164,6 +1172,19 @@ export function OperatorKiosk({
     updateDraft({ rework: newVal });
   };
 
+  const recordLastEditedBdField = useCallback(
+    (field: BreakdownKey, isCombinedGroup: boolean, targetRow?: MachineShiftRow | null) => {
+      const sample = targetRow || (isCombinedGroup ? currentMachineRuns[0] : draft) || draft;
+      if (!sample) return;
+      const trackKey = getRowBdTrackKey(sample, isCombinedGroup);
+      const bufKey = BD_UI_TO_BUFFER_KEY[field];
+      setLastEditedBdByKey((prev) =>
+        prev[trackKey] === bufKey ? prev : { ...prev, [trackKey]: bufKey }
+      );
+    },
+    [currentMachineRuns, draft]
+  );
+
   // Breakdown step adjustment (+5, +15, etc.)
   const handleBreakdownStep = (field: BreakdownKey, delta: number) => {
     if (isShiftLocked || !draft) return;
@@ -1174,11 +1195,14 @@ export function OperatorKiosk({
     }
     if (isMergedMode && currentMachineRuns.length >= 2) {
       const combined = extractCombinedSplitTotals(currentMachineRuns);
-      updateCombinedBreakdown(field, (Number(combined[field]) || 0) + delta);
+      const nextVal = round2(Math.max(0, (Number(combined[field]) || 0) + delta));
+      if (nextVal > 0) recordLastEditedBdField(field, true);
+      updateCombinedBreakdown(field, nextVal);
       return;
     }
     const currentVal = Number(draft.breakdown?.[field]) || 0;
     const nextVal = Number(Math.max(0, currentVal + delta).toFixed(2));
+    if (nextVal > 0) recordLastEditedBdField(field, false, draft);
     updateDraft({
       breakdown: {
         ...draft.breakdown,
@@ -1197,11 +1221,14 @@ export function OperatorKiosk({
     }
     if (isMergedMode && currentMachineRuns.length >= 2) {
       const combined = extractCombinedSplitTotals(currentMachineRuns);
-      updateCombinedBreakdown(field, (Number(combined[field]) || 0) + unaccountedMins);
+      const nextVal = round2(Math.max(0, (Number(combined[field]) || 0) + unaccountedMins));
+      if (nextVal > 0) recordLastEditedBdField(field, true);
+      updateCombinedBreakdown(field, nextVal);
       return;
     }
     const currentVal = Number(draft.breakdown?.[field]) || 0;
     const nextVal = Number(Math.max(0, currentVal + unaccountedMins).toFixed(2));
+    if (nextVal > 0) recordLastEditedBdField(field, false, draft);
     updateDraft({
       breakdown: {
         ...draft.breakdown,
@@ -1441,17 +1468,30 @@ export function OperatorKiosk({
         async () => {
           const currentItem = items.find((i) => i.id === targetRow.itemId);
           if (currentItem) {
-            const existingOps = (currentItem.operation || "")
-              .split(/[,/]/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-            if (!existingOps.includes(opName)) {
-              const updatedOps =
-                existingOps.length > 0 ? `${currentItem.operation}, ${opName}` : opName;
-              await upsertItemMaster({
-                ...currentItem,
-                operation: updatedOps,
-              });
+            const cleanOp = normalizeOperationLabel(opName);
+            const cleanCode = (currentItem.itemCode || "").trim().toLowerCase();
+            const cleanName = (currentItem.itemName || "").trim().toLowerCase();
+            const siblingOps = items.filter((it) => {
+              const sameCode = cleanCode && (it.itemCode || "").trim().toLowerCase() === cleanCode;
+              const sameName = cleanName && (it.itemName || "").trim().toLowerCase() === cleanName;
+              return it.id === currentItem.id || sameCode || sameName;
+            });
+            const alreadyExists = siblingOps.some(
+              (it) => normalizeOperationLabel(it.operation).toLowerCase() === cleanOp.toLowerCase()
+            );
+            if (!alreadyExists) {
+              if (!normalizeOperationLabel(currentItem.operation)) {
+                await upsertItemMaster({
+                  ...currentItem,
+                  operation: cleanOp,
+                });
+              } else {
+                await upsertItemMaster({
+                  itemCode: currentItem.itemCode,
+                  itemName: currentItem.itemName,
+                  operation: cleanOp,
+                });
+              }
             }
           }
 
@@ -1649,15 +1689,29 @@ export function OperatorKiosk({
     [isMergedMode, currentMachineRuns.length]
   );
 
-  // Executes existing validation + save flow (reconciling Merged DT split groups first)
+  // Executes existing validation + save flow (applying ±2m buffer & Merged DT reconciliation first)
   const executeSave = () => {
     if (isShiftLocked || isSaving || !draft || !selectedMachineId) return;
 
     let runsToSave = getRunsForSave();
+    const baseShiftMins = getBaseShiftMins(runsToSave[0] || draft);
     if (isMergedSplitGroup(runsToSave)) {
-      const baseShiftMins = getBaseShiftMins(runsToSave[0] || draft);
       const combined = extractCombinedSplitTotals(runsToSave);
       runsToSave = allocateMergedSplitGroup(runsToSave, combined, baseShiftMins);
+    }
+
+    let autoBalancedCount = 0;
+    const bufferOutcome = resolveMachineGroupTwoMinuteBuffer(
+      runsToSave,
+      baseShiftMins,
+      lastEditedBdByKey
+    );
+    if (bufferOutcome.applied) {
+      runsToSave = bufferOutcome.rows;
+      autoBalancedCount = bufferOutcome.adjustedCount;
+      setEditingBdField(null);
+      setEditingBdText("");
+      applyMachineGroupUpdate(runsToSave);
     }
 
     const hasAnyActivity = runsToSave.some(
@@ -1695,8 +1749,8 @@ export function OperatorKiosk({
         }
       }
 
-      const rowShiftMins = shiftWorkingMinutes || draft.totalWorkingMinutes;
-      const balance = calculateMachineGroupTimeBalance(runsToSave, selectedMachineId, rowShiftMins);
+      const activeShiftMins = shiftWorkingMinutes || draft.totalWorkingMinutes;
+      const balance = calculateMachineGroupTimeBalance(runsToSave, selectedMachineId, activeShiftMins);
 
       if (!balance.isBalanced) {
         if (balance.missingCycleTime) {
@@ -1723,16 +1777,20 @@ export function OperatorKiosk({
     setValidationError(null);
 
     if (onSaveMachineRuns) {
-      onSaveMachineRuns(runsToSave);
+      onSaveMachineRuns(runsToSave, autoBalancedCount);
     } else {
-      const otMins = Math.round(Math.max(0, Number(draft.overtimeMinutes) || 0));
-      const baseMins = shiftWorkingMinutes || draft.shiftWorkingMinutes || rowShiftMins || 465;
-      onSaveMachine({
-        ...draft,
-        overtimeMinutes: otMins,
-        shiftWorkingMinutes: baseMins,
-        totalWorkingMinutes: baseMins + otMins,
-      });
+      const targetSingle = runsToSave.find((r) => (r.runNo || 1) === (draft.runNo || 1)) || draft;
+      const otMins = Math.round(Math.max(0, Number(targetSingle.overtimeMinutes) || 0));
+      const baseMins = shiftWorkingMinutes || targetSingle.shiftWorkingMinutes || rowShiftMins || 465;
+      onSaveMachine(
+        {
+          ...targetSingle,
+          overtimeMinutes: otMins,
+          shiftWorkingMinutes: baseMins,
+          totalWorkingMinutes: baseMins + otMins,
+        },
+        autoBalancedCount
+      );
     }
 
     setSaveSuccessMsg(true);
@@ -2045,7 +2103,13 @@ export function OperatorKiosk({
       const balance = isRowActive
         ? calculateMachineGroupTimeBalance(rows, machine.id, rowShiftMins)
         : null;
-      const hasTimeMismatch = isRowActive && balance && !balance.isBalanced;
+      const cardBuffer =
+        isRowActive && balance && !balance.isBalanced
+          ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
+          : null;
+      const hasTimeMismatch = Boolean(
+        isRowActive && balance && !balance.isBalanced && !cardBuffer?.applied
+      );
 
       if (gridStatusFilter === "active" && !isRowActive) return false;
       if (gridStatusFilter === "pending" && isRowActive) return false;
@@ -2082,7 +2146,13 @@ export function OperatorKiosk({
       const balance = isRowActive
         ? calculateMachineGroupTimeBalance(rows, machine.id, rowShiftMins)
         : null;
-      const hasTimeMismatch = isRowActive && balance && !balance.isBalanced;
+      const cardBuffer =
+        isRowActive && balance && !balance.isBalanced
+          ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
+          : null;
+      const hasTimeMismatch = Boolean(
+        isRowActive && balance && !balance.isBalanced && !cardBuffer?.applied
+      );
 
       if (hasTimeMismatch) countMismatch++;
       if (isRowActive) countActive++;
@@ -2340,14 +2410,21 @@ export function OperatorKiosk({
             const balance = isRowActive
               ? calculateMachineGroupTimeBalance(rows, machine.id, rowShiftMins)
               : null;
-            const hasTimeMismatch = isRowActive && balance && !balance.isBalanced;
+            const cardBuffer =
+              isRowActive && balance && !balance.isBalanced
+                ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
+                : null;
+            const isBufferCovered = Boolean(cardBuffer?.applied);
+            const hasTimeMismatch = Boolean(
+              isRowActive && balance && !balance.isBalanced && !isBufferCovered
+            );
 
-            // Border color: Emerald = Balanced & Logged, Rose/Amber = Mismatch, Slate = Idle
+            // Border color: Emerald = Balanced / Within ±2m Buffer, Rose/Amber = Mismatch, Slate = Idle
             const cardBorderClass = hasTimeMismatch
-              ? balance.missingCycleTime || balance.isProductionExceeded || balance.isOver
+              ? balance!.missingCycleTime || balance!.isProductionExceeded || balance!.isOver
                 ? "border-l-4 border-l-rose-500 bg-rose-50/25 border-slate-200 hover:border-rose-400"
                 : "border-l-4 border-l-amber-500 bg-amber-50/25 border-slate-200 hover:border-amber-400"
-              : isRowActive && balance?.isBalanced
+              : isRowActive && (balance?.isBalanced || isBufferCovered)
               ? "border-l-4 border-l-emerald-500 bg-white border-slate-200 hover:border-emerald-400"
               : "border-l-4 border-l-slate-300 bg-white border-slate-200 hover:border-slate-400";
 
@@ -2409,11 +2486,11 @@ export function OperatorKiosk({
                       <span className="text-[9px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.2 rounded flex items-center gap-0.5">
                         <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-rose-600" />
                         <span>
-                          {balance.missingCycleTime
+                          {balance!.missingCycleTime
                             ? "No CT"
-                            : balance.isProductionExceeded || balance.isOver
+                            : balance!.isProductionExceeded || balance!.isOver
                             ? "Over"
-                            : `+${balance.unaccountedMinutes}m`}
+                            : `+${balance!.unaccountedMinutes}m`}
                         </span>
                       </span>
                     ) : isLogged ? (
@@ -2523,8 +2600,8 @@ export function OperatorKiosk({
   const totalMachStd = currentMachineRuns.reduce((sum, r) => sum + (Number(r.stdOutput) || 0), 0);
   const machEfficiency = totalMachStd > 0 ? calculateEfficiency(totalMachAct, totalMachStd) : efficiency;
 
-  // Operations list for active item
-  const draftOperations = draft.itemId
+  // Operations list for active item (preserving special characters as atomic labels)
+  const baseDraftOperations = draft.itemId
     ? getOperationsForItem(
         draft.itemId,
         items,
@@ -2533,6 +2610,20 @@ export function OperatorKiosk({
         draft.machineName
       )
     : [];
+  const curDraftOp = normalizeOperationLabel(draft.operation);
+  const draftOperations =
+    curDraftOp &&
+    !baseDraftOperations.some(
+      (o) => normalizeOperationLabel(o).toLowerCase() === curDraftOp.toLowerCase()
+    )
+      ? [...baseDraftOperations, curDraftOp]
+      : baseDraftOperations;
+
+  const kioskBufferOutcome = resolveMachineGroupTwoMinuteBuffer(
+    currentMachineRuns,
+    rowShiftMins,
+    lastEditedBdByKey
+  );
 
   const hasEnteredOutputOrBd =
     (draft.actualOutput || 0) > 0 ||
@@ -2542,7 +2633,8 @@ export function OperatorKiosk({
       (r) => (r.actualOutput || 0) > 0 || calculateTotalBreakdown(r.breakdown) > 0
     );
 
-  const hasEntryError = hasEnteredOutputOrBd && !timeBalance.isBalanced;
+  const hasEntryError =
+    hasEnteredOutputOrBd && !timeBalance.isBalanced && !kioskBufferOutcome.applied;
 
   const isUnifiedSplitView = currentMachineRuns.length >= 2 && isMergedMode;
   const combinedTotals = extractCombinedSplitTotals(currentMachineRuns);
@@ -2614,6 +2706,16 @@ export function OperatorKiosk({
                 {timeBalance.isFullTargetBalanced && (timeBalance.cycleRemainderMinutes ?? 0) > 0
                   ? `Balanced ✓ (100% Target · ${timeBalance.cycleRemainderMinutes}m rem.)`
                   : "Balanced"}
+              </span>
+            </span>
+          ) : kioskBufferOutcome.applied ? (
+            <span
+              className="text-teal-900 bg-teal-100 border border-teal-300 px-1.5 py-0.2 rounded font-bold flex items-center gap-1"
+              title={`Within ±2m buffer — will auto-adjust into ${kioskBufferOutcome.targetLabel} on Save`}
+            >
+              <CheckCircle2 className="w-3 h-3 text-teal-600 shrink-0" />
+              <span>
+                {kioskBufferOutcome.delta > 0 ? `+${kioskBufferOutcome.delta}m` : `${kioskBufferOutcome.delta}m`} → {kioskBufferOutcome.targetLabel}
               </span>
             </span>
           ) : (
@@ -2693,6 +2795,9 @@ export function OperatorKiosk({
                         ? 0
                         : null;
                     if (nextNum === null) return;
+                    if (nextNum > 0) {
+                      recordLastEditedBdField(cfg.key, opts.isCombined);
+                    }
                     if (opts.isCombined) {
                       updateCombinedBreakdown(cfg.key, nextNum);
                     } else {
@@ -3053,6 +3158,16 @@ export function OperatorKiosk({
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span>OK</span>
               </span>
+            ) : kioskBufferOutcome.applied ? (
+              <span
+                className="text-teal-300 flex items-center gap-0.5 text-[11px] font-bold"
+                title={`Within ±2m buffer — will auto-adjust into ${kioskBufferOutcome.targetLabel} on Save`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                <span>
+                  {kioskBufferOutcome.delta > 0 ? `+${kioskBufferOutcome.delta}m` : `${kioskBufferOutcome.delta}m`} → {kioskBufferOutcome.targetLabel}
+                </span>
+              </span>
             ) : (
               <span className="text-amber-400 flex items-center gap-0.5 text-[11px] font-bold">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -3249,6 +3364,13 @@ export function OperatorKiosk({
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold">
                       0m ✓
                     </span>
+                  ) : kioskBufferOutcome.applied ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-teal-100 text-teal-900 border border-teal-300 font-bold"
+                      title={`Within ±2m buffer — will auto-adjust into ${kioskBufferOutcome.targetLabel} on Save`}
+                    >
+                      {kioskBufferOutcome.delta > 0 ? `+${kioskBufferOutcome.delta}m` : `${kioskBufferOutcome.delta}m`} → {kioskBufferOutcome.targetLabel}
+                    </span>
                   ) : (
                     <span
                       className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold border ${
@@ -3301,7 +3423,7 @@ export function OperatorKiosk({
                   run.stdOutput > 0
                     ? calculateEfficiency(run.actualOutput, run.stdOutput)
                     : 0;
-                const splitOperations = run.itemId
+                const baseSplitOps = run.itemId
                   ? getOperationsForItem(
                       run.itemId,
                       items,
@@ -3310,6 +3432,14 @@ export function OperatorKiosk({
                       run.machineName
                     )
                   : [];
+                const cleanRunOp = normalizeOperationLabel(run.operation);
+                const splitOperations =
+                  cleanRunOp &&
+                  !baseSplitOps.some(
+                    (o) => normalizeOperationLabel(o).toLowerCase() === cleanRunOp.toLowerCase()
+                  )
+                    ? [...baseSplitOps, cleanRunOp]
+                    : baseSplitOps;
 
                 return (
                   <React.Fragment key={run.id || runNum}>
@@ -4194,6 +4324,16 @@ export function OperatorKiosk({
                   {timeBalance.isFullTargetBalanced && (timeBalance.cycleRemainderMinutes ?? 0) > 0
                     ? `Balanced ✓ (100% Target · ${timeBalance.cycleRemainderMinutes}m rem.)`
                     : `Balanced ${timeBalance.shiftMinutes}m ✓`}
+                </span>
+              </span>
+            ) : kioskBufferOutcome.applied ? (
+              <span
+                className="inline-flex items-center gap-1 text-xs font-bold text-teal-800 font-mono"
+                title={`Within ±2m buffer — will auto-adjust into ${kioskBufferOutcome.targetLabel} on Save`}
+              >
+                <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                <span className="truncate">
+                  {kioskBufferOutcome.delta > 0 ? `+${kioskBufferOutcome.delta}m` : `${kioskBufferOutcome.delta}m`} → {kioskBufferOutcome.targetLabel}
                 </span>
               </span>
             ) : (

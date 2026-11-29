@@ -182,9 +182,17 @@ export function getCanonicalItemId(
 }
 
 /**
- * Extracts all available operations for a given Item.
- * Supports comma/slash-separated operations (e.g., "OP-10, OP-20"),
- * multiple rows with the same itemCode/itemName, and operations saved in cycleTimes.
+ * Normalizes an operation display label without splitting on special characters
+ * (`/`, `+`, `&`, `-`, `,`, `(`, `)`, etc.).
+ */
+export function normalizeOperationLabel(op?: string | null): string {
+  return (op || "").trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Extracts all available operations for a given Item as atomic labels.
+ * Collects operations from sibling ItemMaster rows with matching itemCode/itemName
+ * and from configured machine_item_cycle_times rows without splitting on punctuation.
  */
 export function getOperationsForItem(
   itemId: string,
@@ -245,15 +253,19 @@ export function getOperationsForItem(
   if (machineId && machineId.trim()) machineKeys.add(machineId.trim().toLowerCase());
   if (machineName && machineName.trim()) machineKeys.add(machineName.trim().toLowerCase());
 
-  const opsSet = new Set<string>();
+  const opsByLower = new Map<string, string>();
+  const addAtomicOp = (rawOp?: string | null) => {
+    const clean = normalizeOperationLabel(rawOp);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!opsByLower.has(key)) {
+      opsByLower.set(key, clean);
+    }
+  };
 
-  // 1. Collect operations from ItemMaster definitions
+  // 1. Collect atomic operations from ItemMaster definitions
   matchingItems.forEach((item) => {
-    (item.operation || "")
-      .split(/[,/]/)
-      .map((op) => op.trim())
-      .filter(Boolean)
-      .forEach((op) => opsSet.add(op));
+    addAtomicOp(item.operation);
   });
 
   // 2. Also include any custom operations configured in machine_item_cycle_times
@@ -268,12 +280,10 @@ export function getOperationsForItem(
       return true;
     })
     .forEach((ct) => {
-      if (ct.operation?.trim()) {
-        opsSet.add(ct.operation.trim());
-      }
+      addAtomicOp(ct.operation);
     });
 
-  return Array.from(opsSet);
+  return Array.from(opsByLower.values());
 }
 
 /**
