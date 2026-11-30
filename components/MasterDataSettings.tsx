@@ -13,6 +13,7 @@ import {
   Edit2,
   Check,
   X,
+  UserCheck,
 } from "lucide-react";
 import {
   MasterDataState,
@@ -23,6 +24,7 @@ import {
   MachineItemCycleTime,
   ShiftType,
   OpenMachineParams,
+  ShiftIncharge,
 } from "@/types";
 import {
   upsertMachineMaster,
@@ -34,6 +36,10 @@ import {
   addOperatorMaster,
   updateOperatorMaster,
   removeOperatorMaster,
+  addShiftIncharge,
+  toggleShiftInchargeStatus,
+  updateShiftIncharge,
+  deleteShiftIncharge,
   upsertMachineItemCycleTime,
   deleteMachineItemCycleTime,
   upsertProductionLine,
@@ -79,6 +85,10 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
 }) => {
   const machines = masterData.machines.filter((m) => m.status !== "idle");
   const { operators, items } = masterData;
+  const shiftIncharges = useMemo(
+    () => masterData.shiftIncharges ?? [],
+    [masterData.shiftIncharges]
+  );
 
   const lineOptions: { id: string; name: string; description?: string | null }[] =
     masterData.lines && masterData.lines.length > 0
@@ -90,16 +100,19 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         ];
 
   const [subTab, setSubTab] = useState<
-    "machines" | "operators" | "items" | "cycle_times" | "lines_shifts"
+    "machines" | "operators" | "incharges" | "items" | "cycle_times" | "lines_shifts"
   >("machines");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { runWithFeedback } = useFeedback();
 
   // ==========================================================================
-  // SUB-TAB 1, 2, 3 STATE & HANDLERS (MACHINES, OPERATORS, ITEMS)
+  // SUB-TAB 1, 2, 3 STATE & HANDLERS (MACHINES, OPERATORS, INCHARGES, ITEMS)
   // ==========================================================================
   const [newOperatorName, setNewOperatorName] = useState("");
+  const [newInchargeName, setNewInchargeName] = useState("");
+  const [editingInchargeId, setEditingInchargeId] = useState<number | null>(null);
+  const [editInchargeName, setEditInchargeName] = useState<string>("");
 
   const [newMachineName, setNewMachineName] = useState("");
   const [newMachineCode, setNewMachineCode] = useState("");
@@ -361,6 +374,106 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         errorTitle: "Could Not Update Operator",
       }
     );
+  };
+
+  const handleAddIncharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newInchargeName.trim();
+    if (!cleanName) return;
+    if (
+      shiftIncharges.some(
+        (inc) => inc.isActive && inc.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
+      alert("This Shift / Line Incharge name already exists.");
+      return;
+    }
+
+    await runWithFeedback(
+      async () => {
+        await addShiftIncharge(cleanName);
+        await onRefreshMasterData();
+        setNewInchargeName("");
+      },
+      {
+        loadingMessage: "Registering Shift / Line Incharge...",
+        successTitle: "Incharge Added",
+        successDetail: `Incharge "${cleanName}" registered`,
+        errorTitle: "Failed to Add Incharge",
+      }
+    );
+  };
+
+  const handleToggleIncharge = async (incharge: ShiftIncharge) => {
+    await runWithFeedback(
+      async () => {
+        await toggleShiftInchargeStatus(incharge.id, !incharge.isActive);
+        await onRefreshMasterData();
+      },
+      {
+        loadingMessage: "Updating Incharge status...",
+        successTitle: incharge.isActive ? "Incharge Deactivated" : "Incharge Activated",
+        successDetail: `${incharge.name} is now ${incharge.isActive ? "inactive" : "active"}`,
+        errorTitle: "Failed to Update Incharge Status",
+      }
+    );
+  };
+
+  const handleSaveInchargeEdit = async (incharge: ShiftIncharge) => {
+    const cleanNewName = editInchargeName.trim();
+    if (!cleanNewName) {
+      alert("Incharge name cannot be empty.");
+      return;
+    }
+    if (cleanNewName === incharge.name) {
+      setEditingInchargeId(null);
+      return;
+    }
+    if (
+      shiftIncharges.some(
+        (inc) =>
+          inc.id !== incharge.id &&
+          inc.name.toLowerCase() === cleanNewName.toLowerCase()
+      )
+    ) {
+      alert("A Shift / Line Incharge with this name already exists.");
+      return;
+    }
+
+    await runWithFeedback(
+      async () => {
+        await updateShiftIncharge({
+          id: incharge.id,
+          oldName: incharge.name,
+          newName: cleanNewName,
+        });
+        await onRefreshMasterData();
+        setEditingInchargeId(null);
+      },
+      {
+        loadingMessage: "Updating Shift / Line Incharge...",
+        successTitle: "Incharge Updated",
+        successDetail: `Renamed "${incharge.name}" to "${cleanNewName}"`,
+        errorTitle: "Could Not Update Incharge",
+      }
+    );
+  };
+
+  const handleDeleteIncharge = async (incharge: ShiftIncharge) => {
+    if (window.confirm(`Delete Shift / Line Incharge "${incharge.name}"?`)) {
+      await runWithFeedback(
+        async () => {
+          await deleteShiftIncharge(incharge.id);
+          await onRefreshMasterData();
+        },
+        {
+          loadingMessage: "Removing Shift / Line Incharge...",
+          successTitle: "Incharge Removed",
+          successDetail: `"${incharge.name}" removed from directory`,
+          errorTitle: "Failed to Remove Incharge",
+        }
+      );
+    }
   };
 
   const handleAddItem = async (e: React.FormEvent) => {
@@ -938,6 +1051,18 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         </button>
 
         <button
+          onClick={() => setSubTab("incharges")}
+          className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
+            subTab === "incharges"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+          }`}
+        >
+          <UserCheck className="w-3.5 h-3.5" />
+          <span>Shift / Line Incharges ({shiftIncharges.length})</span>
+        </button>
+
+        <button
           onClick={() => setSubTab("items")}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "items"
@@ -1324,6 +1449,160 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 2B: SHIFT / LINE INCHARGES */}
+      {subTab === "incharges" && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleAddIncharge}
+            className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs space-y-3"
+          >
+            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+              <Plus className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Register Shift / Line Incharge (or Unit Head)</span>
+            </h3>
+
+            <div className="flex items-center gap-3">
+              <input
+                type="text"
+                placeholder="e.g., Ramesh Kumar or Unit Head"
+                value={newInchargeName}
+                onChange={(e) => setNewInchargeName(e.target.value)}
+                className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                required
+              />
+              <button
+                type="submit"
+                className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Add Incharge</span>
+              </button>
+            </div>
+          </form>
+
+          {shiftIncharges.length === 0 ? (
+            <div className="bg-white p-6 rounded-lg border border-slate-200 text-center text-xs text-slate-500 italic">
+              No Shift / Line Incharges registered yet. Add your line supervisors or Unit Head above.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              {shiftIncharges.map((inc, idx) => {
+                const isEditing = editingInchargeId === inc.id;
+                return (
+                  <div
+                    key={inc.id || inc.name}
+                    className={`bg-white p-3 rounded-lg border shadow-2xs flex items-center justify-between gap-2 ${
+                      inc.isActive ? "border-slate-200" : "border-slate-200 bg-slate-50/70 opacity-75"
+                    }`}
+                  >
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={editInchargeName}
+                          onChange={(e) => setEditInchargeName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleSaveInchargeEdit(inc);
+                            } else if (e.key === "Escape") {
+                              setEditingInchargeId(null);
+                            }
+                          }}
+                          autoFocus
+                          className="flex-1 px-2 py-1 text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                          placeholder="Incharge Name"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveInchargeEdit(inc)}
+                          className="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[11px] font-bold flex items-center gap-1 shadow-2xs cursor-pointer"
+                          title="Save (Enter)"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>Save</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingInchargeId(null)}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[11px] font-semibold cursor-pointer"
+                          title="Cancel (Esc)"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-7 h-7 rounded bg-indigo-50 border border-indigo-200 flex items-center justify-center font-bold text-indigo-700 text-xs shrink-0">
+                            {inc.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <h4 className="font-bold text-xs text-slate-900 truncate">
+                                {inc.name}
+                              </h4>
+                              <span
+                                className={`px-1.5 py-0.2 rounded text-[9px] font-bold border shrink-0 ${
+                                  inc.isActive
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : "bg-slate-100 text-slate-500 border-slate-300"
+                                }`}
+                              >
+                                {inc.isActive ? "Active" : "Inactive"}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-slate-500 font-mono">
+                              Incharge #{idx + 1}
+                            </span>
+                          </div>
+                        </div>
+
+                        {isAdmin && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleIncharge(inc)}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                                inc.isActive
+                                  ? "bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-700 border-slate-300"
+                                  : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
+                              }`}
+                              title={inc.isActive ? "Mark inactive" : "Mark active"}
+                            >
+                              {inc.isActive ? "Disable" : "Enable"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingInchargeId(inc.id);
+                                setEditInchargeName(inc.name);
+                              }}
+                              className="p-1 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
+                              title="Edit incharge name"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteIncharge(inc)}
+                              className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                              title="Remove incharge"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

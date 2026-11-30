@@ -20,6 +20,8 @@ import {
   saveShiftSheetRows,
   getShiftItemProduction,
   saveShiftItemProduction,
+  getShiftLineIncharge,
+  saveShiftLineIncharge,
   updateSingleMachineLog,
   saveMachineRuns,
   getMasterData,
@@ -352,6 +354,7 @@ export interface DashboardClientProps {
   initialMasterData: MasterDataState;
   initialRows: MachineShiftRow[];
   initialShiftItemTotals?: ShiftItemProductionRow[];
+  initialShiftInchargeName?: string;
   initialDate: string;
   initialShift: ShiftType;
   initialLine: string;
@@ -363,6 +366,7 @@ export default function DashboardClient({
   initialMasterData,
   initialRows,
   initialShiftItemTotals = [],
+  initialShiftInchargeName = "",
   initialDate,
   initialShift,
   initialLine,
@@ -381,6 +385,13 @@ export default function DashboardClient({
   const [selectedLine, setSelectedLine] = useState<string>(initialLine);
   const [shiftItemTotals, setShiftItemTotals] =
     useState<ShiftItemProductionRow[]>(initialShiftItemTotals);
+  const [shiftInchargeName, setShiftInchargeName] = useState<string>(
+    initialShiftInchargeName
+  );
+  const [savedShiftInchargeName, setSavedShiftInchargeName] = useState<string>(
+    initialShiftInchargeName
+  );
+  const [isSavingIncharge, setIsSavingIncharge] = useState<boolean>(false);
 
   // Read URL query parameters on initial mount (client-only to prevent hydration mismatch)
   useEffect(() => {
@@ -694,7 +705,7 @@ export default function DashboardClient({
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState<boolean>(false);
   const [isPending] = useTransition();
 
-  const { runWithFeedback, cancelLoadingKey } = useFeedback();
+  const { runWithFeedback, cancelLoadingKey, notifySuccess, notifyError } = useFeedback();
   const shiftFetchIdRef = useRef<number>(0);
 
   useEffect(() => {
@@ -822,6 +833,8 @@ export default function DashboardClient({
     );
     setCurrentShiftRows(cleanDefaultRows);
     setHasUnsavedDraft(false);
+    setShiftInchargeName("");
+    setSavedShiftInchargeName("");
 
     // Do NOT restore unsaved localStorage draft if shift is locked
     if (!isShiftLocked) {
@@ -856,6 +869,15 @@ export default function DashboardClient({
               setCurrentShiftRows(reconciled);
               setHasUnsavedDraft(true);
               cancelLoadingKey("shift-sheet-fetch");
+              getShiftLineIncharge(selectedDate, selectedShift, selectedLine)
+                .then((incName) => {
+                  if (isMounted && currentFetchId === shiftFetchIdRef.current) {
+                    const cleanInc = (incName || "").trim();
+                    setShiftInchargeName(cleanInc);
+                    setSavedShiftInchargeName(cleanInc);
+                  }
+                })
+                .catch(() => {});
               return;
             } else {
               localStorage.removeItem(activeDraftKey);
@@ -869,9 +891,10 @@ export default function DashboardClient({
 
     runWithFeedback(
       async () => {
-        const [freshRows, freshItemProd] = await Promise.all([
+        const [freshRows, freshItemProd, freshIncharge] = await Promise.all([
           getShiftSheetRows(selectedDate, selectedShift, selectedLine),
           getShiftItemProduction(selectedDate, selectedShift, selectedLine),
+          getShiftLineIncharge(selectedDate, selectedShift, selectedLine),
         ]);
         if (isMounted && currentFetchId === shiftFetchIdRef.current) {
           const reconciled = ensureAllLineMachinesInRows(
@@ -882,8 +905,11 @@ export default function DashboardClient({
             selectedLine,
             activeShiftWorkingMinutes
           );
+          const cleanInc = (freshIncharge || "").trim();
           setCurrentShiftRows(reconciled);
           setShiftItemTotals(freshItemProd || []);
+          setShiftInchargeName(cleanInc);
+          setSavedShiftInchargeName(cleanInc);
           setHasUnsavedDraft(false);
         }
         return freshRows;
@@ -920,9 +946,10 @@ export default function DashboardClient({
 
     await runWithFeedback(
       async () => {
-        const [freshRows, freshItemProd] = await Promise.all([
+        const [freshRows, freshItemProd, freshIncharge] = await Promise.all([
           getShiftSheetRows(selectedDate, selectedShift, selectedLine),
           getShiftItemProduction(selectedDate, selectedShift, selectedLine),
+          getShiftLineIncharge(selectedDate, selectedShift, selectedLine),
         ]);
         const reconciled = ensureAllLineMachinesInRows(
           freshRows,
@@ -933,8 +960,11 @@ export default function DashboardClient({
           activeShiftWorkingMinutes
         );
         if (currentFetchId === shiftFetchIdRef.current) {
+          const cleanInc = (freshIncharge || "").trim();
           setCurrentShiftRows(reconciled);
           setShiftItemTotals(freshItemProd || []);
+          setShiftInchargeName(cleanInc);
+          setSavedShiftInchargeName(cleanInc);
         }
         return reconciled;
       },
@@ -946,6 +976,43 @@ export default function DashboardClient({
         taskKey: "shift-sheet-fetch",
       }
     );
+  };
+
+  const handleSaveShiftIncharge = async (nameOverride?: string) => {
+    if (isShiftLocked) {
+      alert("Shift is locked — changes cannot be saved.");
+      return;
+    }
+    const targetName = (
+      nameOverride !== undefined ? nameOverride : shiftInchargeName
+    ).trim();
+    if (targetName === savedShiftInchargeName.trim()) return;
+
+    setIsSavingIncharge(true);
+    try {
+      const res = await saveShiftLineIncharge(
+        selectedDate,
+        selectedShift,
+        selectedLine,
+        targetName
+      );
+      if (res?.success) {
+        setShiftInchargeName(res.inchargeName);
+        setSavedShiftInchargeName(res.inchargeName);
+        notifySuccess(
+          res.inchargeName ? "Shift Incharge Saved" : "Shift Incharge Cleared",
+          `${selectedLine} • ${selectedShift}: ${res.inchargeName || "Unassigned"}`
+        );
+      }
+    } catch (err) {
+      console.error("Failed to save shift line incharge:", err);
+      notifyError(
+        "Could Not Save Incharge",
+        err instanceof Error ? err.message : "Failed to save Shift / Line Incharge."
+      );
+    } finally {
+      setIsSavingIncharge(false);
+    }
   };
 
   const handleSaveShiftSheet = async (
@@ -1086,9 +1153,11 @@ export default function DashboardClient({
     await runWithFeedback(
       async () => {
         const totalsToSave = itemTotalsToSave !== undefined ? itemTotalsToSave : shiftItemTotals;
-        const [result] = await Promise.all([
+        const cleanIncharge = shiftInchargeName.trim();
+        const [result, , incRes] = await Promise.all([
           saveShiftSheetRows(sanitizedRows),
           saveShiftItemProduction(selectedDate, selectedShift, selectedLine, totalsToSave),
+          saveShiftLineIncharge(selectedDate, selectedShift, selectedLine, cleanIncharge),
         ]);
         if (result?.success && result?.rows) {
           const reconciled = ensureAllLineMachinesInRows(
@@ -1102,6 +1171,10 @@ export default function DashboardClient({
           setCurrentShiftRows(reconciled);
           if (itemTotalsToSave !== undefined) {
             setShiftItemTotals(itemTotalsToSave);
+          }
+          if (incRes?.success) {
+            setShiftInchargeName(incRes.inchargeName);
+            setSavedShiftInchargeName(incRes.inchargeName);
           }
           setHasUnsavedDraft(false);
           try {
@@ -1145,7 +1218,18 @@ export default function DashboardClient({
 
     await runWithFeedback(
       async () => {
-        const result = await updateSingleMachineLog(rowToSave);
+        const cleanIncharge = shiftInchargeName.trim();
+        const shouldSyncIncharge = cleanIncharge !== savedShiftInchargeName.trim();
+        const [result, incRes] = await Promise.all([
+          updateSingleMachineLog(rowToSave),
+          shouldSyncIncharge
+            ? saveShiftLineIncharge(selectedDate, selectedShift, selectedLine, cleanIncharge)
+            : Promise.resolve(null),
+        ]);
+        if (incRes?.success) {
+          setShiftInchargeName(incRes.inchargeName);
+          setSavedShiftInchargeName(incRes.inchargeName);
+        }
         if (result?.success && result?.row) {
           const exists = displayRows.some(
             (r) => r.machineId === result.row.machineId && (r.runNo || 1) === (result.row.runNo || 1)
@@ -1204,7 +1288,18 @@ export default function DashboardClient({
 
     await runWithFeedback(
       async () => {
-        const result = await saveMachineRuns(sanitizedRuns);
+        const cleanIncharge = shiftInchargeName.trim();
+        const shouldSyncIncharge = cleanIncharge !== savedShiftInchargeName.trim();
+        const [result, incRes] = await Promise.all([
+          saveMachineRuns(sanitizedRuns),
+          shouldSyncIncharge
+            ? saveShiftLineIncharge(selectedDate, selectedShift, selectedLine, cleanIncharge)
+            : Promise.resolve(null),
+        ]);
+        if (incRes?.success) {
+          setShiftInchargeName(incRes.inchargeName);
+          setSavedShiftInchargeName(incRes.inchargeName);
+        }
         if (result?.success && result?.rows) {
           const targetMachineId = sanitizedRuns[0].machineId;
           const firstTargetIdx = displayRows.findIndex(
@@ -1266,12 +1361,23 @@ export default function DashboardClient({
 
     await runWithFeedback(
       async () => {
-        const result = await saveShiftItemProduction(
-          selectedDate,
-          selectedShift,
-          selectedLine,
-          sanitizedTotals
-        );
+        const cleanIncharge = shiftInchargeName.trim();
+        const shouldSyncIncharge = cleanIncharge !== savedShiftInchargeName.trim();
+        const [result, incRes] = await Promise.all([
+          saveShiftItemProduction(
+            selectedDate,
+            selectedShift,
+            selectedLine,
+            sanitizedTotals
+          ),
+          shouldSyncIncharge
+            ? saveShiftLineIncharge(selectedDate, selectedShift, selectedLine, cleanIncharge)
+            : Promise.resolve(null),
+        ]);
+        if (incRes?.success) {
+          setShiftInchargeName(incRes.inchargeName);
+          setSavedShiftInchargeName(incRes.inchargeName);
+        }
         if (result?.success) {
           setShiftItemTotals(sanitizedTotals);
           return result;
@@ -1476,6 +1582,11 @@ export default function DashboardClient({
             onSaveShift={handleSaveShiftSheet}
             shiftItemTotals={shiftItemTotals}
             onShiftItemTotalsChange={setShiftItemTotals}
+            shiftInchargeName={shiftInchargeName}
+            savedShiftInchargeName={savedShiftInchargeName}
+            onChangeShiftInchargeName={setShiftInchargeName}
+            onSaveShiftIncharge={handleSaveShiftIncharge}
+            isSavingIncharge={isSavingIncharge}
             isSaving={isPending}
             currentDate={selectedDate}
             selectedDate={selectedDate}
@@ -1523,6 +1634,11 @@ export default function DashboardClient({
             shiftItemTotals={shiftItemTotals}
             onShiftItemTotalsChange={setShiftItemTotals}
             onSaveShiftItemProduction={handleSaveKioskShiftProduction}
+            shiftInchargeName={shiftInchargeName}
+            savedShiftInchargeName={savedShiftInchargeName}
+            onChangeShiftInchargeName={setShiftInchargeName}
+            onSaveShiftIncharge={handleSaveShiftIncharge}
+            isSavingIncharge={isSavingIncharge}
             onRefreshMasterData={handleRefreshMasterData}
             onRowsChange={handleRowsChange}
             isSaving={isPending}

@@ -1,8 +1,8 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
-import { X, ExternalLink, Calendar, Clock, Layers, Filter } from "lucide-react";
+import { X, ExternalLink, Calendar, Clock, Layers, Filter, UserCheck } from "lucide-react";
 import { ShiftItemProductionRow } from "@/types";
-import { EnrichedAnalyticsRow } from "@/services/analyticsEngine";
+import { EnrichedAnalyticsRow, buildShiftLineInchargeKey } from "@/services/analyticsEngine";
 import { ShiftSheetReadOnlyContent } from "./ShiftSheetReadOnlyContent";
 
 export interface ShiftSheetPreviewModalProps {
@@ -15,6 +15,7 @@ export interface ShiftSheetPreviewModalProps {
   allItemProduction: ShiftItemProductionRow[];
   filteredItemProduction?: ShiftItemProductionRow[];
   hasActiveScopeFilter?: boolean;
+  inchargeLookup?: Map<string, string>;
   onClose: () => void;
   onSelectMachine?: (machineId: string) => void;
   onOpenShiftSheet?: (date: string, shift: string, line: string) => void;
@@ -36,6 +37,7 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
   allItemProduction,
   filteredItemProduction,
   hasActiveScopeFilter = false,
+  inchargeLookup,
   onClose,
   onSelectMachine,
   onOpenShiftSheet,
@@ -127,6 +129,17 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
     return mins > 0 ? mins : getDefaultWorkingMinutes(shift);
   }, [sheetRows, shift]);
 
+  const activeInchargeName = useMemo(() => {
+    const fromRow = sheetRows.find((r) => (r.inchargeName || "").trim())?.inchargeName;
+    if (fromRow && fromRow.trim()) return fromRow.trim();
+    if (inchargeLookup && date && shift && activeLine) {
+      return (
+        inchargeLookup.get(buildShiftLineInchargeKey(date, shift, activeLine)) || ""
+      );
+    }
+    return "";
+  }, [sheetRows, inchargeLookup, date, shift, activeLine]);
+
   if (!isOpen) return null;
 
   return (
@@ -157,6 +170,15 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
             </span>
             <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] font-mono text-slate-300">
               {workingMinutes}m Shift
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] font-semibold">
+              <UserCheck className="w-3 h-3 text-indigo-400" />
+              <span className="text-slate-400">Incharge:</span>
+              {activeInchargeName ? (
+                <span className="text-indigo-200 font-bold">{activeInchargeName}</span>
+              ) : (
+                <span className="text-slate-400 italic">Not assigned</span>
+              )}
             </span>
 
             {/* Line Switcher Pills */}
@@ -243,6 +265,8 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
             itemProdRows={sheetProdRows}
             groupByShift={false}
             shiftWorkingMinutesOverride={workingMinutes}
+            shiftInchargeName={activeInchargeName}
+            inchargeLookup={inchargeLookup}
             emptyMessage={`No machine log rows recorded for ${date} · ${shift}${
               activeLine ? ` · ${activeLine}` : ""
             }.`}

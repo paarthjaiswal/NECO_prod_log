@@ -53,6 +53,7 @@ import {
   upsertMachineMaster,
 } from '@/actions/shiftActions';
 import { useFeedback } from '@/context/FeedbackContext';
+import { ShiftInchargeBar } from './ShiftInchargeBar';
 import {
   BreakdownKey,
   BD_KEYS,
@@ -109,6 +110,11 @@ interface DailyShiftSheetProps {
   shiftLock?: ShiftLockInfo;
   shiftItemTotals?: ShiftItemProductionRow[];
   onShiftItemTotalsChange?: (totals: ShiftItemProductionRow[]) => void;
+  shiftInchargeName?: string;
+  savedShiftInchargeName?: string;
+  onChangeShiftInchargeName?: (name: string) => void;
+  onSaveShiftIncharge?: (name?: string) => Promise<void> | void;
+  isSavingIncharge?: boolean;
 }
 
 export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
@@ -136,6 +142,11 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   shiftLock,
   shiftItemTotals: propShiftItemTotals,
   onShiftItemTotalsChange,
+  shiftInchargeName = '',
+  savedShiftInchargeName,
+  onChangeShiftInchargeName,
+  onSaveShiftIncharge,
+  isSavingIncharge = false,
 }) => {
   const currentDate = propCurrentDate ?? propSelectedDate ?? "";
   const selectedDate = currentDate;
@@ -2403,9 +2414,24 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         </div>
       </div>
 
+      {/* Shift / Line Incharge Bar (synced with Machines page) */}
+      {onChangeShiftInchargeName && (
+        <ShiftInchargeBar
+          shiftIncharges={masterData?.shiftIncharges ?? []}
+          value={shiftInchargeName}
+          savedValue={savedShiftInchargeName}
+          onChange={onChangeShiftInchargeName}
+          onSave={onSaveShiftIncharge}
+          selectedShift={selectedShift}
+          selectedLine={selectedLine}
+          isReadOnly={isReadOnly}
+          isSaving={isSavingIncharge}
+        />
+      )}
+
       {/* Quick Breakdown Entry & Line-Wide Bulk Action Strip: Hidden when Shift is Locked */}
       {!isShiftLocked && (
-        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
+        <div className="bg-amber-50/35 border border-amber-200 border-l-4 border-l-amber-500 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
           {/* Left: Context-Sensitive Quick-Add Buttons for the Focused BD Cell */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-bold text-slate-700 flex items-center gap-1 mr-1">
@@ -2687,53 +2713,53 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                 <th rowSpan={2} className="px-2.5 py-2.5 border-r border-slate-800 text-center w-12">
                   SR. NO
                 </th>
-                <th rowSpan={2} className="px-3 py-2.5 border-r border-slate-800 min-w-35">
+                <th rowSpan={2} className="px-3 py-2.5 border-r-2 border-r-sky-400/50 min-w-35">
                   MACHINE
                 </th>
-                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-slate-800 min-w-37.5">
+                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-sky-900 border-t-2 border-t-sky-400 bg-sky-950/90 text-sky-100 min-w-37.5">
                   NAME OF OPERATOR
                 </th>
-                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-slate-800 min-w-42.5">
+                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-sky-900 border-t-2 border-t-sky-400 bg-sky-950/90 text-sky-100 min-w-42.5">
                   ITEM
                 </th>
-                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-slate-800 min-w-42.5">
+                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-sky-900 border-t-2 border-t-sky-400 bg-sky-950/90 text-sky-100 min-w-42.5">
                   OPERATION
                 </th>
-                <th rowSpan={2} className="px-2 py-2.5 border-r border-slate-800 text-center w-22">
+                <th rowSpan={2} className="px-2 py-2.5 border-r-2 border-r-sky-400/60 border-t-2 border-t-sky-400 bg-sky-950/90 text-sky-100 text-center w-22">
                   CYCLE TIME
                 </th>
                 <th
                   rowSpan={2}
-                  className="px-2 py-2.5 border-r border-slate-800 text-center w-18 bg-amber-950/60 text-amber-200"
+                  className="px-2 py-2.5 border-r border-amber-900 border-t-2 border-t-amber-400 text-center w-18 bg-amber-950/85 text-amber-200"
                   title="Machine overtime minutes added to base shift time"
                 >
                   OT (m)
                 </th>
-                <th rowSpan={2} className="px-2 py-2.5 border-r border-slate-800 text-center w-20">
+                <th rowSpan={2} className="px-2 py-2.5 border-r border-emerald-900 border-t-2 border-t-emerald-400 bg-emerald-950/85 text-emerald-100 text-center w-20">
                   STD O/PUT
                 </th>
-                <th rowSpan={2} className="px-2 py-2.5 border-r border-slate-800 text-center w-20 bg-slate-800">
+                <th rowSpan={2} className="px-2 py-2.5 border-r border-emerald-900 border-t-2 border-t-emerald-400 bg-emerald-900/90 text-emerald-50 text-center w-20">
                   ACT. O/PUT
                 </th>
-                <th rowSpan={2} className="px-2 py-2.5 border-r border-slate-800 text-center w-18">
+                <th rowSpan={2} className="px-2 py-2.5 border-r-2 border-r-emerald-400/60 border-t-2 border-t-emerald-400 bg-emerald-950/85 text-emerald-100 text-center w-18">
                   RE-WORK
                 </th>
                 <th
                   colSpan={7}
-                  className={`px-2 py-1.5 border-r border-slate-800 text-center bg-slate-800 font-bold tracking-normal ${TOTAL_DOWNTIME_THEME.textDarkClass}`}
+                  className={`px-2 py-1.5 border-r border-rose-900 border-t-2 border-t-rose-400 text-center bg-rose-950/75 font-bold tracking-normal ${TOTAL_DOWNTIME_THEME.textDarkClass}`}
                 >
                   BREAKDOWN (MINUTES)
                 </th>
-                <th rowSpan={2} className={`px-2 py-2.5 border-r border-slate-800 text-center w-24 bg-slate-800 ${TOTAL_DOWNTIME_THEME.textDarkClass}`}>
+                <th rowSpan={2} className={`px-2 py-2.5 border-r-2 border-r-rose-400/60 border-t-2 border-t-rose-400 text-center w-24 bg-rose-950/75 ${TOTAL_DOWNTIME_THEME.textDarkClass}`}>
                   TOTAL BD
                 </th>
-                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-slate-800 min-w-42.5">
+                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-violet-900 border-t-2 border-t-violet-400 bg-violet-950/75 text-violet-100 min-w-42.5">
                   REMARKS
                 </th>
-                <th rowSpan={2} className="px-2 py-2.5 border-r border-slate-800 text-center w-24">
+                <th rowSpan={2} className="px-2 py-2.5 border-r border-violet-900 border-t-2 border-t-violet-400 bg-violet-950/75 text-violet-100 text-center w-24">
                   EFFICIENCY %
                 </th>
-                <th rowSpan={2} className="px-2 py-2.5 text-center w-14">
+                <th rowSpan={2} className="px-2 py-2.5 border-t-2 border-t-violet-400 bg-violet-950/75 text-violet-100 text-center w-14">
                   KIOSK
                 </th>
               </tr>
@@ -2811,6 +2837,23 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                 const runBdMins = rowSummary.bdMins;
                 const isMachineActive = activeMachineIds.has(row.machineId);
                 const isRowInvalid = isMachineActive && !timeBalance.isBalanced;
+                const isOperatorMissing = !(row.operatorName || "").trim();
+                const isItemMissing = !(row.itemId || "").trim() && !(row.itemName || "").trim();
+                const isOperationMissing = !(row.operation || "").trim();
+                const isCtMissing = !(Number(row.cycleTime) > 0);
+                const hasPartialRowData =
+                  isMachineActive ||
+                  !isOperatorMissing ||
+                  !isItemMissing ||
+                  !isOperationMissing ||
+                  !isCtMissing ||
+                  (Number(row.actualOutput) || 0) > 0 ||
+                  runBdMins > 0;
+                const isActualMissingOnStarted =
+                  !isOperatorMissing &&
+                  !isItemMissing &&
+                  (Number(row.actualOutput) || 0) <= 0 &&
+                  runBdMins <= 0;
 
                 return (
                   <tr
@@ -3084,7 +3127,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                     </td>
 
                     {/* 3. NAME OF OPERATOR */}
-                    <td className="px-1.5 py-1 border-r border-slate-200">
+                    <td className={`px-1.5 py-1 border-r border-slate-200 ${hasPartialRowData && isOperatorMissing ? "bg-amber-50/75" : ""}`}>
                       {quickAddOperatorRowIdx === index ? (
                         <div className="flex items-center gap-1">
                           <input
@@ -3116,16 +3159,22 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                         <select
                           disabled={isShiftLocked}
                           value={row.operatorName || ""}
-                          onChange={(e) => {
-                            if (e.target.value === "__ADD_NEW__") {
-                              setNewOperatorName("");
-                              setQuickAddOperatorRowIdx(index);
-                              return;
-                            }
-                            handleFieldChange(index, "operatorName", e.target.value);
-                          }}
-                          className="w-full text-xs bg-transparent border border-slate-200 rounded px-1.5 py-1"
-                        >
+                            onChange={(e) => {
+                              if (e.target.value === "__ADD_NEW__") {
+                                setNewOperatorName("");
+                                setQuickAddOperatorRowIdx(index);
+                                return;
+                              }
+                              handleFieldChange(index, "operatorName", e.target.value);
+                            }}
+                            className={`w-full text-xs border rounded px-1.5 py-1 focus:outline-none ${
+                              isOperatorMissing && !isShiftLocked
+                                ? hasPartialRowData
+                                  ? "bg-amber-100/90 border-amber-400 text-amber-950 font-semibold"
+                                  : "bg-amber-50/45 border-amber-200 text-slate-600"
+                                : "bg-transparent border-slate-200 text-slate-900"
+                            }`}
+                          >
                           <option value="">-- Select --</option>
                           {operators.map((op) => (
                             <option key={op} value={op}>
@@ -3142,7 +3191,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                     </td>
 
                     {/* 4. ITEM */}
-                    <td className="px-1.5 py-1 border-r border-slate-200">
+                    <td className={`px-1.5 py-1 border-r border-slate-200 ${hasPartialRowData && isItemMissing ? "bg-amber-50/75" : ""}`}>
                       {quickAddItemRowIdx === index ? (
                         <div className="flex flex-col gap-1 p-1.5 bg-blue-50 border border-blue-300 rounded min-w-[210px]">
                           <input
@@ -3206,7 +3255,13 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                             }
                             handleItemSelect(index, e.target.value);
                           }}
-                          className="w-full text-xs bg-transparent border border-slate-200 rounded px-1.5 py-1"
+                          className={`w-full text-xs border rounded px-1.5 py-1 focus:outline-none ${
+                            isItemMissing && !isShiftLocked
+                              ? hasPartialRowData
+                                ? "bg-amber-100/90 border-amber-400 text-amber-950 font-semibold"
+                                : "bg-amber-50/45 border-amber-200 text-slate-600"
+                              : "bg-transparent border-slate-200 text-slate-900"
+                          }`}
                         >
                           <option value="">-- Select Item --</option>
                           {uniqueItems.map((item) => {
@@ -3248,7 +3303,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                     </td>
 
                     {/* 5. OPERATION */}
-                    <td className="px-1.5 py-1 border-r border-slate-200">
+                    <td className={`px-1.5 py-1 border-r border-slate-200 ${hasPartialRowData && row.itemId && isOperationMissing ? "bg-amber-50/75" : ""}`}>
                       {quickAddOpRowIdx === index ? (
                         <div className="flex flex-col gap-1 p-1.5 bg-emerald-50 border border-emerald-300 rounded min-w-[190px]">
                           <input
@@ -3301,11 +3356,15 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                               }
                               handleOperationChange(index, e.target.value);
                             }}
-                            className={`w-full bg-transparent px-1.5 py-1 rounded border border-transparent ${
+                            className={`w-full px-1.5 py-1 rounded border ${
+                              isOperationMissing && !isShiftLocked
+                                ? "bg-amber-100/90 border-amber-400 text-amber-950 font-semibold"
+                                : "bg-transparent border-transparent text-slate-900 font-medium"
+                            } ${
                               isShiftLocked
                                 ? "cursor-not-allowed opacity-75"
                                 : "hover:border-slate-300 focus:border-slate-800 focus:bg-white cursor-pointer"
-                            } text-xs text-slate-900 font-medium focus:outline-none`}
+                            } text-xs focus:outline-none`}
                           >
                             <option value="">— Select Operation —</option>
                             {rowOperations.map((op) => (
@@ -3342,7 +3401,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                     </td>
 
                     {/* 5B. CYCLE TIME */}
-                    <td className="px-1.5 py-1 border-r border-slate-200 text-center">
+                    <td className={`px-1.5 py-1 border-r-2 border-r-sky-200 text-center ${hasPartialRowData && isCtMissing ? "bg-amber-50/75" : ""}`}>
                       <input
                         type="number"
                         step="0.01"
@@ -3353,7 +3412,11 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                         onFocus={(e) => e.target.select()}
                         onClick={(e) => (e.target as HTMLInputElement).select()}
                         onChange={(e) => handleCycleTimeChange(index, e.target.value)}
-                        className="w-16 text-right text-xs px-1.5 py-1 border border-slate-200 rounded bg-white disabled:bg-slate-100"
+                        className={`w-16 text-right text-xs px-1.5 py-1 border rounded disabled:bg-slate-100 focus:outline-none ${
+                          hasPartialRowData && isCtMissing && !isShiftLocked
+                            ? "bg-amber-100/90 border-amber-400 text-amber-950 font-bold"
+                            : "bg-white border-slate-200 text-slate-900"
+                        }`}
                       />
                     </td>
 
@@ -3508,6 +3571,8 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                             ? 'bg-rose-100 text-rose-900 border-rose-500 ring-2 ring-rose-300'
                             : timeBalance.isOver
                             ? 'bg-rose-50 text-rose-900 border-rose-400'
+                            : isActualMissingOnStarted
+                            ? 'bg-amber-100/85 text-amber-950 border-amber-400'
                             : isUnderperforming
                             ? 'bg-amber-50 text-amber-900 border-amber-300'
                             : efficiency >= 90 && hasTarget
@@ -3520,7 +3585,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                     </td>
 
                     {/* 8. RE-WORK */}
-                    <td className="px-1 py-1 border-r border-slate-200 text-center">
+                    <td className="px-1 py-1 border-r-2 border-r-emerald-200 text-center">
                       <input
                         type="number"
                         min="0"
@@ -3642,7 +3707,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                     {(!isMergedGroup || splitIndex === 0) && (
                       <td
                         rowSpan={isMergedGroup ? splits.length : undefined}
-                        className={`px-2 py-1 border-r border-slate-200 text-center font-mono text-xs ${
+                        className={`px-2 py-1 border-r-2 border-r-rose-200 text-center font-mono text-xs ${
                           isMergedGroup ? 'border-l border-slate-200 align-middle' : ''
                         } ${
                           !isMachineActive
@@ -3969,11 +4034,11 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       {/* ================================================================= */}
       {/* SHIFT FINISHED PRODUCTION (TOTAL ITEM PRODUCTION PER SHIFT)       */}
       {/* ================================================================= */}
-      <div className="bg-white rounded-lg border border-slate-200 shadow-2xs overflow-hidden mt-3">
+      <div className="bg-white rounded-lg border-2 border-teal-300 border-t-4 border-t-teal-600 shadow-2xs overflow-hidden mt-3">
         {/* Header Strip */}
-        <div className="bg-slate-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-teal-950 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 font-bold text-sm">
+            <div className="w-8 h-8 rounded bg-teal-900 border border-teal-500/60 flex items-center justify-center text-teal-300 font-bold text-sm">
               📦
             </div>
             <div>
@@ -3981,11 +4046,16 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                 <h3 className="text-sm font-bold tracking-tight text-white">
                   Shift Finished Production (Item Totals)
                 </h3>
-                <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-900/80 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded">
+                <span className="text-[10px] font-bold uppercase tracking-wider bg-teal-900 text-teal-200 border border-teal-500/40 px-2 py-0.5 rounded">
                   Authoritative Finished Output
                 </span>
+                {displayedFinishedItems.some((it) => it.totalProduction <= 0) && (
+                  <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-200 border border-amber-400/50 px-2 py-0.5 rounded">
+                    {displayedFinishedItems.filter((it) => it.totalProduction <= 0).length} Pending Entry
+                  </span>
+                )}
               </div>
-              <p className="text-[11px] text-slate-300 mt-0.5">
+              <p className="text-[11px] text-teal-200/80 mt-0.5">
                 Enter total finished pieces produced for each item on this shift. Machine OEE above is tracked separately.
               </p>
             </div>
@@ -4040,7 +4110,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold uppercase tracking-wider text-[11px]">
+              <tr className="bg-teal-50/90 border-b border-teal-200 text-teal-950 font-bold uppercase tracking-wider text-[11px]">
                 <th className="py-2.5 px-3">Item Code & Name</th>
                 <th className="py-2.5 px-3">Machine Ops Logged (Reference Only)</th>
                 <th className="py-2.5 px-3 w-48 text-right">Total Production (Finished Pcs)</th>
@@ -4056,14 +4126,20 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                   </td>
                 </tr>
               ) : (
-                displayedFinishedItems.map((item) => (
+                displayedFinishedItems.map((item) => {
+                  const isMissingFinishedQty = (Number(item.totalProduction) || 0) <= 0;
+                  return (
                   <tr
                     key={item.itemKey}
-                    className="hover:bg-slate-50/80 transition-colors"
+                    className={`transition-colors ${
+                      isMissingFinishedQty
+                        ? 'bg-amber-50/45 hover:bg-amber-50/75'
+                        : 'hover:bg-teal-50/30'
+                    }`}
                   >
                     {/* Item Code & Name */}
                     <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         {item.itemCode && (
                           <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded text-[11px]">
                             {item.itemCode}
@@ -4075,6 +4151,11 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                         {!item.hasMachineRows && (
                           <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.2 rounded">
                             Manual
+                          </span>
+                        )}
+                        {isMissingFinishedQty && (
+                          <span className="text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded">
+                            Pending Qty
                           </span>
                         )}
                       </div>
@@ -4114,7 +4195,11 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                           onChange={(e) =>
                             handleUpdateFinishedItem(item.itemKey, "totalProduction", e.target.value)
                           }
-                          className="w-36 text-right font-mono font-bold text-sm px-2.5 py-1 rounded border border-slate-300 focus:border-emerald-600 focus:bg-white bg-slate-50 text-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                          className={`w-36 text-right font-mono font-bold text-sm px-2.5 py-1 rounded border focus:bg-white text-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 ${
+                            isMissingFinishedQty && !isReadOnly
+                              ? 'border-amber-400 bg-amber-50/80 focus:border-amber-600 ring-1 ring-amber-200'
+                              : 'border-teal-400 bg-emerald-50/40 focus:border-teal-600'
+                          }`}
                         />
                         <span className="text-[11px] font-medium text-slate-500 w-7 text-left">
                           pcs
@@ -4159,7 +4244,8 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                       </td>
                     )}
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
             <tfoot className="bg-slate-50 border-t-2 border-slate-300 font-bold text-xs">

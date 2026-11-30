@@ -19,6 +19,8 @@ import {
   FactoryTimeContext,
   ItemProductionRollup,
   ShiftItemProductionRow,
+  ShiftIncharge,
+  ShiftLineInchargeRecord,
 } from "@/types";
 
 // ============================================================================
@@ -106,6 +108,22 @@ export interface DbOperatorRow {
   id?: string;
   name: string;
   is_active?: boolean;
+}
+
+export interface DbShiftInchargeRow {
+  id: number | string;
+  name: string;
+  is_active?: boolean | null;
+  created_at?: string | null;
+}
+
+export interface DbShiftLineInchargeRow {
+  id?: string;
+  log_date: string;
+  shift: string;
+  line: string;
+  incharge_name: string | null;
+  updated_at?: string | null;
 }
 
 export interface DbProductionLineRow {
@@ -928,6 +946,7 @@ export async function getMasterData(): Promise<MasterDataState> {
   const [
     machinesRes,
     operatorsRes,
+    shiftInchargesRes,
     itemsRes,
     linesRes,
     shiftsRes,
@@ -942,6 +961,10 @@ export async function getMasterData(): Promise<MasterDataState> {
       .from("operators")
       .select("*")
       .eq("is_active", true)
+      .order("name", { ascending: true }),
+    supabase
+      .from("shift_incharges")
+      .select("*")
       .order("name", { ascending: true }),
     supabase.from("items").select("*").order("item_code", { ascending: true }),
     supabase
@@ -962,6 +985,9 @@ export async function getMasterData(): Promise<MasterDataState> {
 
   if (machinesRes.error) throw new Error(machinesRes.error.message);
   if (operatorsRes.error) throw new Error(operatorsRes.error.message);
+  if (shiftInchargesRes.error) {
+    console.warn("Failed to fetch shift_incharges:", shiftInchargesRes.error.message);
+  }
   if (itemsRes.error) throw new Error(itemsRes.error.message);
   if (linesRes.error) throw new Error(linesRes.error.message);
   if (shiftsRes.error) throw new Error(shiftsRes.error.message);
@@ -979,6 +1005,12 @@ export async function getMasterData(): Promise<MasterDataState> {
   return {
     machines: (machinesRes.data as DbMachineRow[]).map(mapDbMachineToUi),
     operators: (operatorsRes.data as DbOperatorRow[]).map((op) => op.name),
+    shiftIncharges: ((shiftInchargesRes.data as DbShiftInchargeRow[]) ?? []).map((row) => ({
+      id: Number(row.id) || 0,
+      name: (row.name || "").trim(),
+      isActive: row.is_active !== false,
+      createdAt: row.created_at || undefined,
+    })),
     items: (itemsRes.data as DbItemRow[]).map(mapDbItemToUi),
     lines: linesRes.data
       ? (linesRes.data as DbProductionLineRow[]).map(mapDbLineToUi)
@@ -2764,4 +2796,246 @@ export async function getItemProductionSummary(
   todayDateIst?: string
 ): Promise<ItemProductionRollup[]> {
   return getItemProductionRollups(todayDateIst);
+}
+
+/**
+ * ============================================================================
+ * SHIFT / LINE INCHARGE MASTER & PER-SHIFT ATTACHMENT ACTIONS
+ * ============================================================================
+ */
+
+export async function addShiftIncharge(name: string): Promise<{
+  success: boolean;
+  incharge: ShiftIncharge;
+}> {
+  const supabase = createAdminClient();
+  const cleanName = (name || "").trim();
+  if (!cleanName) {
+    throw new Error("Incharge name cannot be empty.");
+  }
+
+  const { data: existingRows, error: checkErr } = await supabase
+    .from("shift_incharges")
+    .select("*")
+    .ilike("name", cleanName);
+
+  if (checkErr) throw new Error(checkErr.message);
+
+  if (existingRows && existingRows.length > 0) {
+    const existing = existingRows[0] as DbShiftInchargeRow;
+    if (existing.is_active === false) {
+      const { data: reactivated, error: reactErr } = await supabase
+        .from("shift_incharges")
+        .update({ is_active: true, name: cleanName })
+        .eq("id", existing.id)
+        .select()
+        .single();
+      if (reactErr) throw new Error(reactErr.message);
+      revalidatePath("/");
+      return {
+        success: true,
+        incharge: {
+          id: Number(reactivated.id) || 0,
+          name: (reactivated.name || cleanName).trim(),
+          isActive: true,
+          createdAt: reactivated.created_at || undefined,
+        },
+      };
+    }
+    throw new Error(`Shift / Line Incharge "${cleanName}" already exists.`);
+  }
+
+  const { data, error } = await supabase
+    .from("shift_incharges")
+    .insert({ name: cleanName, is_active: true })
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/");
+  return {
+    success: true,
+    incharge: {
+      id: Number(data.id) || 0,
+      name: (data.name || cleanName).trim(),
+      isActive: data.is_active !== false,
+      createdAt: data.created_at || undefined,
+    },
+  };
+}
+
+export async function toggleShiftInchargeStatus(
+  id: number,
+  isActive: boolean
+): Promise<{ success: boolean }> {
+  await assertUnitHead("update Shift / Line Incharge status");
+  const supabase = createAdminClient();
+  const { error } = await supabase
+    .from("shift_incharges")
+    .update({ is_active: isActive })
+    .eq("id", id);
+
+  if (error) throw new Error(error.message);
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function updateShiftIncharge(input: {
+  id: number;
+  oldName?: string;
+  newName: string;
+}): Promise<{ success: boolean; incharge: ShiftIncharge }> {
+  await assertUnitHead("rename Shift / Line Incharges");
+  const supabase = createAdminClient();
+  const trimmedNew = (input.newName || "").trim();
+  const trimmedOld = (input.oldName || "").trim();
+
+  if (!trimmedNew) {
+    throw new Error("Incharge name cannot be empty.");
+  }
+
+  const { data: existingRows, error: checkErr } = await supabase
+    .from("shift_incharges")
+    .select("*")
+    .ilike("name", trimmedNew);
+
+  if (checkErr) throw new Error(checkErr.message);
+
+  if (existingRows && existingRows.some((r) => Number(r.id) !== Number(input.id))) {
+    throw new Error(`Shift / Line Incharge "${trimmedNew}" already exists.`);
+  }
+
+  const { data: updated, error: updateErr } = await supabase
+    .from("shift_incharges")
+    .update({ name: trimmedNew })
+    .eq("id", input.id)
+    .select()
+    .single();
+
+  if (updateErr) throw new Error(updateErr.message);
+
+  if (trimmedOld && trimmedOld !== trimmedNew) {
+    const { error: cascadeErr } = await supabase
+      .from("shift_line_incharges")
+      .update({ incharge_name: trimmedNew, updated_at: new Date().toISOString() })
+      .eq("incharge_name", trimmedOld);
+    if (cascadeErr) {
+      console.error("Failed to cascade incharge rename:", cascadeErr);
+    }
+  }
+
+  revalidatePath("/");
+  return {
+    success: true,
+    incharge: {
+      id: Number(updated.id) || input.id,
+      name: (updated.name || trimmedNew).trim(),
+      isActive: updated.is_active !== false,
+      createdAt: updated.created_at || undefined,
+    },
+  };
+}
+
+export async function deleteShiftIncharge(id: number): Promise<{ success: boolean }> {
+  await assertUnitHead("remove Shift / Line Incharges");
+  const supabase = createAdminClient();
+  const { error } = await supabase
+    .from("shift_incharges")
+    .delete()
+    .eq("id", id);
+
+  if (error) throw new Error(error.message);
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function getShiftLineIncharge(
+  logDate: string,
+  shift: string,
+  line: string
+): Promise<string> {
+  if (!logDate || !shift || !line) return "";
+  const supabase = createAdminClient();
+  const { data, error } = await supabase
+    .from("shift_line_incharges")
+    .select("incharge_name")
+    .eq("log_date", logDate)
+    .eq("shift", shift)
+    .eq("line", line)
+    .maybeSingle();
+
+  if (error) {
+    console.warn("Failed to fetch shift_line_incharges:", error.message);
+    return "";
+  }
+  return (data?.incharge_name || "").trim();
+}
+
+export async function saveShiftLineIncharge(
+  logDate: string,
+  shift: string,
+  line: string,
+  inchargeName: string
+): Promise<{ success: boolean; inchargeName: string }> {
+  if (!logDate || !shift || !line) {
+    return { success: false, inchargeName: "" };
+  }
+  const supabase = createAdminClient();
+  const cleanName = (inchargeName || "").trim();
+
+  if (!cleanName) {
+    const { error } = await supabase
+      .from("shift_line_incharges")
+      .delete()
+      .eq("log_date", logDate)
+      .eq("shift", shift)
+      .eq("line", line);
+    if (error) throw new Error(error.message);
+    return { success: true, inchargeName: "" };
+  }
+
+  const { error } = await supabase
+    .from("shift_line_incharges")
+    .upsert(
+      {
+        log_date: logDate,
+        shift,
+        line,
+        incharge_name: cleanName,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "log_date,shift,line" }
+    );
+
+  if (error) throw new Error(error.message);
+  return { success: true, inchargeName: cleanName };
+}
+
+export async function getAnalyticsShiftLineIncharges(
+  fromDate: string,
+  toDate: string
+): Promise<ShiftLineInchargeRecord[]> {
+  if (!fromDate || !toDate) return [];
+  const supabase = createAdminClient();
+  const { data, error } = await supabase
+    .from("shift_line_incharges")
+    .select("*")
+    .gte("log_date", fromDate)
+    .lte("log_date", toDate)
+    .order("log_date", { ascending: true });
+
+  if (error) {
+    console.warn("Failed to fetch analytics shift_line_incharges:", error.message);
+    return [];
+  }
+
+  return ((data as DbShiftLineInchargeRow[]) || []).map((row) => ({
+    id: row.id,
+    logDate: row.log_date,
+    shift: row.shift,
+    line: row.line,
+    inchargeName: (row.incharge_name || "").trim(),
+    updatedAt: row.updated_at || undefined,
+  }));
 }

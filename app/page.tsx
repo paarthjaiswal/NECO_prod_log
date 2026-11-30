@@ -3,6 +3,7 @@ import {
   getMasterData,
   getShiftSheetRows,
   getShiftItemProduction,
+  getShiftLineIncharge,
   getFactoryTimeContext,
 } from "@/actions/shiftActions";
 import { getIsUnitHead } from "@/actions/authActions";
@@ -23,6 +24,7 @@ export default async function HomePage() {
 
   let initialRows: MachineShiftRow[] = [];
   let initialShiftItemTotals: ShiftItemProductionRow[] = [];
+  let initialShiftInchargeName = "";
   let initialDate = "";
   let initialShift: ShiftType = "Shift A (7AM-3:30PM)";
   let isAdmin = false;
@@ -44,12 +46,14 @@ export default async function HomePage() {
       initialMasterData = fetchedMaster;
     }
 
-    const [freshRows, freshItemProd] = await Promise.all([
+    const [freshRows, freshItemProd, freshInchargeName] = await Promise.all([
       getShiftSheetRows(initialDate, initialShift, initialLine),
       getShiftItemProduction(initialDate, initialShift, initialLine),
+      getShiftLineIncharge(initialDate, initialShift, initialLine),
     ]);
     initialRows = freshRows;
     initialShiftItemTotals = freshItemProd;
+    initialShiftInchargeName = freshInchargeName || "";
   } catch (error) {
     console.error(
       "Supabase unreachable or error on initial load:",
@@ -71,6 +75,7 @@ export default async function HomePage() {
       initialMasterData={initialMasterData}
       initialRows={initialRows}
       initialShiftItemTotals={initialShiftItemTotals}
+      initialShiftInchargeName={initialShiftInchargeName}
       initialDate={initialDate}
       initialShift={initialShift}
       initialLine={initialLine}

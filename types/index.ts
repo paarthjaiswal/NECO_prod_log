@@ -136,9 +136,26 @@ export interface MachineMaster {
   sortOrder?: number;
 }
 
+export interface ShiftIncharge {
+  id: number;
+  name: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
+export interface ShiftLineInchargeRecord {
+  id?: string;
+  logDate: string;
+  shift: string;
+  line: string;
+  inchargeName: string;
+  updatedAt?: string;
+}
+
 export interface MasterDataState {
   machines: MachineMaster[];
   operators: string[];
+  shiftIncharges?: ShiftIncharge[];
   items: ItemMaster[];
   lines?: ProductionLineMaster[];           // NEW: Dynamic lines from DB
   shifts?: ShiftMaster[];                   // NEW: Dynamic shifts from DB

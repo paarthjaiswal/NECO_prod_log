@@ -283,12 +283,12 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
 
   return (
     <div
-      className={`bg-white rounded-lg border border-slate-200 shadow-2xs overflow-hidden ${className}`}
+      className={`bg-white rounded-lg border-2 border-teal-300 border-t-4 border-t-teal-600 shadow-2xs overflow-hidden ${className}`}
     >
       {/* Header Strip */}
-      <div className="bg-slate-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-teal-950 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 font-bold text-sm shrink-0">
+          <div className="w-8 h-8 rounded bg-teal-900 border border-teal-500/60 flex items-center justify-center text-teal-300 font-bold text-sm shrink-0">
             <Package className="w-4 h-4" />
           </div>
           <div>
@@ -296,11 +296,16 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
               <h3 className="text-sm font-bold tracking-tight text-white">
                 {title}
               </h3>
-              <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-900/80 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded">
+              <span className="text-[10px] font-bold uppercase tracking-wider bg-teal-900 text-teal-200 border border-teal-500/40 px-2 py-0.5 rounded">
                 {badgeText}
               </span>
+              {displayedFinishedItems.some((it) => it.totalProduction <= 0) && (
+                <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-200 border border-amber-400/50 px-2 py-0.5 rounded">
+                  {displayedFinishedItems.filter((it) => it.totalProduction <= 0).length} Pending Entry
+                </span>
+              )}
             </div>
-            <p className="text-[11px] text-slate-300 mt-0.5">{subtitle}</p>
+            <p className="text-[11px] text-teal-200/80 mt-0.5">{subtitle}</p>
           </div>
         </div>
 
@@ -354,7 +359,7 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
-            <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold uppercase tracking-wider text-[11px]">
+            <tr className="bg-teal-50/90 border-b border-teal-200 text-teal-950 font-bold uppercase tracking-wider text-[11px]">
               <th className="py-2.5 px-3">Item Code &amp; Name</th>
               <th className="py-2.5 px-3">Machine Ops Logged (Reference Only)</th>
               <th className="py-2.5 px-3 w-48 text-right">
@@ -378,10 +383,16 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                 </td>
               </tr>
             ) : (
-              displayedFinishedItems.map((item) => (
+              displayedFinishedItems.map((item) => {
+                const isMissingQty = (Number(item.totalProduction) || 0) <= 0;
+                return (
                 <tr
                   key={item.itemKey}
-                  className="hover:bg-slate-50/80 transition-colors"
+                  className={`transition-colors ${
+                    isMissingQty
+                      ? "bg-amber-50/45 hover:bg-amber-50/75"
+                      : "hover:bg-teal-50/30"
+                  }`}
                 >
                   {/* Item Code & Name */}
                   <td className="py-2.5 px-3">
@@ -397,6 +408,11 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                       {!item.hasMachineRows && (
                         <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.2 rounded">
                           Manual
+                        </span>
+                      )}
+                      {isMissingQty && (
+                        <span className="text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded">
+                          Pending Qty
                         </span>
                       )}
                     </div>
@@ -443,7 +459,11 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                             e.target.value
                           )
                         }
-                        className="w-36 text-right font-mono font-bold text-sm px-2.5 py-1 rounded border border-slate-300 focus:border-emerald-600 focus:bg-white bg-slate-50 text-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                        className={`w-36 text-right font-mono font-bold text-sm px-2.5 py-1 rounded border focus:bg-white text-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 ${
+                          isMissingQty && !isReadOnly
+                            ? "border-amber-400 bg-amber-50/80 focus:border-amber-600 ring-1 ring-amber-200"
+                            : "border-teal-400 bg-emerald-50/40 focus:border-teal-600"
+                        }`}
                       />
                       <span className="text-[11px] font-medium text-slate-500 w-7 text-left">
                         pcs
@@ -492,7 +512,8 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                     </td>
                   )}
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
           <tfoot className="bg-slate-50 border-t-2 border-slate-300 font-bold text-xs">

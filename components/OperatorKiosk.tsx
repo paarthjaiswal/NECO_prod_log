@@ -32,6 +32,7 @@ import {
   ShiftItemProductionRow,
 } from "@/types";
 import { ShiftProductionSection } from "./ShiftProductionSection";
+import { ShiftInchargeBar } from "./ShiftInchargeBar";
 import {
   calculateEfficiency,
   calculateTotalBreakdown,
@@ -78,6 +79,11 @@ export interface OperatorKioskProps {
   shiftItemTotals?: ShiftItemProductionRow[];
   onShiftItemTotalsChange?: (totals: ShiftItemProductionRow[]) => void;
   onSaveShiftItemProduction?: (totals: ShiftItemProductionRow[]) => Promise<void> | void;
+  shiftInchargeName?: string;
+  savedShiftInchargeName?: string;
+  onChangeShiftInchargeName?: (name: string) => void;
+  onSaveShiftIncharge?: (name?: string) => Promise<void> | void;
+  isSavingIncharge?: boolean;
   onRefreshMasterData?: () => Promise<void>;
   onRowsChange?: (rows: MachineShiftRow[]) => void;
   isSaving?: boolean;
@@ -268,6 +274,11 @@ export function OperatorKiosk({
   shiftItemTotals: propShiftItemTotals,
   onShiftItemTotalsChange,
   onSaveShiftItemProduction,
+  shiftInchargeName = "",
+  savedShiftInchargeName,
+  onChangeShiftInchargeName,
+  onSaveShiftIncharge,
+  isSavingIncharge = false,
   onRefreshMasterData,
   onRowsChange,
   isSaving = false,
@@ -2145,6 +2156,23 @@ export function OperatorKiosk({
     );
   };
 
+  const renderShiftInchargeStrip = () =>
+    onChangeShiftInchargeName ? (
+      <ShiftInchargeBar
+        compact
+        autoSaveOnSelectOrBlur
+        shiftIncharges={masterData?.shiftIncharges ?? []}
+        value={shiftInchargeName}
+        savedValue={savedShiftInchargeName}
+        onChange={onChangeShiftInchargeName}
+        onSave={onSaveShiftIncharge}
+        selectedShift={selectedShift}
+        selectedLine={selectedLine}
+        isReadOnly={isShiftLocked}
+        isSaving={isSavingIncharge}
+      />
+    ) : null;
+
   // ============================================================================
   // FINAL STEP: SHIFT PRODUCTION (PRE-QC) VIEW
   // ============================================================================
@@ -2240,6 +2268,8 @@ export function OperatorKiosk({
         </div>
 
         {/* Main Pre-QC Production Table */}
+        {renderShiftInchargeStrip()}
+
         <ShiftProductionSection
           key={`${selectedDate}_${selectedShift}_${selectedLine}`}
           rows={rows}
@@ -2436,6 +2466,8 @@ export function OperatorKiosk({
         )}
 
         {/* Top Control Strip */}
+        {renderShiftInchargeStrip()}
+
         <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-2">
           {/* Left: Search input */}
           <div className="relative flex-1 min-w-[180px] max-w-xs">
@@ -2682,14 +2714,20 @@ export function OperatorKiosk({
               isRowActive && balance && !balance.isBalanced && !isBufferCovered
             );
 
-            // Border color: Emerald = Balanced / Within ±2m Buffer, Rose/Amber = Mismatch, Slate = Idle
+            const isSetupMissingOnActive =
+              isRowActive &&
+              machRuns.some((r) => getRowMissingJobSetupFields(r).length > 0);
+
+            // Border color: Rose/Amber = Mismatch, Amber dashed/tint = Unlogged Pending, Emerald = Balanced
             const cardBorderClass = hasTimeMismatch
               ? balance!.missingCycleTime || balance!.isProductionExceeded || balance!.isOver
                 ? "border-l-4 border-l-rose-500 bg-rose-50/25 border-slate-200 hover:border-rose-400"
                 : "border-l-4 border-l-amber-500 bg-amber-50/25 border-slate-200 hover:border-amber-400"
               : isRowActive && (balance?.isBalanced || isBufferCovered)
-              ? "border-l-4 border-l-emerald-500 bg-white border-slate-200 hover:border-emerald-400"
-              : "border-l-4 border-l-slate-300 bg-white border-slate-200 hover:border-slate-400";
+              ? isSetupMissingOnActive
+                ? "border-l-4 border-l-amber-500 bg-amber-50/20 border-amber-200 hover:border-amber-400"
+                : "border-l-4 border-l-emerald-500 bg-white border-emerald-200 hover:border-emerald-400"
+              : "border-l-4 border-l-amber-400 bg-amber-50/35 border-amber-200/80 hover:border-amber-400";
 
             const machIsMerged = machRuns.length >= 2 && isMergedSplitGroup(machRuns);
             const itemSummary =
@@ -2756,6 +2794,10 @@ export function OperatorKiosk({
                             : `+${balance!.unaccountedMinutes}m`}
                         </span>
                       </span>
+                    ) : isSetupMissingOnActive ? (
+                      <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.2 rounded">
+                        Setup Incomplete
+                      </span>
                     ) : isLogged ? (
                       <span
                         className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
@@ -2769,8 +2811,8 @@ export function OperatorKiosk({
                         {efficiency}%
                       </span>
                     ) : (
-                      <span className="text-[9px] font-medium text-slate-400 bg-slate-100 px-1 py-0.2 rounded">
-                        Idle
+                      <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.2 rounded">
+                        Pending
                       </span>
                     )}
                   </div>
@@ -2986,9 +3028,9 @@ export function OperatorKiosk({
     totalBdMins: number;
     pctDenominator: number;
   }) => (
-    <div className="bg-white p-2.5 sm:p-3 rounded-lg border-2 border-slate-300 shadow-xs space-y-2.5">
+    <div className="bg-rose-50/20 p-2.5 sm:p-3 rounded-lg border-2 border-rose-200 border-t-4 border-t-rose-500 shadow-xs space-y-2.5">
       {/* Header Strip with Unaccounted Time status */}
-      <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-2 flex-wrap gap-1.5">
+      <div className="flex items-center justify-between text-xs font-bold text-rose-950 border-b-2 border-rose-200/80 pb-2 flex-wrap gap-1.5">
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className={`w-2 h-2 rounded-full ${TOTAL_DOWNTIME_THEME.dotBgClass}`} />
           <span>Breakdown &amp; Downtime Minutes</span>
@@ -3577,7 +3619,9 @@ export function OperatorKiosk({
         </div>
       </div>
 
-      {/* 2. Unified Split Control Bar (Stable Left-Anchored Toggle Across Modes) */}
+      {/* 2. Persistent Shift / Line Incharge Bar + Unified Split Control Bar */}
+      {renderShiftInchargeStrip()}
+
       <div className="bg-white px-3 py-2 rounded-lg border-2 border-slate-300 shadow-xs space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -3809,6 +3853,12 @@ export function OperatorKiosk({
                   )
                     ? [...baseSplitOps, cleanRunOp]
                     : baseSplitOps;
+                const splitMissingFields = getRowMissingJobSetupFields(run);
+                const splitMissingOp = !(run.operatorName ?? "").trim();
+                const splitMissingItem = !(run.itemName ?? "").trim() && !(run.itemId ?? "").trim();
+                const splitMissingOperation = !(run.operation ?? "").trim();
+                const splitMissingCt = !(Number(run.cycleTime) > 0);
+                const splitMissingActual = (Number(run.actualOutput) || 0) <= 0;
 
                 return (
                   <React.Fragment key={run.id || runNum}>
@@ -3865,17 +3915,31 @@ export function OperatorKiosk({
                       {/* 2-Column Per-Split Body with Explicit Divider Between Setup & Output */}
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 lg:gap-0 lg:divide-x-2 lg:divide-slate-200">
                         {/* Section A: Job & Cycle Setup */}
-                        <div className="space-y-2 bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 lg:mr-2.5">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
-                            <Wrench className="w-3.5 h-3.5 text-blue-600" />
-                            <span>Job &amp; Cycle Setup</span>
+                        <div className="space-y-2 bg-sky-50/45 border-2 border-sky-200 border-t-4 border-t-sky-500 rounded-lg p-2.5 lg:mr-2.5">
+                          <div className="flex items-center justify-between gap-1.5 text-xs font-bold text-sky-950 border-b-2 border-sky-200 pb-1.5">
+                            <span className="flex items-center gap-1.5">
+                              <Wrench className="w-3.5 h-3.5 text-sky-600" />
+                              <span>Job &amp; Cycle Setup</span>
+                            </span>
+                            {splitMissingFields.length > 0 ? (
+                              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                {splitMissingFields.length} Empty
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                Complete ✓
+                              </span>
+                            )}
                           </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                           {/* Operator */}
                           <div>
-                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                              Operator *
+                            <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                              <span>Operator *</span>
+                              {splitMissingOp && (
+                                <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                              )}
                             </label>
                             <div className="flex gap-1">
                               <select
@@ -3887,7 +3951,11 @@ export function OperatorKiosk({
                                 onChange={(e) =>
                                   updateSplitRun(runNum, { operatorName: e.target.value })
                                 }
-                                className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                                className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                  splitMissingOp && !isShiftLocked
+                                    ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                                    : "bg-white border-sky-200 text-slate-900"
+                                }`}
                               >
                                 <option value="">— Select Operator —</option>
                                 {operators.map((op) => (
@@ -3914,8 +3982,11 @@ export function OperatorKiosk({
 
                           {/* Item */}
                           <div>
-                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                              Part / Component *
+                            <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                              <span>Part / Component *</span>
+                              {splitMissingItem && (
+                                <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                              )}
                             </label>
                             <div className="flex gap-1">
                               <select
@@ -3925,7 +3996,11 @@ export function OperatorKiosk({
                                 disabled={isShiftLocked}
                                 value={run.itemId || ""}
                                 onChange={(e) => handleSplitItemSelect(runNum, e.target.value)}
-                                className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                                className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                  splitMissingItem && !isShiftLocked
+                                    ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                                    : "bg-white border-sky-200 text-slate-900"
+                                }`}
                               >
                                 <option value="">— Select Item —</option>
                                 {uniqueItems.map((it) => (
@@ -3952,8 +4027,11 @@ export function OperatorKiosk({
 
                           {/* Operation */}
                           <div>
-                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                              Operation
+                            <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                              <span>Operation</span>
+                              {splitMissingOperation && (
+                                <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                              )}
                             </label>
                             <div className="flex gap-1">
                               {splitOperations.length > 0 ? (
@@ -3966,7 +4044,11 @@ export function OperatorKiosk({
                                   onChange={(e) =>
                                     handleSplitOperationSelect(runNum, e.target.value)
                                   }
-                                  className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                                  className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                    splitMissingOperation && !isShiftLocked
+                                      ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                                      : "bg-white border-sky-200 text-slate-900"
+                                  }`}
                                 >
                                   <option value="">— Select Operation —</option>
                                   {splitOperations.map((op) => (
@@ -3987,7 +4069,11 @@ export function OperatorKiosk({
                                   onChange={(e) =>
                                     updateSplitRun(runNum, { operation: e.target.value })
                                   }
-                                  className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                                  className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                    splitMissingOperation && !isShiftLocked
+                                      ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                                      : "bg-white border-sky-200 text-slate-900"
+                                  }`}
                                 />
                               )}
                               {!isShiftLocked && (
@@ -4008,8 +4094,11 @@ export function OperatorKiosk({
 
                           {/* Cycle Time */}
                           <div>
-                            <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                              Cycle Time (min) *
+                            <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                              <span>Cycle Time (min) *</span>
+                              {splitMissingCt && (
+                                <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                              )}
                             </label>
                             <input
                               ref={(el) => {
@@ -4047,7 +4136,11 @@ export function OperatorKiosk({
                               }}
                               onBlur={() => setEditingSplitCt(null)}
                               placeholder="e.g. 1.25"
-                              className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 font-mono font-semibold bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                              className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 font-mono font-semibold border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                splitMissingCt && !isShiftLocked
+                                  ? "bg-amber-50/90 border-amber-400 text-amber-950"
+                                  : "bg-white border-sky-200 text-slate-900"
+                              }`}
                             />
                           </div>
                         </div>
@@ -4084,10 +4177,18 @@ export function OperatorKiosk({
                       </div>
 
                       {/* Section B: Production & Output */}
-                      <div className="space-y-2 bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 lg:ml-2.5">
-                        <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
-                          <span>Production &amp; Output</span>
+                      <div className="space-y-2 bg-emerald-50/35 border-2 border-emerald-200 border-t-4 border-t-emerald-500 rounded-lg p-2.5 lg:ml-2.5">
+                        <div className="flex items-center justify-between text-xs font-bold text-emerald-950 border-b-2 border-emerald-200 pb-1.5">
+                          <span className="flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                            <span>Production &amp; Output</span>
+                          </span>
                           <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                            {splitMissingActual && (
+                              <span className="font-sans px-1.5 py-0.2 rounded-full font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                Pending Qty
+                              </span>
+                            )}
                             <span className="text-slate-500">Run Eff:</span>
                             <span
                               className={`font-bold px-1.5 py-0.2 rounded ${
@@ -4147,7 +4248,11 @@ export function OperatorKiosk({
                                 })
                               }
                               placeholder="0"
-                              className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-sm text-center font-mono font-black text-slate-900 bg-white border-2 border-slate-300 rounded-md focus:border-emerald-600 focus:outline-none"
+                              className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-sm text-center font-mono font-black text-slate-900 border-2 rounded-md focus:border-emerald-600 focus:outline-none ${
+                                splitMissingActual && !isShiftLocked
+                                  ? "bg-amber-50/90 border-amber-400"
+                                  : "bg-white border-emerald-400"
+                              }`}
                             />
                           </div>
 
@@ -4222,22 +4327,43 @@ export function OperatorKiosk({
         {/* ==================================================================== */}
         <div className="lg:col-span-5 flex flex-col gap-2.5">
           {/* CARD A: Job & Component Setup */}
-          <div className="bg-white p-2.5 sm:p-3 rounded-lg border-2 border-slate-300 shadow-xs space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
+          {(() => {
+            const draftMissingFields = getRowMissingJobSetupFields(draft);
+            const draftMissingOp = !(draft.operatorName ?? "").trim();
+            const draftMissingItem = !(draft.itemName ?? "").trim() && !(draft.itemId ?? "").trim();
+            const draftMissingOperation = !(draft.operation ?? "").trim();
+            const draftMissingCt = !(Number(draft.cycleTime) > 0);
+            return (
+          <div className="bg-sky-50/45 p-2.5 sm:p-3 rounded-lg border-2 border-sky-200 border-t-4 border-t-sky-500 shadow-xs space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-sky-950 border-b-2 border-sky-200 pb-1.5">
               <span className="flex items-center gap-1.5">
-                <Wrench className="w-3.5 h-3.5 text-blue-600" />
+                <Wrench className="w-3.5 h-3.5 text-sky-600" />
                 <span>Job & Cycle Setup</span>
               </span>
-              <span className="text-[10px] font-mono text-slate-400">
-                Run #{draft.runNo || 1}
-              </span>
+              <div className="flex items-center gap-1.5">
+                {draftMissingFields.length > 0 ? (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                    {draftMissingFields.length} Empty
+                  </span>
+                ) : (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    Complete ✓
+                  </span>
+                )}
+                <span className="text-[10px] font-mono text-sky-700/70">
+                  Run #{draft.runNo || 1}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               {/* Operator Dropdown */}
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                  Operator *
+                <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                  <span>Operator *</span>
+                  {draftMissingOp && (
+                    <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                  )}
                 </label>
                 <div className="flex gap-1">
                   <select
@@ -4245,7 +4371,11 @@ export function OperatorKiosk({
                     disabled={isShiftLocked}
                     value={draft.operatorName || ""}
                     onChange={(e) => updateDraft({ operatorName: e.target.value })}
-                    className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                    className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                      draftMissingOp && !isShiftLocked
+                        ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                        : "bg-white border-sky-200 text-slate-900"
+                    }`}
                   >
                     <option value="">— Select Operator —</option>
                     {operators.map((op) => (
@@ -4269,8 +4399,11 @@ export function OperatorKiosk({
 
               {/* Item Dropdown */}
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                  Part / Component *
+                <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                  <span>Part / Component *</span>
+                  {draftMissingItem && (
+                    <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                  )}
                 </label>
                 <div className="flex gap-1">
                   <select
@@ -4278,7 +4411,11 @@ export function OperatorKiosk({
                     disabled={isShiftLocked}
                     value={draft.itemId || ""}
                     onChange={(e) => handleItemSelect(e.target.value)}
-                    className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                    className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                      draftMissingItem && !isShiftLocked
+                        ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                        : "bg-white border-sky-200 text-slate-900"
+                    }`}
                   >
                     <option value="">— Select Item —</option>
                     {uniqueItems.map((it) => (
@@ -4302,8 +4439,11 @@ export function OperatorKiosk({
 
               {/* Operation Dropdown */}
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                  Operation
+                <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                  <span>Operation</span>
+                  {draftMissingOperation && (
+                    <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                  )}
                 </label>
                 <div className="flex gap-1">
                   {draftOperations.length > 0 ? (
@@ -4312,7 +4452,11 @@ export function OperatorKiosk({
                       disabled={isShiftLocked}
                       value={draft.operation || ""}
                       onChange={(e) => handleOperationSelect(e.target.value)}
-                      className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                      className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                        draftMissingOperation && !isShiftLocked
+                          ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                          : "bg-white border-sky-200 text-slate-900"
+                      }`}
                     >
                       <option value="">— Select Operation —</option>
                       {draftOperations.map((op) => (
@@ -4329,7 +4473,11 @@ export function OperatorKiosk({
                       placeholder="e.g. OP-10"
                       value={draft.operation || ""}
                       onChange={(e) => updateDraft({ operation: e.target.value })}
-                      className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                      className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                        draftMissingOperation && !isShiftLocked
+                          ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
+                          : "bg-white border-sky-200 text-slate-900"
+                      }`}
                     />
                   )}
                   {!isShiftLocked && (
@@ -4347,8 +4495,11 @@ export function OperatorKiosk({
 
               {/* Cycle Time (min) */}
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                  Cycle Time (min) *
+                <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-0.5">
+                  <span>Cycle Time (min) *</span>
+                  {draftMissingCt && (
+                    <span className="text-[9px] font-bold text-amber-700">Empty</span>
+                  )}
                 </label>
                 <input
                   ref={cycleTimeInputRef}
@@ -4385,7 +4536,11 @@ export function OperatorKiosk({
                   }}
                   onBlur={() => setEditingCtText(null)}
                   placeholder="e.g. 1.25"
-                  className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 font-mono font-semibold bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none disabled:bg-slate-100"
+                  className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 font-mono font-semibold border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                    draftMissingCt && !isShiftLocked
+                      ? "bg-amber-50/90 border-amber-400 text-amber-950"
+                      : "bg-white border-sky-200 text-slate-900"
+                  }`}
                 />
               </div>
             </div>
@@ -4418,12 +4573,22 @@ export function OperatorKiosk({
               </div>
             )}
           </div>
+            );
+          })()}
 
           {/* CARD B: Production Output & Efficiency */}
-          <div className="bg-white p-2.5 sm:p-3 rounded-lg border-2 border-slate-300 shadow-xs space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-800 border-b-2 border-slate-200 pb-1.5">
-              <span>Production & Output</span>
+          <div className="bg-emerald-50/35 p-2.5 sm:p-3 rounded-lg border-2 border-emerald-200 border-t-4 border-t-emerald-500 shadow-xs space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-emerald-950 border-b-2 border-emerald-200 pb-1.5">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <span>Production &amp; Output</span>
+              </span>
               <div className="flex items-center gap-2 text-[10px] font-mono">
+                {(Number(draft.actualOutput) || 0) <= 0 && totalBreakdown <= 0 && (
+                  <span className="font-sans px-1.5 py-0.2 rounded-full font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                    Pending Qty
+                  </span>
+                )}
                 <span className="text-slate-500">Run Eff:</span>
                 <span
                   className={`font-bold px-1.5 py-0.2 rounded ${
@@ -4499,7 +4664,11 @@ export function OperatorKiosk({
                       })
                     }
                     placeholder="0"
-                    className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-sm text-center font-mono font-black text-slate-900 bg-white border-2 border-slate-300 rounded-md focus:border-emerald-600 focus:outline-none"
+                    className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-sm text-center font-mono font-black text-slate-900 border-2 rounded-md focus:border-emerald-600 focus:outline-none ${
+                      (Number(draft.actualOutput) || 0) <= 0 && totalBreakdown <= 0 && !isShiftLocked
+                        ? "bg-amber-50/90 border-amber-400"
+                        : "bg-white border-emerald-400"
+                    }`}
                   />
                   <button
                     type="button"

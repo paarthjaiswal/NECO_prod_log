@@ -4777,6 +4777,7 @@ export interface ExportDailySheetViewParams {
   itemLabel: string;
   machineLabel: string;
   operatorLabel: string;
+  inchargeLabel?: string;
   rows: EnrichedAnalyticsRow[];
   itemProdRows: ShiftItemProductionRow[];
 }
@@ -4804,6 +4805,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     itemLabel,
     machineLabel,
     operatorLabel,
+    inchargeLabel,
     rows,
     itemProdRows,
   } = params;
@@ -4817,6 +4819,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     { label: "Date", value: date || "—" },
     { label: "Line", value: line === "all" ? "All Lines" : line },
     { label: "Shift", value: isAllShifts ? "All Shifts" : shift },
+    { label: "Shift / Line Incharge", value: inchargeLabel || "Not assigned" },
     { label: "Item", value: itemLabel || "All Items" },
     { label: "Machine", value: machineLabel || "All Machines" },
     { label: "Operator", value: operatorLabel || "All Operators" },

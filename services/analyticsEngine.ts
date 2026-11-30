@@ -16,6 +16,7 @@ import {
   MachineItemCycleTime,
   BreakdownMinutes,
   ShiftItemProductionRow,
+  ShiftLineInchargeRecord,
 } from "@/types";
 import { calculateTotalBreakdown, isShiftRowEmpty, buildCanonicalItemKey } from "@/services/storageService";
 
@@ -29,6 +30,7 @@ export interface EnrichedAnalyticsRow extends MachineShiftRow {
   operatingMinutes: number;
   idealRunMinutes: number;
   goodOutput: number;
+  inchargeName: string;
 }
 
 export interface BreakdownTotals {
@@ -395,12 +397,55 @@ export function isUnloggedEmptyRow(row: MachineShiftRow): boolean {
   return isShiftRowEmpty(row);
 }
 
+export function buildShiftLineInchargeKey(
+  logDate: string,
+  shift: string,
+  line: string
+): string {
+  return `${(logDate || "").trim()}|${(shift || "").trim().toLowerCase()}|${(line || "")
+    .trim()
+    .toLowerCase()}`;
+}
+
+export function buildShiftLineInchargeLookup(
+  records: ShiftLineInchargeRecord[] = []
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const rec of records) {
+    const key = buildShiftLineInchargeKey(rec.logDate, rec.shift, rec.line);
+    const name = (rec.inchargeName || "").trim();
+    if (key && name) {
+      map.set(key, name);
+    }
+  }
+  return map;
+}
+
 /**
  * Step 1: Split-Aware Allocated Planned Time Helper
  * Groups logs by `${date}|${shift}|${line}|${machineId}` and allocates shift working minutes
  * proportionally across split runs so planned minutes are NEVER double-counted.
  */
-export function computeAllocatedPlannedMinutes(logs: MachineShiftRow[]): EnrichedAnalyticsRow[] {
+export function computeAllocatedPlannedMinutes(
+  logs: MachineShiftRow[],
+  inchargeLookup?: Map<string, string> | ShiftLineInchargeRecord[]
+): EnrichedAnalyticsRow[] {
+  const resolvedInchargeMap =
+    inchargeLookup instanceof Map
+      ? inchargeLookup
+      : Array.isArray(inchargeLookup)
+      ? buildShiftLineInchargeLookup(inchargeLookup)
+      : undefined;
+
+  const resolveIncharge = (r: MachineShiftRow): string => {
+    if (!resolvedInchargeMap) return "";
+    return (
+      resolvedInchargeMap.get(
+        buildShiftLineInchargeKey(r.date || "", r.shift || "", r.line || "")
+      ) || ""
+    );
+  };
+
   // 1. Drop untouched, unlogged placeholder rows
   const activeLogs = logs.filter((r) => !isUnloggedEmptyRow(r));
 
@@ -454,6 +499,7 @@ export function computeAllocatedPlannedMinutes(logs: MachineShiftRow[]): Enriche
         operatingMinutes: Math.max(0, allocatedPlanned - bdMins),
         idealRunMinutes: Number((actual * ct).toFixed(2)),
         goodOutput: Math.max(0, actual - rework),
+        inchargeName: resolveIncharge(r),
       });
     } else if (group.some((r) => Boolean(r.isMergedDt))) {
       // Merged-DT split rows: each row's totalWorkingMinutes ALREADY holds its exact allocated slice
@@ -477,6 +523,7 @@ export function computeAllocatedPlannedMinutes(logs: MachineShiftRow[]): Enriche
           operatingMinutes: Math.max(0, allocated - bdMins),
           idealRunMinutes: Number((actual * ct).toFixed(2)),
           goodOutput: Math.max(0, actual - rework),
+          inchargeName: resolveIncharge(r),
         });
       });
     } else {
@@ -517,12 +564,20 @@ export function computeAllocatedPlannedMinutes(logs: MachineShiftRow[]): Enriche
           operatingMinutes: Math.max(0, allocated - bdMins),
           idealRunMinutes: Number((actual * ct).toFixed(2)),
           goodOutput: Math.max(0, actual - rework),
+          inchargeName: resolveIncharge(r),
         });
       });
     }
   }
 
   return enrichedRows;
+}
+
+export function enrichShiftLogs(
+  logs: MachineShiftRow[],
+  inchargeLookup?: Map<string, string> | ShiftLineInchargeRecord[]
+): EnrichedAnalyticsRow[] {
+  return computeAllocatedPlannedMinutes(logs, inchargeLookup);
 }
 
 function round2(n: number): number {

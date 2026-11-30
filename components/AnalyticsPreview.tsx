@@ -26,6 +26,7 @@ import {
   ShiftType,
   OpenMachineParams,
   ShiftItemProductionRow,
+  ShiftLineInchargeRecord,
 } from "@/types";
 import {
   exportHistoricalToCSV,
@@ -35,10 +36,16 @@ import {
   exportDailySheetViewExcel,
 } from "@/services/excelExport";
 import { buildCanonicalItemKey } from "@/services/storageService";
-import { getAnalyticsLogs, getAnalyticsItemProduction } from "@/actions/shiftActions";
+import {
+  getAnalyticsLogs,
+  getAnalyticsItemProduction,
+  getAnalyticsShiftLineIncharges,
+} from "@/actions/shiftActions";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
-  computeAllocatedPlannedMinutes,
+  enrichShiftLogs,
+  buildShiftLineInchargeKey,
+  buildShiftLineInchargeLookup,
   calculateOeeMetrics,
   buildProductLineMachineMatrix,
   groupByLine,
@@ -263,6 +270,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   // Data loaded from Supabase
   const [historicalLogs, setHistoricalLogs] = useState<MachineShiftRow[]>([]);
   const [historicalItemProduction, setHistoricalItemProduction] = useState<ShiftItemProductionRow[]>([]);
+  const [historicalIncharges, setHistoricalIncharges] = useState<ShiftLineInchargeRecord[]>([]);
 
   // --------------------------------------------------------------------------
   // MACHINE DRILLDOWN STATE & URL SYNC
@@ -383,15 +391,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       await runWithFeedback(
         async () => {
           try {
-            const [logsData, itemProdData] = await Promise.all([
+            const [logsData, itemProdData, inchargeData] = await Promise.all([
               getAnalyticsLogs(from, to),
               getAnalyticsItemProduction(from, to),
+              getAnalyticsShiftLineIncharges(from, to),
             ]);
             if (!isMountedRef.current || currentFetchId !== fetchIdRef.current) {
               return logsData;
             }
             setHistoricalLogs(logsData || []);
             setHistoricalItemProduction(itemProdData || []);
+            setHistoricalIncharges(inchargeData || []);
             return logsData;
           } catch (err) {
             if (currentFetchId === fetchIdRef.current) {
@@ -481,10 +491,15 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     return Array.from(map.values());
   }, [historicalLogs, rows]);
 
+  const inchargeLookupMap = useMemo(
+    () => buildShiftLineInchargeLookup(historicalIncharges),
+    [historicalIncharges]
+  );
+
   // Feed through pure calculation engine to allocate planned minutes without double counting
   const enrichedAllRows = useMemo(() => {
-    return computeAllocatedPlannedMinutes(mergedLogs);
-  }, [mergedLogs]);
+    return enrichShiftLogs(mergedLogs, inchargeLookupMap);
+  }, [mergedLogs, inchargeLookupMap]);
 
   // --------------------------------------------------------------------------
   // INSTANT CLIENT-SIDE FACET FILTERS (Zero DB refetch)
@@ -494,6 +509,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   const [filterShift, setFilterShift] = useState<string>("all");
   const [filterMachine, setFilterMachine] = useState<string>("all");
   const [filterOperator, setFilterOperator] = useState<string>("all");
+  const [filterIncharge, setFilterIncharge] = useState<string>("all");
 
   const [includeTempMachines, setIncludeTempMachines] = useState<boolean>(true);
   const [tempOnly, setTempOnly] = useState<boolean>(false);
@@ -507,6 +523,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     const shiftSet = new Set<string>();
     const machMap = new Map<string, { id: string; name: string; isTemp: boolean }>();
     const opSet = new Set<string>();
+    const inchargeSet = new Set<string>();
 
     for (const r of enrichedAllRows) {
       if (r.itemName || r.itemId) {
@@ -525,6 +542,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         });
       }
       if (r.operatorName) opSet.add(r.operatorName);
+      if (r.inchargeName) inchargeSet.add(r.inchargeName);
+    }
+    for (const inc of historicalIncharges) {
+      if (inc.inchargeName) inchargeSet.add(inc.inchargeName);
     }
 
     for (const itemProd of historicalItemProduction) {
@@ -548,8 +569,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       shifts: Array.from(shiftSet).sort(),
       machines: Array.from(machMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
       operators: Array.from(opSet).sort(),
+      incharges: Array.from(inchargeSet).sort(),
     };
-  }, [enrichedAllRows, historicalItemProduction, masterData]);
+  }, [enrichedAllRows, historicalIncharges, historicalItemProduction, masterData]);
 
   const hasActiveFacetFilters =
     filterProduct !== "all" ||
@@ -557,6 +579,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     filterShift !== "all" ||
     filterMachine !== "all" ||
     filterOperator !== "all" ||
+    filterIncharge !== "all" ||
     !includeTempMachines ||
     tempOnly ||
     splitRunsOnly ||
@@ -568,6 +591,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     setFilterShift("all");
     setFilterMachine("all");
     setFilterOperator("all");
+    setFilterIncharge("all");
     setIncludeTempMachines(true);
     setTempOnly(false);
     setSplitRunsOnly(false);
@@ -601,6 +625,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       ) {
         return false;
       }
+      if (
+        filterIncharge !== "all" &&
+        (r.inchargeName || "").toLowerCase() !== filterIncharge.toLowerCase()
+      ) {
+        return false;
+      }
       if (!includeTempMachines && r.isTempMachine) {
         return false;
       }
@@ -622,6 +652,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     filterShift,
     filterMachine,
     filterOperator,
+    filterIncharge,
     includeTempMachines,
     tempOnly,
     splitRunsOnly,
@@ -1090,6 +1121,31 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     return base;
   }, [dsDateProd, dsLine, dsShift, dsItemKey, dsMachineId, dsOperator, dsItemResolver, dailySheetRows]);
 
+  const dsInchargeLabel = useMemo(() => {
+    if (!dsDate) return "";
+    if (dsLine !== "all" && dsShift !== "all") {
+      const direct = inchargeLookupMap.get(
+        buildShiftLineInchargeKey(dsDate, dsShift, dsLine)
+      );
+      if (direct) return direct;
+    }
+    const set = new Set<string>();
+    for (const r of dailySheetRows) {
+      const clean = (r.inchargeName || "").trim();
+      if (clean) set.add(clean);
+    }
+    if (set.size === 0) {
+      for (const rec of historicalIncharges) {
+        if ((rec.logDate || "") !== dsDate) continue;
+        if (dsLine !== "all" && (rec.line || "").toLowerCase() !== dsLine.toLowerCase()) continue;
+        if (dsShift !== "all" && (rec.shift || "").toLowerCase() !== dsShift.toLowerCase()) continue;
+        const clean = (rec.inchargeName || "").trim();
+        if (clean) set.add(clean);
+      }
+    }
+    return Array.from(set).join(", ");
+  }, [dsDate, dsLine, dsShift, dailySheetRows, inchargeLookupMap, historicalIncharges]);
+
   const handleExportDailySheetExcel = useCallback(() => {
     try {
       if (!dsDate || (dailySheetRows.length === 0 && dailySheetItemProdRows.length === 0)) {
@@ -1105,6 +1161,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         date: dsDate,
         line: dsLine,
         shift: dsShift,
+        inchargeLabel: dsInchargeLabel,
         itemLabel:
           dsItemKey === "all"
             ? "All Items"
@@ -1132,6 +1189,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     dsDate,
     dsLine,
     dsShift,
+    dsInchargeLabel,
     dsItemKey,
     dsMachineId,
     dsOperator,
@@ -1616,6 +1674,20 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             {availableFacets.operators.map((op) => (
               <option key={op} value={op}>
                 {op}
+              </option>
+            ))}
+          </select>
+
+          {/* Incharge Filter */}
+          <select
+            value={filterIncharge}
+            onChange={(e) => setFilterIncharge(e.target.value)}
+            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800 max-w-[150px] truncate"
+          >
+            <option value="all">All Incharges ({availableFacets.incharges.length})</option>
+            {availableFacets.incharges.map((inc) => (
+              <option key={inc} value={inc}>
+                {inc}
               </option>
             ))}
           </select>
@@ -4744,6 +4816,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 rows={dailySheetRows}
                 itemProdRows={dailySheetItemProdRows}
                 groupByShift={dsShift === "all"}
+                shiftInchargeName={dsInchargeLabel}
+                inchargeLookup={inchargeLookupMap}
                 emptyMessage={
                   dsDate
                     ? `No machine log rows recorded for ${dsDate} matching the selected sheet filters.`
@@ -4766,6 +4840,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         allItemProduction={historicalItemProduction}
         filteredItemProduction={filteredShiftItemTotals}
         hasActiveScopeFilter={hasActiveScopeFilter}
+        inchargeLookup={inchargeLookupMap}
         onClose={() => setShiftSheetModal(null)}
         onSelectMachine={(machineId) => handleSelectAnalyticsMachine(machineId)}
         onOpenShiftSheet={onOpenShiftSheet}

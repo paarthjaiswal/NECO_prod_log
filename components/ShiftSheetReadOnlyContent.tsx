@@ -1,6 +1,6 @@
 "use client";
 import React, { useMemo } from "react";
-import { ExternalLink, Package, Clock } from "lucide-react";
+import { ExternalLink, Package, Clock, UserCheck } from "lucide-react";
 import { ShiftItemProductionRow } from "@/types";
 import { calculateTotalBreakdown } from "@/services/storageService";
 import {
@@ -8,6 +8,7 @@ import {
   OeeMetrics,
   calculateOeeMetrics,
   resolveProductQcMetrics,
+  buildShiftLineInchargeKey,
 } from "@/services/analyticsEngine";
 import {
   BD_KEYS,
@@ -28,6 +29,8 @@ export interface ShiftSheetReadOnlyContentProps {
   onSelectMachine: (machineId: string, machineName: string, line: string) => void;
   emptyMessage?: string;
   shiftWorkingMinutesOverride?: number;
+  shiftInchargeName?: string;
+  inchargeLookup?: Map<string, string>;
 }
 
 function getOeeBadgeClass(oee: number): string {
@@ -126,6 +129,8 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
   onSelectMachine,
   emptyMessage,
   shiftWorkingMinutesOverride,
+  shiftInchargeName,
+  inchargeLookup,
 }) => {
   const sortedRows = useMemo(() => sortSheetRows(rows), [rows]);
   const totalsMetrics = useMemo(() => calculateOeeMetrics(sortedRows), [sortedRows]);
@@ -183,6 +188,25 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
           : 0;
       const sWorkingMins = computeUniqueShiftMinutes(sRows, getDefaultWorkingMinutes(shiftName));
       const sLines = Array.from(new Set(sRows.map((r) => r.line).filter(Boolean))).sort();
+      const shiftDate = sRows[0]?.date || "";
+      const sInchargeSet = new Set<string>();
+      for (const sr of sRows) {
+        const direct = (sr.inchargeName || "").trim();
+        const lookedUp =
+          direct ||
+          (inchargeLookup && shiftDate
+            ? inchargeLookup.get(
+                buildShiftLineInchargeKey(sr.date || shiftDate, sr.shift || shiftName, sr.line || "")
+              ) || ""
+            : "");
+        if (lookedUp) sInchargeSet.add(lookedUp);
+      }
+      if (sInchargeSet.size === 0 && inchargeLookup && shiftDate && sLines.length > 0) {
+        for (const ln of sLines) {
+          const val = inchargeLookup.get(buildShiftLineInchargeKey(shiftDate, shiftName, ln));
+          if (val) sInchargeSet.add(val);
+        }
+      }
       return {
         shift: shiftName,
         rows: sRows,
@@ -190,9 +214,21 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         bdPct: sBdPct,
         workingMinutes: sWorkingMins,
         lines: sLines,
+        inchargeLabel: Array.from(sInchargeSet).join(", "),
       };
     });
-  }, [groupByShift, sortedRows]);
+  }, [groupByShift, sortedRows, inchargeLookup]);
+
+  const resolvedOverallIncharge = useMemo(() => {
+    const explicit = (shiftInchargeName || "").trim();
+    if (explicit) return explicit;
+    const set = new Set<string>();
+    for (const r of sortedRows) {
+      const clean = (r.inchargeName || "").trim();
+      if (clean) set.add(clean);
+    }
+    return Array.from(set).join(", ");
+  }, [shiftInchargeName, sortedRows]);
 
   const sortedProdRows = useMemo(() => {
     return [...itemProdRows].sort((a, b) => {
@@ -582,6 +618,26 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
 
   return (
     <div className="space-y-3">
+      {/* Shift / Line Incharge Read-Only Metadata Strip */}
+      <div className="bg-white border border-slate-200 rounded-md px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2">
+          <UserCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+          <span className="font-bold text-slate-700">Incharge:</span>
+          {resolvedOverallIncharge ? (
+            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+              {resolvedOverallIncharge}
+            </span>
+          ) : (
+            <span className="text-slate-400 italic font-medium">Not assigned</span>
+          )}
+        </div>
+        {groupByShift && shiftSections.length > 0 && (
+          <span className="text-[11px] text-slate-500">
+            Per-shift incharge details shown on each shift divider below
+          </span>
+        )}
+      </div>
+
       {/* Compact KPI Strip Above Table */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         <div className="bg-white border border-slate-200 rounded-md px-3 py-2 shadow-2xs">
@@ -795,6 +851,14 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                                 ({sec.lines.join(", ")})
                               </span>
                             )}
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold">
+                              <span className="text-slate-500">Incharge:</span>
+                              {sec.inchargeLabel ? (
+                                <span className="font-bold text-indigo-800">{sec.inchargeLabel}</span>
+                              ) : (
+                                <span className="text-slate-400 italic">Not assigned</span>
+                              )}
+                            </span>
                           </div>
                           <span className="text-[11px] font-mono text-slate-600">
                             {sec.rows.length} machine runs · OEE {sec.metrics.oeePct}%
