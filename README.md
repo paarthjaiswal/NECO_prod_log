@@ -1,6 +1,6 @@
 <!-- PORTFOLIO:META:START
 {
-  "order": 99,
+  "order": 1,
   "title": "NECO AMD Production & Downtime Tracker",
   "subtitle": "Shop-floor OEE, downtime & shift matrix",
   "timeframe": "Nov 2026",
