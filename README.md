@@ -5,7 +5,7 @@
   "subtitle": "Shop-floor OEE, downtime & shift matrix",
   "timeframe": "Nov 2026",
   "span": "1x1",
-  "previewType": "image",
+  "previewType": "iframe",
   "skills": [
     "Next.js App Router",
     "TypeScript",
