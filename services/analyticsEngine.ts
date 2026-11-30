@@ -51,6 +51,8 @@ export interface OeeMetrics {
   plannedMinutes: number;
   downtimeMinutes: number;
   operatingMinutes: number;
+  availableMinutes: number;
+  availabilityLossMinutes: number;
   idealRunMinutes: number;
   netAvailableMinutes: number;
   excludedDtMinutes: number;
@@ -586,18 +588,20 @@ function round2(n: number): number {
 
 /**
  * Step 2: Core OEE Calculator (Single Source of Truth)
- * Availability = Operating Time / Planned Time
- * Productivity = (Actual Output × Cycle Time) / (Planned Time − Breakdown − Power)
- * Quality = 100% (ASSUMED_QUALITY_RATE = 1)
- * OEE = Availability × Productivity × Quality
+ * Availability Loss = Power + Break Down
+ * Available Time = Total Working Mins - (Power + Break Down)
+ * Availability % = Available Time / Total Working Mins
+ * Productivity % = (Actual Output × Cycle Time) / Available Time
+ * Quality % = 100% (ASSUMED_QUALITY_RATE = 1)
+ * OEE % = Availability × Productivity × Quality
  */
 export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMetrics {
-  let plannedMinutes = 0;
+  let sumWorkingMinutes = 0;
   let downtimeMinutes = 0;
   let idealRunMinutes = 0;
-  let netAvailableMinutes = 0;
-  let excludedDtMinutes = 0;
-  let productiveMinutes = 0;
+  let sumAvailableMinutes = 0;
+  let availabilityLossMinutes = 0;
+  let sumProductiveMinutes = 0;
   let effectiveTargetPcs = 0;
   let totalActual = 0;
   let totalStd = 0;
@@ -626,7 +630,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     const actual = Number(r.actualOutput) || 0;
     const ct = Number(r.cycleTime) || 0;
 
-    plannedMinutes += rowWorkingMins;
+    sumWorkingMinutes += rowWorkingMins;
     downtimeMinutes += rowBd;
     idealRunMinutes += Number(r.idealRunMinutes) || 0;
     totalActual += actual;
@@ -658,38 +662,28 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     fixProgSettings += rFix;
     miscellaneous += rMisc;
 
-    const rowExcludedDt = rMachineBd + rPower;
-    const rowNetMins = Math.max(0, rowWorkingMins - rowExcludedDt);
-    excludedDtMinutes += rowExcludedDt;
-    netAvailableMinutes += rowNetMins;
-    productiveMinutes += actual * ct;
+    const rowLoss = rPower + rMachineBd;
+    const rowAvailableMinutes = Math.max(0, rowWorkingMins - rowLoss);
+    availabilityLossMinutes += rowLoss;
+    sumAvailableMinutes += rowAvailableMinutes;
+    sumProductiveMinutes += actual * ct;
     if (ct > 0) {
-      effectiveTargetPcs += rowNetMins / ct;
+      effectiveTargetPcs += rowAvailableMinutes / ct;
     }
 
     if (r.isTempMachine) tempMachineRunsCount++;
     if (r.isSplitRun) splitRunsCount++;
   }
 
-  plannedMinutes = round2(plannedMinutes);
-  downtimeMinutes = round2(downtimeMinutes);
-  totalOvertimeMinutes = round2(totalOvertimeMinutes);
-  const operatingMinutes = round2(Math.max(0, plannedMinutes - downtimeMinutes));
-  idealRunMinutes = round2(idealRunMinutes);
-  netAvailableMinutes = round2(netAvailableMinutes);
-  excludedDtMinutes = round2(excludedDtMinutes);
-  productiveMinutes = round2(productiveMinutes);
-  effectiveTargetPcs = Number(effectiveTargetPcs.toFixed(1));
-
   const availabilityRate =
-    plannedMinutes > 0 ? operatingMinutes / plannedMinutes : 0;
+    sumWorkingMinutes > 0 ? sumAvailableMinutes / sumWorkingMinutes : 0;
   const productivityRate =
-    netAvailableMinutes > 0 ? productiveMinutes / netAvailableMinutes : 0;
+    sumAvailableMinutes > 0 ? sumProductiveMinutes / sumAvailableMinutes : 0;
 
   const availabilityPct = round2(availabilityRate * 100);
   const productivityPct = round2(productivityRate * 100);
   const productivityPctDisplay =
-    netAvailableMinutes > 0 ? productivityPct : null;
+    sumAvailableMinutes > 0 ? productivityPct : null;
   const qualityPct = ASSUMED_QUALITY_PCT;
   const oeePct = round2(
     availabilityRate * productivityRate * ASSUMED_QUALITY_RATE * 100
@@ -697,10 +691,24 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
   const planAchievementPct =
     totalStd > 0 ? round2((totalActual / totalStd) * 100) : 0;
 
+  const plannedMinutes = round2(sumWorkingMinutes);
+  downtimeMinutes = round2(downtimeMinutes);
+  totalOvertimeMinutes = round2(totalOvertimeMinutes);
+  const availableMinutes = round2(sumAvailableMinutes);
+  availabilityLossMinutes = round2(availabilityLossMinutes);
+  const operatingMinutes = round2(Math.max(0, sumWorkingMinutes - downtimeMinutes));
+  idealRunMinutes = round2(idealRunMinutes);
+  const netAvailableMinutes = availableMinutes;
+  const excludedDtMinutes = availabilityLossMinutes;
+  const productiveMinutes = round2(sumProductiveMinutes);
+  effectiveTargetPcs = Number(effectiveTargetPcs.toFixed(1));
+
   return {
     plannedMinutes,
     downtimeMinutes,
     operatingMinutes,
+    availableMinutes,
+    availabilityLossMinutes,
     idealRunMinutes,
     netAvailableMinutes,
     excludedDtMinutes,

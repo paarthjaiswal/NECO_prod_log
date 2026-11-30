@@ -722,7 +722,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
             </span>
             <span
               className="text-[10px] font-mono inline-flex items-center gap-1 flex-wrap"
-              title="Availability % | Productivity % (Excl. BD+Power) | Quality % (100% Assumed)"
+              title="Availability = (Total Time − Power − Break Down) / Total Time | Productivity = (Actual × CT) / Available Time | Quality = 100% Assumed"
             >
               <span className={`px-1 py-0.2 rounded border font-bold ${OEE_METRIC_COLORS.availability.badgeClass}`}>
                 A:{totalsMetrics.availabilityPct}%

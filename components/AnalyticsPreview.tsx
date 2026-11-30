@@ -136,12 +136,15 @@ function getProductivityBadgeClass(): string {
 
 function buildProductivityTooltip(
   actualOutput: number,
-  prod?: Pick<MachineProductivityMetrics, "effectiveTargetPcs" | "netAvailableMinutes" | "excludedDtMinutes">
+  prod?: Pick<
+    MachineProductivityMetrics,
+    "effectiveTargetPcs" | "netAvailableMinutes" | "excludedDtMinutes" | "productiveMinutes"
+  >
 ): string {
   if (!prod) {
-    return "Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)";
+    return "Productivity % = (Actual × CT) / Available Time";
   }
-  return `Actual: ${actualOutput.toLocaleString()} pcs / Net Target: ${prod.effectiveTargetPcs.toLocaleString()} pcs (Net Time: ${prod.netAvailableMinutes}m, Excl. BD+Power: ${prod.excludedDtMinutes}m)`;
+  return `Prod Mins: ${prod.productiveMinutes}m / Available Time: ${prod.netAvailableMinutes}m · Actual: ${actualOutput.toLocaleString()} pcs / Target: ${prod.effectiveTargetPcs.toLocaleString()} pcs`;
 }
 
 function renderProdBadge(pct: number | null, boldClass = "font-bold") {
@@ -1790,7 +1793,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             </div>
           </div>
           <div className="text-[11px] font-mono flex items-center justify-between pt-2 border-t border-current/20 opacity-90 gap-1 flex-wrap">
-            <span>Oper: {overallMetrics.operatingMinutes.toFixed(1)}m</span>
+            <span>Avail: {overallMetrics.availableMinutes.toFixed(1)}m</span>
             <span>Plan: {overallMetrics.plannedMinutes.toFixed(1)}m</span>
             {overallMetrics.totalOvertimeMinutes > 0 && (
               <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
@@ -1803,9 +1806,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         {/* CARD 2: Availability */}
         <div
           className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.availability.cardBorderClass}`}
+          title="Availability % = (Total Time − Power − Break Down) / Total Time"
         >
           <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1.5">
                 <Clock className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.availability.iconClass}`} />
                 <span>Availability</span>
@@ -1814,6 +1818,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 {overallMetrics.availabilityPct}%
               </span>
             </div>
+            <div className="text-[10px] text-slate-400">Excl. Power + Break Down</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
                 className={`${OEE_METRIC_COLORS.availability.barClass} h-full rounded-full transition-all duration-300`}
@@ -1823,15 +1828,15 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           </div>
           <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
             <div className="flex justify-between">
-              <span className="text-slate-500">Operating Mins:</span>
+              <span className="text-slate-500">Available Time:</span>
               <span className="font-mono font-bold text-slate-800">
-                {overallMetrics.operatingMinutes.toLocaleString()} m
+                {overallMetrics.availableMinutes.toLocaleString()} m
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500">Total Downtime:</span>
+              <span className="text-slate-500">Power + Break Down:</span>
               <span className={`font-mono font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
-                {overallMetrics.downtimeMinutes.toLocaleString()} m
+                {overallMetrics.availabilityLossMinutes.toLocaleString()} m
               </span>
             </div>
             {overallMetrics.totalOvertimeMinutes > 0 && (
@@ -1868,7 +1873,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   : "–"}
               </span>
             </div>
-            <div className="text-[10px] text-slate-400">Excl. Break Down + Power</div>
+            <div className="text-[10px] text-slate-400">(Actual × CT) / Available Time</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
                 className={`${OEE_METRIC_COLORS.productivity.barClass} h-full rounded-full transition-all duration-300`}
@@ -1878,15 +1883,15 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           </div>
           <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
             <div className="flex justify-between">
-              <span className="text-slate-500">Net Avail Mins:</span>
+              <span className="text-slate-500">Productive Mins:</span>
               <span className="font-mono font-bold text-slate-800">
-                {overallMetrics.netAvailableMinutes.toLocaleString()} m
+                {overallMetrics.productiveMinutes.toLocaleString()} m
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500">Excl. BD+Power:</span>
-              <span className="font-mono font-bold text-rose-700">
-                {overallMetrics.excludedDtMinutes.toLocaleString()} m
+              <span className="text-slate-500">Available Time:</span>
+              <span className="font-mono font-bold text-slate-700">
+                {overallMetrics.availableMinutes.toLocaleString()} m
               </span>
             </div>
           </div>
@@ -2233,7 +2238,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             </span>
                             <span
                               className="font-mono text-[11px] font-semibold inline-flex items-center gap-1"
-                              title="Availability % · Productivity % (Excl. BD+Power) · Quality % (100% Assumed)"
+                              title="Availability % (Excl. Power+BD) · Productivity % ((Actual×CT)/Available Time) · Quality % (100% Assumed)"
                             >
                               <span className={OEE_METRIC_COLORS.availability.textClass}>
                                 {prod.metrics.availabilityPct}%
@@ -2324,7 +2329,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     </th>
                                     <th
                                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                      title="Productivity % = (Actual × CT) / Available Time"
                                     >
                                       Prod %
                                     </th>
@@ -2549,7 +2554,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     </th>
                                     <th
                                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                      title="Productivity % = (Actual × CT) / Available Time"
                                     >
                                       Prod %
                                     </th>
@@ -2766,7 +2771,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     </th>
                                     <th
                                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                      title="Productivity % = (Actual × CT) / Available Time"
                                     >
                                       Prod %
                                     </th>
@@ -2921,7 +2926,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     </th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                      title="Productivity % = (Actual × CT) / Available Time (Working Mins − Power − Break Down)"
                     >
                       Productivity
                     </th>
@@ -3054,7 +3059,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     </th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                      title="Productivity % = (Actual × CT) / Available Time (Working Mins − Power − Break Down)"
                     >
                       Productivity
                     </th>
@@ -3165,7 +3170,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         </th>
                                         <th
                                           className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                          title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                          title="Productivity % = (Actual × CT) / Available Time"
                                         >
                                           Prod %
                                         </th>
@@ -3404,7 +3409,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     </th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                      title="Productivity % = (Actual × CT) / Available Time (Working Mins − Power − Break Down)"
                     >
                       Prod %
                     </th>
@@ -3574,7 +3579,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         </th>
                                         <th
                                           className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                          title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                          title="Productivity % = (Actual × CT) / Available Time"
                                         >
                                           Prod %
                                         </th>
@@ -4279,7 +4284,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th
                         onClick={() => handleMachineColumnSort("productivity")}
                         className={`px-3 py-2.5 text-right cursor-pointer hover:brightness-110 select-none whitespace-nowrap ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                        title="Productivity % = Actual / ((Working Mins − Breakdown − Power) / Cycle Time)"
+                        title="Productivity % = (Actual × CT) / Available Time"
                       >
                         Prod %
                         {machineSortKey === "productivity" && (

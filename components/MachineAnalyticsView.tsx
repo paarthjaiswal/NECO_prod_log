@@ -73,12 +73,15 @@ function getProductivityBadgeClass(): string {
 
 function buildProductivityTitle(
   actualOutput: number,
-  m?: Pick<OeeMetrics, "effectiveTargetPcs" | "netAvailableMinutes" | "excludedDtMinutes">
+  m?: Pick<
+    OeeMetrics,
+    "effectiveTargetPcs" | "netAvailableMinutes" | "excludedDtMinutes" | "productiveMinutes"
+  >
 ): string {
   if (!m) {
-    return "Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)";
+    return "Productivity % = (Actual × CT) / Available Time";
   }
-  return `Actual: ${actualOutput.toLocaleString()} pcs / Net Target: ${m.effectiveTargetPcs.toLocaleString()} pcs (Net Time: ${m.netAvailableMinutes}m, Excl. BD+Power: ${m.excludedDtMinutes}m)`;
+  return `Prod Mins: ${m.productiveMinutes}m / Available Time: ${m.netAvailableMinutes}m · Actual: ${actualOutput.toLocaleString()} pcs / Target: ${m.effectiveTargetPcs.toLocaleString()} pcs`;
 }
 
 export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
@@ -461,7 +464,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
             </div>
           </div>
           <div className="text-[10px] font-mono flex items-center justify-between pt-1.5 border-t border-current/20 opacity-90 gap-1 flex-wrap">
-            <span>Oper: {overallMetrics.operatingMinutes}m</span>
+            <span>Avail: {overallMetrics.availableMinutes}m</span>
             <span>Plan: {overallMetrics.plannedMinutes}m</span>
             {overallMetrics.totalOvertimeMinutes > 0 && (
               <span className="px-1 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold">
@@ -474,9 +477,10 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         {/* Availability % */}
         <div
           className={`bg-white p-3 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.availability.cardBorderClass}`}
+          title="Availability % = (Total Time − Power − Break Down) / Total Time"
         >
           <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1">
                 <Clock className={`w-3 h-3 ${OEE_METRIC_COLORS.availability.iconClass}`} />
                 <span>Availability</span>
@@ -485,6 +489,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                 {overallMetrics.availabilityPct}%
               </span>
             </div>
+            <div className="text-[10px] text-slate-400">Excl. Power + Break Down</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
               <div
                 className={`${OEE_METRIC_COLORS.availability.barClass} h-full rounded-full transition-all duration-300`}
@@ -494,12 +499,12 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
           </div>
           <div className="space-y-0.5 text-[11px] text-slate-600 pt-1 border-t border-slate-100 font-mono">
             <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Operating:</span>
-              <span className="font-bold text-slate-800">{overallMetrics.operatingMinutes} m</span>
+              <span className="text-slate-500 font-sans">Available:</span>
+              <span className="font-bold text-slate-800">{overallMetrics.availableMinutes} m</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Downtime:</span>
-              <span className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>{overallMetrics.downtimeMinutes} m</span>
+              <span className="text-slate-500 font-sans">Power + BD:</span>
+              <span className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>{overallMetrics.availabilityLossMinutes} m</span>
             </div>
             {overallMetrics.totalOvertimeMinutes > 0 && (
               <div className="flex justify-between">
@@ -535,7 +540,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                   : "–"}
               </span>
             </div>
-            <div className="text-[10px] text-slate-400">Excl. Break Down + Power</div>
+            <div className="text-[10px] text-slate-400">(Actual × CT) / Available Time</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
               <div
                 className={`${OEE_METRIC_COLORS.productivity.barClass} h-full rounded-full transition-all duration-300`}
@@ -545,12 +550,12 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
           </div>
           <div className="space-y-0.5 text-[11px] text-slate-600 pt-1 border-t border-slate-100 font-mono">
             <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Net Time:</span>
-              <span className="font-bold text-slate-800">{overallMetrics.netAvailableMinutes} m</span>
+              <span className="text-slate-500 font-sans">Prod Mins:</span>
+              <span className="font-bold text-slate-800">{overallMetrics.productiveMinutes} m</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">BD + Power:</span>
-              <span className="font-bold text-rose-700">{overallMetrics.excludedDtMinutes} m</span>
+              <span className="text-slate-500 font-sans">Available:</span>
+              <span className="font-bold text-slate-700">{overallMetrics.availableMinutes} m</span>
             </div>
           </div>
         </div>
@@ -845,7 +850,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                   </th>
                   <th
                     className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                    title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                    title="Productivity % = (Actual × CT) / Available Time"
                   >
                     Prod %
                   </th>
@@ -978,7 +983,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     </th>
                     <th
                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                      title="Productivity % = (Actual × CT) / Available Time"
                     >
                       Prod %
                     </th>
@@ -1190,7 +1195,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     </th>
                     <th
                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                      title="Productivity % = (Actual × CT) / Available Time"
                     >
                       Prod %
                     </th>

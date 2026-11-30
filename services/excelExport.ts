@@ -1131,7 +1131,7 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
 }
 
 const OEE_FORMULA_NOTE =
-  "OEE = Availability × Productivity × Quality (100% Assumed) | Productivity excludes Break Down + Power";
+  "Availability = (Total Time − Power − Break Down) / Total Time | Productivity = (Actual × CT) / Available Time | OEE = Availability × Productivity × Quality (100%)";
 
 function formatProdExcel(pct: number | null | undefined): string {
   return pct !== null && pct !== undefined && Number.isFinite(pct) ? `${pct}%` : "–";
@@ -2924,6 +2924,16 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     rows: [
       ["Planned Shift Time", overallMetrics.plannedMinutes, "mins"],
       ["Overtime Logged", overallMetrics.totalOvertimeMinutes, "mins"],
+      [
+        "Available Time (Excl. Power + Break Down)",
+        overallMetrics.availableMinutes,
+        "mins",
+      ],
+      [
+        "Availability Loss (Power + Break Down)",
+        overallMetrics.availabilityLossMinutes,
+        "mins",
+      ],
       ["Operating Time", overallMetrics.operatingMinutes, "mins"],
       ["Total Breakdown Downtime", overallMetrics.downtimeMinutes, "mins"],
       ["Ideal Run Time", overallMetrics.idealRunMinutes, "mins"],
@@ -3920,7 +3930,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       const overallProductivity = calculateMachineProductivity(filteredRows);
       metadataList.push({
         label: "Productivity % Formula",
-        value: "Actual / ((Working Mins - Break Down - Power) / Cycle Time)",
+        value: "(Actual × Cycle Time) / Available Time",
       });
 
       if (machineGroupBy !== "none") {
@@ -4354,6 +4364,16 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     rows: [
       ["Planned Shift Time", overallMetrics.plannedMinutes, "mins"],
       ["Overtime Logged", overallMetrics.totalOvertimeMinutes, "mins"],
+      [
+        "Available Time (Excl. Power + Break Down)",
+        overallMetrics.availableMinutes,
+        "mins",
+      ],
+      [
+        "Availability Loss (Power + Break Down)",
+        overallMetrics.availabilityLossMinutes,
+        "mins",
+      ],
       ["Operating Time", overallMetrics.operatingMinutes, "mins"],
       ["Total Breakdown Downtime", overallMetrics.downtimeMinutes, "mins"],
       ["Ideal Run Time", overallMetrics.idealRunMinutes, "mins"],
