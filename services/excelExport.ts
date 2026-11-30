@@ -19,6 +19,7 @@ import {
   groupByMachine,
   buildGroupedMachineMatrix,
   sumBreakdownCategories,
+  calculateMachineProductivity,
   resolveProductQcMetrics,
   EnrichedAnalyticsRow,
   OeeMetrics,
@@ -121,6 +122,8 @@ export function getHeaderFill(header: string): string {
     norm.includes("qc passed") ||
     norm === "availability %" ||
     norm === "quality %" ||
+    norm === "productivity %" ||
+    norm === "prod %" ||
     norm === "oee %" ||
     norm === "day oee"
   ) {
@@ -433,8 +436,8 @@ export function getDataCellStyle(
     }
   }
 
-  // 5. OEE % traffic-light
-  if (norm.includes("oee")) {
+  // 5. OEE % & Productivity % traffic-light
+  if (norm.includes("oee") || norm === "productivity %" || norm === "prod %") {
     let pctVal = NaN;
     if (typeof rawVal === "number") {
       pctVal = rawVal;
@@ -1086,6 +1089,13 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
   };
 }
 
+const OEE_FORMULA_NOTE =
+  "OEE = Availability × Productivity × Quality (100% Assumed) | Productivity excludes Break Down + Power";
+
+function formatProdExcel(pct: number | null | undefined): string {
+  return pct !== null && pct !== undefined && Number.isFinite(pct) ? `${pct}%` : "–";
+}
+
 function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
   const ct = Number(r.cycleTime) || 0;
   const ot = Math.max(0, Number(r.overtimeMinutes) || 0);
@@ -1106,10 +1116,7 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
   const misc = Number((Number(r.breakdown?.miscellaneous) || 0).toFixed(2));
   const totalBd = Number((noDisc + change + power + operator + bd + fix + misc).toFixed(2));
 
-  const availPct = planned > 0 ? Math.min(100, Number(((oper / planned) * 100).toFixed(2))) : 0;
-  const qualPct = act > 0 ? Math.min(100, Number(((good / act) * 100).toFixed(2))) : 100;
-  const goodIdeal = good * ct;
-  const oeePct = planned > 0 ? Math.min(100, Number(((goodIdeal / planned) * 100).toFixed(2))) : 0;
+  const rowMetrics = calculateOeeMetrics([r]);
 
   return [
     r.date,
@@ -1140,9 +1147,10 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
     fix,
     misc,
     totalBd,
-    `${availPct}%`,
-    `${qualPct}%`,
-    `${oeePct}%`,
+    `${rowMetrics.availabilityPct}%`,
+    formatProdExcel(rowMetrics.productivityPctDisplay),
+    `${rowMetrics.qualityPct}%`,
+    `${rowMetrics.oeePct}%`,
     r.remarks || "",
   ];
 }
@@ -1274,6 +1282,7 @@ export function buildFilterMetadataList(filters: ActiveFiltersMetadata): Array<{
   if (filters.otOnly) toggles.push("OT Only");
 
   list.push({ label: "TOGGLES / MODES", value: toggles.join(", ") });
+  list.push({ label: "OEE FORMULA", value: OEE_FORMULA_NOTE });
   list.push({ label: "EXPORTED AT", value: filters.exportedAt || new Date().toLocaleString() });
 
   return list;
@@ -1376,6 +1385,7 @@ function buildLineEfficiencyData(
       lineVariance,
       `${lineEff}%`,
       `${lineMetrics.availabilityPct}%`,
+      formatProdExcel(lineMetrics.productivityPctDisplay),
       `${lineMetrics.qualityPct}%`,
       `${lineMetrics.oeePct}%`,
       shiftAStd,
@@ -1413,6 +1423,7 @@ function buildLineEfficiencyData(
     grandAct - grandStd,
     `${grandEff}%`,
     `${plantMetrics.availabilityPct}%`,
+    formatProdExcel(plantMetrics.productivityPctDisplay),
     `${plantMetrics.qualityPct}%`,
     `${plantMetrics.oeePct}%`,
     grandShiftAStd,
@@ -1436,6 +1447,7 @@ function buildLineEfficiencyData(
     "Variance (Pcs)",
     "Line Efficiency %",
     "Availability %",
+    "Productivity %",
     "Quality %",
     "OEE %",
     "Shift A Target",
@@ -1502,6 +1514,7 @@ function buildMachineEfficiencyData(
     "Variance",
     "Machine Efficiency %",
     "Availability %",
+    "Productivity %",
     "Quality %",
     "OEE %",
     "Shift A Output",
@@ -1583,6 +1596,7 @@ function buildMachineEfficiencyData(
       act - std,
       std > 0 ? `${eff}%` : "—",
       machMetrics.plannedMinutes > 0 ? `${machMetrics.availabilityPct}%` : "—",
+      machMetrics.plannedMinutes > 0 ? formatProdExcel(machMetrics.productivityPctDisplay) : "—",
       machMetrics.totalActual > 0 ? `${machMetrics.qualityPct}%` : "—",
       machMetrics.plannedMinutes > 0 ? `${machMetrics.oeePct}%` : "—",
       aAct,
@@ -1729,6 +1743,7 @@ function buildItemProductionData(
     "Till Now Rework (pcs)",
     "Period Efficiency %",
     "Availability %",
+    "Productivity %",
     "Quality %",
     "OEE %",
   ];
@@ -1751,6 +1766,7 @@ function buildItemProductionData(
         it.tillNowRework,
         it.periodStd > 0 ? `${Math.round((it.periodAct / it.periodStd) * 100)}%` : "—",
         itemMetrics.plannedMinutes > 0 ? `${itemMetrics.availabilityPct}%` : "—",
+        itemMetrics.plannedMinutes > 0 ? formatProdExcel(itemMetrics.productivityPctDisplay) : "—",
         itemMetrics.totalActual > 0 ? `${itemMetrics.qualityPct}%` : "—",
         itemMetrics.plannedMinutes > 0 ? `${itemMetrics.oeePct}%` : "—",
       ];
@@ -1784,6 +1800,7 @@ export function buildProductLineMachineMatrixData(
         "Good Output (Pcs)": m.goodOutput,
         "Downtime (mins)": m.breakdownMinutes,
         "Availability %": `${m.metrics.availabilityPct}%`,
+        "Productivity %": formatProdExcel(m.metrics.productivityPctDisplay),
         "Quality %": `${m.metrics.qualityPct}%`,
         "OEE %": `${m.metrics.oeePct}%`,
         "Plan Achievement %": `${m.metrics.planAchievementPct}%`,
@@ -1821,6 +1838,7 @@ export function exportShiftToExcel(
         { label: "DATE", value: date },
         { label: "SHIFT", value: shift },
         { label: "LINE", value: line },
+        { label: "OEE FORMULA", value: OEE_FORMULA_NOTE },
         { label: "EXPORTED AT", value: new Date().toLocaleString() },
       ];
 
@@ -2059,6 +2077,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "MISC.",
       "Total BD (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "OEE %",
     ];
@@ -2092,6 +2111,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.metrics.breakdownTotals.miscellaneous,
         group.downtimeMinutes,
         `${group.availabilityPct}%`,
+        formatProdExcel(group.productivityPct),
         `${group.qualityPct}%`,
         `${group.oeePct}%`,
       ]);
@@ -2120,6 +2140,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.breakdownTotals?.miscellaneous ?? 0,
           m.downtimeMinutes,
           `${m.availabilityPct}%`,
+          formatProdExcel(m.productivityPct),
           `${m.qualityPct}%`,
           `${m.oeePct}%`,
         ]);
@@ -2150,6 +2171,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.metrics.breakdownTotals.miscellaneous,
         group.downtimeMinutes,
         `${group.availabilityPct}%`,
+        formatProdExcel(group.productivityPct),
         `${group.qualityPct}%`,
         `${group.oeePct}%`,
       ]);
@@ -2178,6 +2200,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -2208,6 +2231,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "MISC.",
       "Total BD (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "OEE %",
     ];
@@ -2245,6 +2269,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.breakdownTotals?.miscellaneous ?? 0,
           m.downtimeMinutes,
           `${m.availabilityPct}%`,
+          formatProdExcel(m.productivityPct),
           `${m.qualityPct}%`,
           `${m.oeePct}%`,
         ]);
@@ -2274,6 +2299,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -2299,6 +2325,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "MISC.",
       "Total BD (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "OEE %",
     ];
@@ -2324,6 +2351,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       m.metrics.breakdownTotals.miscellaneous,
       m.breakdownMinutes,
       `${m.metrics.availabilityPct}%`,
+      formatProdExcel(m.metrics.productivityPctDisplay),
       `${m.metrics.qualityPct}%`,
       `${m.metrics.oeePct}%`,
     ]);
@@ -2349,6 +2377,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -2357,6 +2386,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
   const sheet1Kpis = [
     { label: "OEE %", value: `${overallMetrics.oeePct}%` },
     { label: "Availability %", value: `${overallMetrics.availabilityPct}%` },
+    { label: "Productivity %", value: formatProdExcel(overallMetrics.productivityPctDisplay) },
     { label: "Plan %", value: `${overallMetrics.planAchievementPct}%` },
     { label: "Quality %", value: `${overallMetrics.qualityPct}%` },
     { label: "Total Prod (Pre-QC)", value: `${(product.preQcProduction ?? product.finishedProduction ?? 0).toLocaleString()} pcs` },
@@ -2411,6 +2441,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     "Plan %",
     "Total BD (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -2436,6 +2467,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       `${dMetrics.planAchievementPct}%`,
       dMetrics.downtimeMinutes,
       `${dMetrics.availabilityPct}%`,
+      formatProdExcel(dMetrics.productivityPctDisplay),
       `${dMetrics.qualityPct}%`,
       `${dMetrics.oeePct}%`,
     ];
@@ -2454,6 +2486,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -2495,6 +2528,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     "MISC.",
     "Total BD (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
     "Remarks",
@@ -2524,7 +2558,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         const f = formatEnrichedLogRow(r);
         return [
           f[1], f[2], f[3], f[5], f[6], f[7], f[10], f[11], f[12], f[15], f[16], f[17], f[18],
-          f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31],
+          f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32],
         ];
       });
 
@@ -2552,6 +2586,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         dMetrics.breakdownTotals.miscellaneous,
         dMetrics.downtimeMinutes,
         `${dMetrics.availabilityPct}%`,
+        formatProdExcel(dMetrics.productivityPctDisplay),
         `${dMetrics.qualityPct}%`,
         `${dMetrics.oeePct}%`,
         "-",
@@ -2564,6 +2599,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           { label: "PRODUCT", value: product.productName },
           { label: "PRODUCT CODE", value: product.productCode || "—" },
           { label: "ACTIVE RUNS", value: `${dRows.length} runs` },
+          { label: "OEE FORMULA", value: OEE_FORMULA_NOTE },
         ],
         kpiStrip: dKpis,
         sectionTitle: `MACHINE ALLOCATIONS & SHIFT PRODUCTION — ${d}`,
@@ -2588,7 +2624,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       const f = formatEnrichedLogRow(r);
       return [
         f[0], f[1], f[2], f[3], f[5], f[6], f[7], f[10], f[11], f[12], f[15], f[16], f[17], f[18],
-        f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31],
+        f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32],
       ];
     });
 
@@ -2617,6 +2653,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
       "-",
@@ -2666,6 +2703,7 @@ function appendDailyShiftItemSheet(params: {
     "Rework",
     "Total BD (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -2709,6 +2747,7 @@ function appendDailyShiftItemSheet(params: {
           s.rework,
           round2(s.downtimeMinutes),
           s.machineRunsCount > 0 ? `${s.availabilityPct}%` : "—",
+          s.machineRunsCount > 0 ? formatProdExcel(s.productivityPct) : "—",
           s.machineRunsCount > 0 ? `${s.qualityPct}%` : "—",
           s.machineRunsCount > 0 ? `${s.oeePct}%` : "—",
         ]);
@@ -2731,6 +2770,7 @@ function appendDailyShiftItemSheet(params: {
     totalRework,
     round2(totalBd),
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -2777,6 +2817,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
   const overviewKpis = [
     { label: "Overall OEE %", value: `${overallMetrics.oeePct}%` },
     { label: "Availability %", value: `${overallMetrics.availabilityPct}%` },
+    { label: "Productivity %", value: formatProdExcel(overallMetrics.productivityPctDisplay) },
     { label: "Plan %", value: `${overallMetrics.planAchievementPct}%` },
     { label: "Quality %", value: `${overallMetrics.qualityPct}%` },
     { label: "Total Prod (Pre-QC)", value: `${totalPreQc.toLocaleString()} pcs` },
@@ -2795,13 +2836,30 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
   // Sheet 1: Overview & Filters
   // --------------------------------------------------------------------------
   const oeeSection: StyledWorksheetSection = {
-    sectionTitle: "EXECUTIVE 4-METRIC OEE DASHBOARD",
+    sectionTitle: "EXECUTIVE OEE & PRODUCTIVITY KPIS",
     headers: ["Metric", "Value", "Standard / Formula"],
     rows: [
-      ["Overall OEE %", `${overallMetrics.oeePct}%`, "Good Run Time / Planned Shift Time"],
-      ["Availability %", `${overallMetrics.availabilityPct}%`, "Operating Time / Planned Shift Time"],
-      ["Plan Achievement %", `${overallMetrics.planAchievementPct}%`, "Actual Output / Scheduled Target (Std)"],
-      ["Quality %", `${overallMetrics.qualityPct}%`, "Good Output / Actual Output"],
+      [
+        "Overall OEE %",
+        `${overallMetrics.oeePct}%`,
+        "Availability × Productivity × Quality (100%)",
+      ],
+      [
+        "Availability %",
+        `${overallMetrics.availabilityPct}%`,
+        "Operating Time / Planned Shift Time",
+      ],
+      [
+        "Productivity %",
+        formatProdExcel(overallMetrics.productivityPctDisplay),
+        "(Actual × CT) / (Planned Time − Break Down − Power)",
+      ],
+      ["Quality %", `${overallMetrics.qualityPct}%`, "100% (Pre-QC Assumed)"],
+      [
+        "Plan Achievement %",
+        `${overallMetrics.planAchievementPct}%`,
+        "Actual Output / Scheduled Target (Std)",
+      ],
     ],
   };
 
@@ -2908,7 +2966,11 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
   // --------------------------------------------------------------------------
   // Sheet 2: By Product
   // --------------------------------------------------------------------------
-  const products = buildProductLineMachineMatrix(filteredRows, shiftItemTotals);
+  const products = buildProductLineMachineMatrix(
+    filteredRows,
+    shiftItemTotals,
+    masterData?.machines
+  );
   const pHeaders = [
     "Product Name",
     "Product Code",
@@ -2923,6 +2985,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Plan %",
     "Downtime (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -2940,6 +3003,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${p.metrics.planAchievementPct}%`,
     p.metrics.downtimeMinutes,
     `${p.metrics.availabilityPct}%`,
+    formatProdExcel(p.metrics.productivityPctDisplay),
     `${p.metrics.qualityPct}%`,
     `${p.metrics.oeePct}%`,
   ]);
@@ -2957,6 +3021,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -2988,6 +3053,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Plan %",
     "Downtime (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -3004,6 +3070,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${l.metrics.planAchievementPct}%`,
     l.metrics.downtimeMinutes,
     `${l.metrics.availabilityPct}%`,
+    formatProdExcel(l.metrics.productivityPctDisplay),
     `${l.metrics.qualityPct}%`,
     `${l.metrics.oeePct}%`,
   ]);
@@ -3020,6 +3087,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -3049,6 +3117,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Plan %",
     "Downtime (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -3063,6 +3132,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${s.metrics.planAchievementPct}%`,
     s.metrics.downtimeMinutes,
     `${s.metrics.availabilityPct}%`,
+    formatProdExcel(s.metrics.productivityPctDisplay),
     `${s.metrics.qualityPct}%`,
     `${s.metrics.oeePct}%`,
   ]);
@@ -3077,6 +3147,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -3107,6 +3178,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Plan %",
     "Downtime (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -3121,6 +3193,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${p.metrics.planAchievementPct}%`,
     p.metrics.downtimeMinutes,
     `${p.metrics.availabilityPct}%`,
+    formatProdExcel(p.metrics.productivityPctDisplay),
     `${p.metrics.qualityPct}%`,
     `${p.metrics.oeePct}%`,
   ]);
@@ -3135,6 +3208,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -3179,6 +3253,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Plan %",
     "Downtime (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
@@ -3195,6 +3270,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${m.metrics.planAchievementPct}%`,
     m.metrics.downtimeMinutes,
     `${m.metrics.availabilityPct}%`,
+    formatProdExcel(m.productivityPct),
     `${m.metrics.qualityPct}%`,
     `${m.metrics.oeePct}%`,
   ]);
@@ -3211,6 +3287,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
   ];
@@ -3258,6 +3335,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "MISC.",
     "Total BD (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
     "Remarks",
@@ -3302,6 +3380,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.breakdownTotals.miscellaneous,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
     "-",
@@ -3425,6 +3504,8 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           m.metrics.breakdownTotals.miscellaneous,
           m.breakdownMinutes,
           `${m.metrics.availabilityPct}%`,
+          `${m.metrics.availabilityPct}%`,
+          formatProdExcel(m.metrics.productivityPctDisplay),
           `${m.metrics.qualityPct}%`,
           `${m.metrics.oeePct}%`,
         ]);
@@ -3454,6 +3535,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -3473,6 +3555,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Plan %",
       "Downtime (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "Line OEE %",
     ];
@@ -3491,6 +3574,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${l.metrics.planAchievementPct}%`,
       l.metrics.downtimeMinutes,
       `${l.metrics.availabilityPct}%`,
+      formatProdExcel(l.metrics.productivityPctDisplay),
       `${l.metrics.qualityPct}%`,
       `${l.metrics.oeePct}%`,
     ]);
@@ -3508,6 +3592,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -3525,6 +3610,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Plan %",
       "Downtime (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "Shift OEE %",
     ];
@@ -3541,6 +3627,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${s.metrics.planAchievementPct}%`,
       s.metrics.downtimeMinutes,
       `${s.metrics.availabilityPct}%`,
+      formatProdExcel(s.metrics.productivityPctDisplay),
       `${s.metrics.qualityPct}%`,
       `${s.metrics.oeePct}%`,
     ]);
@@ -3556,6 +3643,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -3574,6 +3662,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Plan %",
       "Downtime (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "Period OEE %",
     ];
@@ -3590,6 +3679,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${p.metrics.planAchievementPct}%`,
       p.metrics.downtimeMinutes,
       `${p.metrics.availabilityPct}%`,
+      formatProdExcel(p.metrics.productivityPctDisplay),
       `${p.metrics.qualityPct}%`,
       `${p.metrics.oeePct}%`,
     ]);
@@ -3605,6 +3695,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
+      formatProdExcel(overallMetrics.productivityPctDisplay),
       `${overallMetrics.qualityPct}%`,
       `${overallMetrics.oeePct}%`,
     ];
@@ -3785,6 +3876,11 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       }
     } else {
       tabSheetTitle = "Machine Matrix";
+      const overallProductivity = calculateMachineProductivity(filteredRows);
+      metadataList.push({
+        label: "Productivity % Formula",
+        value: "Actual / ((Working Mins - Break Down - Power) / Cycle Time)",
+      });
 
       if (machineGroupBy !== "none") {
         const groups =
@@ -3822,6 +3918,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           "Plan %",
           "Downtime (m)",
           "Avail %",
+          "Prod %",
           "Qual %",
           "Machine OEE %",
         ];
@@ -3853,6 +3950,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             `${group.metrics.planAchievementPct}%`,
             group.metrics.downtimeMinutes,
             `${group.metrics.availabilityPct}%`,
+            formatProdExcel(group.productivityPct),
             `${group.metrics.qualityPct}%`,
             `${group.metrics.oeePct}%`,
           ]);
@@ -3874,6 +3972,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
               `${m.metrics.planAchievementPct}%`,
               m.metrics.downtimeMinutes,
               `${m.metrics.availabilityPct}%`,
+              formatProdExcel(m.productivityPct),
               `${m.metrics.qualityPct}%`,
               `${m.metrics.oeePct}%`,
             ]);
@@ -3895,6 +3994,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             `${group.metrics.planAchievementPct}%`,
             group.metrics.downtimeMinutes,
             `${group.metrics.availabilityPct}%`,
+            formatProdExcel(group.productivityPct),
             `${group.metrics.qualityPct}%`,
             `${group.metrics.oeePct}%`,
           ]);
@@ -3914,6 +4014,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           `${overallMetrics.planAchievementPct}%`,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
+          formatProdExcel(overallProductivity.productivityPct),
           `${overallMetrics.qualityPct}%`,
           `${overallMetrics.oeePct}%`,
         ];
@@ -3932,6 +4033,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           "Plan %",
           "Downtime (m)",
           "Avail %",
+          "Prod %",
           "Qual %",
           "Machine OEE %",
         ];
@@ -3953,6 +4055,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           `${m.metrics.planAchievementPct}%`,
           m.metrics.downtimeMinutes,
           `${m.metrics.availabilityPct}%`,
+          formatProdExcel(m.productivityPct),
           `${m.metrics.qualityPct}%`,
           `${m.metrics.oeePct}%`,
         ]);
@@ -3970,6 +4073,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           `${overallMetrics.planAchievementPct}%`,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
+          formatProdExcel(overallProductivity.productivityPct),
           `${overallMetrics.qualityPct}%`,
           `${overallMetrics.oeePct}%`,
         ];
@@ -4032,6 +4136,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     "MISC.",
     "Total BD (m)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
     "Remarks",
@@ -4076,6 +4181,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     overallMetrics.breakdownTotals.miscellaneous,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
+    formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
     `${overallMetrics.oeePct}%`,
     "-",
@@ -4139,6 +4245,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
       value: formatDateRangeValue(fromDate, toDate),
     },
     { label: "SHIFT FILTER", value: shiftFilter },
+    { label: "OEE FORMULA", value: OEE_FORMULA_NOTE },
     { label: "EXPORTED AT", value: new Date().toLocaleString() },
   ];
 
@@ -4148,6 +4255,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
   const summaryKpis = [
     { label: "Machine OEE %", value: `${overallMetrics.oeePct}%` },
     { label: "Availability %", value: `${overallMetrics.availabilityPct}%` },
+    { label: "Productivity %", value: formatProdExcel(overallMetrics.productivityPctDisplay) },
     { label: "Plan %", value: `${overallMetrics.planAchievementPct}%` },
     { label: "Quality %", value: `${overallMetrics.qualityPct}%` },
     { label: "Actual Output", value: `${overallMetrics.totalActual} pcs` },
@@ -4161,13 +4269,30 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
   ];
 
   const oeeSection: StyledWorksheetSection = {
-    sectionTitle: "OVERALL 4-METRIC OEE KPIS",
+    sectionTitle: "OVERALL OEE & PRODUCTIVITY KPIS",
     headers: ["Metric", "Value", "Notes / Unit"],
     rows: [
-      ["Machine OEE %", `${overallMetrics.oeePct}%`, "Good Run Time / Planned Shift Time"],
-      ["Availability %", `${overallMetrics.availabilityPct}%`, "Operating Time / Planned Shift Time"],
-      ["Plan Achievement %", `${overallMetrics.planAchievementPct}%`, "Actual Output / Scheduled Target (Std)"],
-      ["Quality %", `${overallMetrics.qualityPct}%`, "Good Output / Actual Output"],
+      [
+        "Machine OEE %",
+        `${overallMetrics.oeePct}%`,
+        "Availability × Productivity × Quality (100%)",
+      ],
+      [
+        "Availability %",
+        `${overallMetrics.availabilityPct}%`,
+        "Operating Time / Planned Shift Time",
+      ],
+      [
+        "Productivity %",
+        formatProdExcel(overallMetrics.productivityPctDisplay),
+        "(Actual × CT) / (Planned Time − Break Down − Power)",
+      ],
+      ["Quality %", `${overallMetrics.qualityPct}%`, "100% (Pre-QC Assumed)"],
+      [
+        "Plan Achievement %",
+        `${overallMetrics.planAchievementPct}%`,
+        "Actual Output / Scheduled Target (Std)",
+      ],
     ],
   };
 
@@ -4292,12 +4417,13 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Rework",
     "Downtime (mins)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
   ];
   const opsRows =
     operationsPerformed.length === 0
-      ? [["No production recorded for this machine in the selected period", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No production recorded for this machine in the selected period", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : operationsPerformed.map((op) => [
           op.itemName,
           op.itemCode || "—",
@@ -4310,6 +4436,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           op.rework,
           op.downtimeMinutes,
           `${op.availabilityPct}%`,
+          formatProdExcel(op.productivityPct),
           `${op.qualityPct}%`,
           `${op.oeePct}%`,
         ]);
@@ -4328,6 +4455,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalRework,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
+          formatProdExcel(overallMetrics.productivityPctDisplay),
           `${overallMetrics.qualityPct}%`,
           `${overallMetrics.oeePct}%`,
         ];
@@ -4420,13 +4548,14 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Rework",
     "Downtime (mins)",
     "Avail %",
+    "Prod %",
     "Qual %",
     "OEE %",
     "Type",
   ];
   const dailyRows =
     dailySummary.length === 0
-      ? [["No daily production records found", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No daily production records found", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : dailySummary.map((d) => [
           d.date,
           d.itemName,
@@ -4442,6 +4571,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           d.rework,
           d.downtimeMinutes,
           `${d.availabilityPct}%`,
+          d.isDowntimeOnly ? "—" : formatProdExcel(d.productivityPct),
           d.isDowntimeOnly ? "—" : `${d.qualityPct}%`,
           d.isDowntimeOnly ? "—" : `${d.oeePct}%`,
           d.isDowntimeOnly ? "Downtime Only" : "Production",
@@ -4464,6 +4594,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalRework,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
+          formatProdExcel(overallMetrics.productivityPctDisplay),
           `${overallMetrics.qualityPct}%`,
           `${overallMetrics.oeePct}%`,
           "-",
@@ -4505,12 +4636,15 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "FIX/PROG",
     "MISC.",
     "Total BD (m)",
+    "Avail %",
+    "Prod %",
+    "Qual %",
     "OEE %",
     "Remarks",
   ];
   const shiftLogRows =
     shiftLogHistory.length === 0
-      ? [["No shift logs found for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No shift logs found for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : shiftLogHistory.map((s) => {
           const sGood = Math.max(0, (s.actualOutput || 0) - (s.rework || 0));
           return [
@@ -4536,6 +4670,9 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
             round2(s.breakdown?.fixProgSettings || 0),
             round2(s.breakdown?.miscellaneous || 0),
             s.totalBdMinutes,
+            `${s.availabilityPct}%`,
+            formatProdExcel(s.productivityPct),
+            `${s.qualityPct}%`,
             `${s.oeePct}%`,
             s.remarks || "",
           ];
@@ -4566,6 +4703,9 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.breakdownTotals.fixProgSettings,
           overallMetrics.breakdownTotals.miscellaneous,
           overallMetrics.downtimeMinutes,
+          `${overallMetrics.availabilityPct}%`,
+          formatProdExcel(overallMetrics.productivityPctDisplay),
+          `${overallMetrics.qualityPct}%`,
           `${overallMetrics.oeePct}%`,
           "-",
         ];
@@ -4640,6 +4780,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     { label: "Machine", value: machineLabel || "All Machines" },
     { label: "Operator", value: operatorLabel || "All Operators" },
     { label: "Quality Basis", value: "Pre-QC (100% Assumed)" },
+    { label: "OEE Formula", value: OEE_FORMULA_NOTE },
     { label: "Exported At", value: new Date().toLocaleString() },
   ];
 
@@ -4706,6 +4847,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     17 + shiftColOffset, // MISC.
     18 + shiftColOffset, // Total BD (m)
     19 + shiftColOffset, // BD %
+    20 + shiftColOffset, // OEE %
   ];
   const sheetDataMerges: Array<{ startRowIndex: number; endRowIndex: number; colIndex: number }> = [];
   const sheetRows: (string | number)[][] = [];
@@ -4744,6 +4886,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
       );
       const groupBdPct =
         groupWorkingMins > 0 ? round2((groupTotalBd / groupWorkingMins) * 100) : 0;
+      const groupMetrics = calculateOeeMetrics(group);
 
       const startRowIndex = i;
       const endRowIndex = j - 1;
@@ -4752,7 +4895,6 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
       }
 
       group.forEach((r, splitIdx) => {
-        const rowMetrics = calculateOeeMetrics([r]);
         const isFirst = splitIdx === 0;
         sheetRows.push([
           ...(isAllShifts ? [r.shift || "—"] : []),
@@ -4776,7 +4918,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           isFirst ? combined.miscellaneous : "",
           isFirst ? groupTotalBd : "",
           isFirst ? `${groupBdPct}%` : "",
-          `${rowMetrics.oeePct}%`,
+          isFirst ? `${groupMetrics.oeePct}%` : "",
           (r.remarks || "").trim() || "—",
         ]);
       });

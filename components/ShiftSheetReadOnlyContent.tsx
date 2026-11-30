@@ -214,6 +214,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
     groupAccountedMins: number;
     groupPlannedMins: number;
     groupOeePct: number;
+    groupMetrics: OeeMetrics;
   }
 
   const renderSectionRows = (rowsList: EnrichedAnalyticsRow[]) => {
@@ -268,6 +269,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
               groupAccountedMins,
               groupPlannedMins,
               groupOeePct: groupMetrics.oeePct,
+              groupMetrics,
             })
           );
         });
@@ -466,6 +468,11 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                 className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold border ${getOeeBadgeClass(
                   mergedCtx ? mergedCtx.groupOeePct : rowMetrics.oeePct
                 )}`}
+                title={(() => {
+                  const m = mergedCtx ? mergedCtx.groupMetrics : rowMetrics;
+                  const pStr = m.productivityPctDisplay !== null ? `${m.productivityPctDisplay}%` : "–";
+                  return `OEE = Availability (${m.availabilityPct}%) × Productivity (${pStr}) × Quality (${m.qualityPct}%) = ${m.oeePct}%`;
+                })()}
               >
                 {mergedCtx ? mergedCtx.groupOeePct : rowMetrics.oeePct}%
               </span>
@@ -543,12 +550,15 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
             className={`px-1.5 py-0.5 rounded text-[11px] font-black border ${getOeeBadgeClass(
               metrics.oeePct
             )}`}
+            title={`OEE = Availability (${metrics.availabilityPct}%) × Productivity (${metrics.productivityPctDisplay !== null ? `${metrics.productivityPctDisplay}%` : "–"}) × Quality (${metrics.qualityPct}%)`}
           >
             {metrics.oeePct}%
           </span>
         </td>
-        <td className="px-2 py-2 text-[10px] text-slate-500 font-normal">
-          Plan: {metrics.planAchievementPct}% · Avail: {metrics.availabilityPct}%
+        <td className="px-2 py-2 text-[10px] text-slate-600 font-normal">
+          Plan: {metrics.planAchievementPct}% · A: {metrics.availabilityPct}% · P:{" "}
+          {metrics.productivityPctDisplay !== null ? `${metrics.productivityPctDisplay}%` : "–"} · Q:{" "}
+          {metrics.qualityPct}%
         </td>
       </tr>
     );
@@ -623,19 +633,30 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-md px-3 py-2 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+          <span
+            className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block"
+            title="OEE = Availability × Productivity × Quality (100%)"
+          >
             Machine OEE %
           </span>
-          <div className="flex items-center gap-1.5 mt-0.5">
+          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
             <span
               className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
                 totalsMetrics.oeePct
               )}`}
+              title="OEE = Availability × Productivity × Quality (100%)"
             >
               {totalsMetrics.oeePct}%
             </span>
-            <span className="text-[10px] text-slate-500 font-mono">
-              A:{totalsMetrics.availabilityPct}% Q:{totalsMetrics.qualityPct}%
+            <span
+              className="text-[10px] text-slate-600 font-mono"
+              title="Availability % | Productivity % (Excl. BD+Power) | Quality % (100% Assumed)"
+            >
+              A:{totalsMetrics.availabilityPct}% · P:
+              {totalsMetrics.productivityPctDisplay !== null
+                ? `${totalsMetrics.productivityPctDisplay}%`
+                : "–"}{" "}
+              · Q:{totalsMetrics.qualityPct}%
             </span>
           </div>
         </div>

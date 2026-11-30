@@ -42,16 +42,25 @@ export interface BreakdownTotals {
   total: number;
 }
 
+export const ASSUMED_QUALITY_RATE = 1;
+export const ASSUMED_QUALITY_PCT = 100;
+
 export interface OeeMetrics {
   plannedMinutes: number;
   downtimeMinutes: number;
   operatingMinutes: number;
   idealRunMinutes: number;
+  netAvailableMinutes: number;
+  excludedDtMinutes: number;
+  productiveMinutes: number;
+  effectiveTargetPcs: number;
   totalActual: number;
   totalStd: number;
   totalRework: number;
   goodOutput: number;
   availabilityPct: number;
+  productivityPct: number;
+  productivityPctDisplay: number | null;
   qualityPct: number;
   oeePct: number;
   planAchievementPct: number;
@@ -129,6 +138,7 @@ export interface ProductOperationMachineRow {
   downtimeMinutes: number;
   planAchievementPct: number;
   availabilityPct: number;
+  productivityPct: number | null;
   qualityPct: number;
   oeePct: number;
   breakdownTotals?: BreakdownTotals;
@@ -145,7 +155,11 @@ export interface ProductOperationGroup {
   combinedGoodOutput: number;
   combinedRework: number;
   combinedPlanAchievementPct: number;
+  combinedAvailabilityPct: number;
+  combinedProductivityPct: number | null;
+  combinedQualityPct: number;
   combinedOeePct: number;        // computed via calculateOeeMetrics(opRows)
+  metrics?: OeeMetrics;
   machines: ProductOperationMachineRow[];
 }
 
@@ -169,6 +183,7 @@ export interface ProductCategoryMachineRow {
   downtimeMinutes: number;
   breakdownTotals: BreakdownTotals;
   availabilityPct: number;
+  productivityPct: number | null;
   planAchievementPct: number;
   qualityPct: number;
   oeePct: number;
@@ -189,6 +204,7 @@ export interface ProductCategoryGroup {
   overtimeMinutes: number;
   downtimeMinutes: number;
   availabilityPct: number;
+  productivityPct: number | null;
   planAchievementPct: number;
   qualityPct: number;
   oeePct: number;
@@ -245,8 +261,10 @@ export interface ShiftDayLineEntry {
   downtimeMinutes: number;
   planAchievementPct: number;
   availabilityPct: number;
+  productivityPct: number | null;
   qualityPct: number;
   oeePct: number;
+  metrics?: OeeMetrics;
 }
 
 export interface ShiftRollupItem {
@@ -271,8 +289,10 @@ export interface DailyItemShiftRow {
   downtimeMinutes: number;
   planAchievementPct: number;
   availabilityPct: number;
+  productivityPct: number | null;
   qualityPct: number;
   oeePct: number;
+  metrics?: OeeMetrics;
 }
 
 export interface DailyItemBreakdown {
@@ -293,6 +313,7 @@ export interface DailyShiftSummaryTotal {
   shiftShortLabel: string;
   preQcProduction: number;
   machineOpsActual: number;
+  productivityPct?: number | null;
   oeePct: number;
 }
 
@@ -326,6 +347,14 @@ export interface BreakdownCategoryTotals {
   topBdMinutes: number;
 }
 
+export interface MachineProductivityMetrics {
+  productivityPct: number | null;
+  netAvailableMinutes: number;
+  excludedDtMinutes: number;
+  productiveMinutes: number;
+  effectiveTargetPcs: number;
+}
+
 export interface MachineRollupItem {
   machineId: string;
   machineName: string;
@@ -335,6 +364,8 @@ export interface MachineRollupItem {
   itemsProduced: ItemSummary[];
   metrics: OeeMetrics;
   breakdowns: BreakdownCategoryTotals;
+  productivityPct: number | null;
+  productivity: MachineProductivityMetrics;
   latestDate: string;
   latestShift: string;
   latestLine: string;
@@ -352,6 +383,8 @@ export interface MachineMatrixGroup {
   qcMetrics?: ProductQcMetrics;
   metrics: OeeMetrics;
   breakdowns: BreakdownCategoryTotals;
+  productivityPct: number | null;
+  productivity: MachineProductivityMetrics;
   machines: MachineRollupItem[];
 }
 
@@ -492,15 +525,25 @@ export function computeAllocatedPlannedMinutes(logs: MachineShiftRow[]): Enriche
   return enrichedRows;
 }
 
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
 /**
- * Step 2: Core OEE Calculator
- * Calculates Availability, Performance, Quality, OEE, Plan Achievement, and 7-category breakdown totals.
+ * Step 2: Core OEE Calculator (Single Source of Truth)
+ * Availability = Operating Time / Planned Time
+ * Productivity = (Actual Output × Cycle Time) / (Planned Time − Breakdown − Power)
+ * Quality = 100% (ASSUMED_QUALITY_RATE = 1)
+ * OEE = Availability × Productivity × Quality
  */
 export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMetrics {
   let plannedMinutes = 0;
   let downtimeMinutes = 0;
   let idealRunMinutes = 0;
-  let goodIdealMinutes = 0;
+  let netAvailableMinutes = 0;
+  let excludedDtMinutes = 0;
+  let productiveMinutes = 0;
+  let effectiveTargetPcs = 0;
   let totalActual = 0;
   let totalStd = 0;
   let totalRework = 0;
@@ -520,12 +563,21 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
   let splitRunsCount = 0;
 
   for (const r of enrichedRows) {
-    plannedMinutes += Number(r.allocatedPlannedMinutes) || 0;
-    downtimeMinutes += Number(r.totalBreakdownMinutes) || 0;
+    const rowWorkingMins = Math.max(
+      0,
+      Number(r.allocatedPlannedMinutes ?? r.totalWorkingMinutes) || 0
+    );
+    const rowBd = Number(r.totalBreakdownMinutes) || 0;
+    const actual = Number(r.actualOutput) || 0;
+    const ct = Number(r.cycleTime) || 0;
+
+    plannedMinutes += rowWorkingMins;
+    downtimeMinutes += rowBd;
     idealRunMinutes += Number(r.idealRunMinutes) || 0;
-    totalActual += Number(r.actualOutput) || 0;
+    totalActual += actual;
     totalStd += Number(r.stdOutput) || 0;
     totalRework += Number(r.rework) || 0;
+
     const rOt = Math.max(0, Number(r.overtimeMinutes) || 0);
     if (rOt > 0) {
       totalOvertimeMinutes += rOt;
@@ -533,61 +585,90 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     }
     const rGood = Number(r.goodOutput) || 0;
     goodOutput += rGood;
-    const ct = Number(r.cycleTime) || 0;
-    goodIdealMinutes += rGood * ct;
 
     const b = r.breakdown;
-    if (b) {
-      noDisc += Number(b.noDisc) || 0;
-      change += Number(b.change) || 0;
-      power += Number(b.power) || 0;
-      operator += Number(b.operator) || 0;
-      machineBreakdown += Number(b.machineBreakdown) || 0;
-      fixProgSettings += Number(b.fixProgSettings) || 0;
-      miscellaneous += Number(b.miscellaneous) || 0;
+    const rNoDisc = Math.max(0, Number(b?.noDisc) || 0);
+    const rChange = Math.max(0, Number(b?.change) || 0);
+    const rPower = Math.max(0, Number(b?.power) || 0);
+    const rOperator = Math.max(0, Number(b?.operator) || 0);
+    const rMachineBd = Math.max(0, Number(b?.machineBreakdown) || 0);
+    const rFix = Math.max(0, Number(b?.fixProgSettings) || 0);
+    const rMisc = Math.max(0, Number(b?.miscellaneous) || 0);
+
+    noDisc += rNoDisc;
+    change += rChange;
+    power += rPower;
+    operator += rOperator;
+    machineBreakdown += rMachineBd;
+    fixProgSettings += rFix;
+    miscellaneous += rMisc;
+
+    const rowExcludedDt = rMachineBd + rPower;
+    const rowNetMins = Math.max(0, rowWorkingMins - rowExcludedDt);
+    excludedDtMinutes += rowExcludedDt;
+    netAvailableMinutes += rowNetMins;
+    productiveMinutes += actual * ct;
+    if (ct > 0) {
+      effectiveTargetPcs += rowNetMins / ct;
     }
 
     if (r.isTempMachine) tempMachineRunsCount++;
     if (r.isSplitRun) splitRunsCount++;
   }
 
-  plannedMinutes = Number(plannedMinutes.toFixed(2));
-  downtimeMinutes = Number(downtimeMinutes.toFixed(2));
-  totalOvertimeMinutes = Number(totalOvertimeMinutes.toFixed(2));
-  const operatingMinutes = Number(Math.max(0, plannedMinutes - downtimeMinutes).toFixed(2));
-  idealRunMinutes = Number(idealRunMinutes.toFixed(2));
-  goodIdealMinutes = Number(goodIdealMinutes.toFixed(2));
+  plannedMinutes = round2(plannedMinutes);
+  downtimeMinutes = round2(downtimeMinutes);
+  totalOvertimeMinutes = round2(totalOvertimeMinutes);
+  const operatingMinutes = round2(Math.max(0, plannedMinutes - downtimeMinutes));
+  idealRunMinutes = round2(idealRunMinutes);
+  netAvailableMinutes = round2(netAvailableMinutes);
+  excludedDtMinutes = round2(excludedDtMinutes);
+  productiveMinutes = round2(productiveMinutes);
+  effectiveTargetPcs = Number(effectiveTargetPcs.toFixed(1));
 
-  const availabilityPct =
-    plannedMinutes > 0 ? Number(((operatingMinutes / plannedMinutes) * 100).toFixed(2)) : 0;
-  const qualityPct =
-    totalActual > 0 ? Number(((goodOutput / totalActual) * 100).toFixed(2)) : 0;
-  const oeePct =
-    plannedMinutes > 0 ? Number(((goodIdealMinutes / plannedMinutes) * 100).toFixed(2)) : 0;
+  const availabilityRate =
+    plannedMinutes > 0 ? operatingMinutes / plannedMinutes : 0;
+  const productivityRate =
+    netAvailableMinutes > 0 ? productiveMinutes / netAvailableMinutes : 0;
+
+  const availabilityPct = round2(availabilityRate * 100);
+  const productivityPct = round2(productivityRate * 100);
+  const productivityPctDisplay =
+    netAvailableMinutes > 0 ? productivityPct : null;
+  const qualityPct = ASSUMED_QUALITY_PCT;
+  const oeePct = round2(
+    availabilityRate * productivityRate * ASSUMED_QUALITY_RATE * 100
+  );
   const planAchievementPct =
-    totalStd > 0 ? Number(((totalActual / totalStd) * 100).toFixed(2)) : 0;
+    totalStd > 0 ? round2((totalActual / totalStd) * 100) : 0;
 
   return {
     plannedMinutes,
     downtimeMinutes,
     operatingMinutes,
     idealRunMinutes,
+    netAvailableMinutes,
+    excludedDtMinutes,
+    productiveMinutes,
+    effectiveTargetPcs,
     totalActual,
     totalStd,
     totalRework,
     goodOutput,
     availabilityPct,
+    productivityPct,
+    productivityPctDisplay,
     qualityPct,
     oeePct,
     planAchievementPct,
     breakdownTotals: {
-      noDisc: Number(noDisc.toFixed(2)),
-      change: Number(change.toFixed(2)),
-      power: Number(power.toFixed(2)),
-      operator: Number(operator.toFixed(2)),
-      machineBreakdown: Number(machineBreakdown.toFixed(2)),
-      fixProgSettings: Number(fixProgSettings.toFixed(2)),
-      miscellaneous: Number(miscellaneous.toFixed(2)),
+      noDisc: round2(noDisc),
+      change: round2(change),
+      power: round2(power),
+      operator: round2(operator),
+      machineBreakdown: round2(machineBreakdown),
+      fixProgSettings: round2(fixProgSettings),
+      miscellaneous: round2(miscellaneous),
       total: downtimeMinutes,
     },
     totalOvertimeMinutes,
@@ -596,6 +677,10 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     splitRunsCount,
     rowCount: enrichedRows.length,
   };
+}
+
+export function calculateSingleRowOee(row: EnrichedAnalyticsRow): OeeMetrics {
+  return calculateOeeMetrics([row]);
 }
 
 /**
@@ -659,6 +744,7 @@ export function buildProductOperationGroups(
         downtimeMinutes: mMetrics.downtimeMinutes,
         planAchievementPct: mMetrics.planAchievementPct,
         availabilityPct: mMetrics.availabilityPct,
+        productivityPct: mMetrics.productivityPctDisplay,
         qualityPct: mMetrics.qualityPct,
         oeePct: mMetrics.oeePct,
         breakdownTotals: mMetrics.breakdownTotals,
@@ -681,7 +767,7 @@ export function buildProductOperationGroups(
     const combinedRework = machines.reduce((acc, m) => acc + m.rework, 0);
     const combinedPlanAchievementPct =
       combinedStdOutput > 0
-        ? Number(((combinedActualOutput / combinedStdOutput) * 100).toFixed(2))
+        ? round2((combinedActualOutput / combinedStdOutput) * 100)
         : 0;
 
     const opMetrics = calculateOeeMetrics(opGroupRows);
@@ -698,7 +784,11 @@ export function buildProductOperationGroups(
       combinedGoodOutput,
       combinedRework,
       combinedPlanAchievementPct,
+      combinedAvailabilityPct: opMetrics.availabilityPct,
+      combinedProductivityPct: opMetrics.productivityPctDisplay,
+      combinedQualityPct: opMetrics.qualityPct,
       combinedOeePct,
+      metrics: opMetrics,
       machines,
     });
   }
@@ -836,6 +926,7 @@ function buildProductCategoryGroupsFromLookup(
         downtimeMinutes: mMetrics.downtimeMinutes,
         breakdownTotals: mMetrics.breakdownTotals,
         availabilityPct: mMetrics.availabilityPct,
+        productivityPct: mMetrics.productivityPctDisplay,
         planAchievementPct: mMetrics.planAchievementPct,
         qualityPct: mMetrics.qualityPct,
         oeePct: mMetrics.oeePct,
@@ -869,6 +960,7 @@ function buildProductCategoryGroupsFromLookup(
       overtimeMinutes: catMetrics.totalOvertimeMinutes,
       downtimeMinutes: catMetrics.downtimeMinutes,
       availabilityPct: catMetrics.availabilityPct,
+      productivityPct: catMetrics.productivityPctDisplay,
       planAchievementPct: catMetrics.planAchievementPct,
       qualityPct: catMetrics.qualityPct,
       oeePct: catMetrics.oeePct,
@@ -1306,8 +1398,10 @@ export function groupByShift(
         downtimeMinutes: dlMetrics.downtimeMinutes,
         planAchievementPct: dlMetrics.planAchievementPct,
         availabilityPct: dlMetrics.availabilityPct,
+        productivityPct: dlMetrics.productivityPctDisplay,
         qualityPct: dlMetrics.qualityPct,
         oeePct: dlMetrics.oeePct,
+        metrics: dlMetrics,
       };
     });
 
@@ -1674,8 +1768,10 @@ export function groupByPeriod(
             downtimeMinutes: sMetrics.downtimeMinutes,
             planAchievementPct: sMetrics.planAchievementPct,
             availabilityPct: sMetrics.availabilityPct,
+            productivityPct: sMetrics.productivityPctDisplay,
             qualityPct: sMetrics.qualityPct,
             oeePct: sMetrics.oeePct,
+            metrics: sMetrics,
           };
         });
 
@@ -1728,6 +1824,7 @@ export function groupByPeriod(
           shiftShortLabel: getShiftShortLabel(shift),
           preQcProduction,
           machineOpsActual: sMetrics.totalActual,
+          productivityPct: sMetrics.productivityPctDisplay,
           oeePct: sMetrics.oeePct,
         };
       });
@@ -1752,10 +1849,6 @@ export function groupByPeriod(
   // Sort descending by periodKey (newest first)
   result.sort((a, b) => b.periodKey.localeCompare(a.periodKey));
   return result;
-}
-
-function round2(n: number): number {
-  return Number(n.toFixed(2));
 }
 
 export function sumBreakdownCategories(
@@ -1836,6 +1929,19 @@ export function sumBreakdownCategories(
   };
 }
 
+export function calculateMachineProductivity(
+  rows: EnrichedAnalyticsRow[]
+): MachineProductivityMetrics {
+  const m = calculateOeeMetrics(rows);
+  return {
+    productivityPct: m.productivityPctDisplay,
+    netAvailableMinutes: m.netAvailableMinutes,
+    excludedDtMinutes: m.excludedDtMinutes,
+    productiveMinutes: m.productiveMinutes,
+    effectiveTargetPcs: m.effectiveTargetPcs,
+  };
+}
+
 function buildMachineRollupItem(mId: string, rows: EnrichedAnalyticsRow[]): MachineRollupItem {
   const s = rows[0];
   const machineName = s.machineName || s.machineId || mId;
@@ -1844,6 +1950,13 @@ function buildMachineRollupItem(mId: string, rows: EnrichedAnalyticsRow[]): Mach
   const splitCount = rows.filter((r) => r.isSplitRun).length;
   const metrics = calculateOeeMetrics(rows);
   const breakdowns = sumBreakdownCategories(rows);
+  const productivity: MachineProductivityMetrics = {
+    productivityPct: metrics.productivityPctDisplay,
+    netAvailableMinutes: metrics.netAvailableMinutes,
+    excludedDtMinutes: metrics.excludedDtMinutes,
+    productiveMinutes: metrics.productiveMinutes,
+    effectiveTargetPcs: metrics.effectiveTargetPcs,
+  };
 
   const itemMap = new Map<string, ItemSummary>();
   for (const r of rows) {
@@ -1884,6 +1997,8 @@ function buildMachineRollupItem(mId: string, rows: EnrichedAnalyticsRow[]): Mach
     itemsProduced,
     metrics,
     breakdowns,
+    productivityPct: productivity.productivityPct,
+    productivity,
     latestDate: latest?.date || "",
     latestShift: latest?.shift || "",
     latestLine: latest?.line || line,
@@ -1926,6 +2041,7 @@ export function buildGroupedMachineMatrix(
   if (groupBy === "none") {
     const machines = groupByMachine(enrichedRows).sort(sortFn);
     if (machines.length === 0) return [];
+    const productivity = calculateMachineProductivity(enrichedRows);
     return [
       {
         groupKey: "__all__",
@@ -1934,6 +2050,8 @@ export function buildGroupedMachineMatrix(
         machinesCount: machines.length,
         metrics: calculateOeeMetrics(enrichedRows),
         breakdowns: sumBreakdownCategories(enrichedRows),
+        productivityPct: productivity.productivityPct,
+        productivity,
         machines,
       },
     ];
@@ -1951,6 +2069,7 @@ export function buildGroupedMachineMatrix(
     const groups: MachineMatrixGroup[] = [];
     for (const [line, lineRows] of lineRowsMap.entries()) {
       const machines = groupByMachine(lineRows).sort(sortFn);
+      const productivity = calculateMachineProductivity(lineRows);
       groups.push({
         groupKey: line.toLowerCase(),
         groupLabel: line,
@@ -1958,6 +2077,8 @@ export function buildGroupedMachineMatrix(
         machinesCount: machines.length,
         metrics: calculateOeeMetrics(lineRows),
         breakdowns: sumBreakdownCategories(lineRows),
+        productivityPct: productivity.productivityPct,
+        productivity,
         machines,
       });
     }
@@ -2037,6 +2158,7 @@ export function buildGroupedMachineMatrix(
     }
 
     const qcMetrics = resolveProductQcMetrics(preQcProduction, hasLogged);
+    const productivity = calculateMachineProductivity(bucket.rows);
 
     groups.push({
       groupKey: bucket.itemKey,
@@ -2052,6 +2174,8 @@ export function buildGroupedMachineMatrix(
       qcMetrics,
       metrics: calculateOeeMetrics(bucket.rows),
       breakdowns: sumBreakdownCategories(bucket.rows),
+      productivityPct: productivity.productivityPct,
+      productivity,
       machines,
     });
   }
@@ -2094,8 +2218,10 @@ export interface MachineOperationPerformed {
   goodOutput: number;
   downtimeMinutes: number;
   availabilityPct: number;
+  productivityPct: number | null;
   qualityPct: number;
   oeePct: number;
+  metrics?: OeeMetrics;
 }
 
 export interface MachineOperatorBreakdown {
@@ -2109,6 +2235,9 @@ export interface MachineOperatorBreakdown {
   goodOutput: number;
   downtimeMinutes: number;
   planAchievementPct: number;
+  availabilityPct: number;
+  productivityPct: number | null;
+  qualityPct: number;
   oeePct: number;
 }
 
@@ -2131,8 +2260,10 @@ export interface MachineDailySummary {
   downtimeMinutes: number;
   planAchievementPct: number;
   availabilityPct: number;
+  productivityPct: number | null;
   qualityPct: number;
   oeePct: number;
+  metrics?: OeeMetrics;
 }
 
 export interface MachineShiftLogHistoryItem {
@@ -2152,7 +2283,11 @@ export interface MachineShiftLogHistoryItem {
   rework: number;
   totalBdMinutes: number;
   breakdown: BreakdownMinutes;
+  availabilityPct: number;
+  productivityPct: number | null;
+  qualityPct: number;
   oeePct: number;
+  metrics?: OeeMetrics;
   remarks: string;
 }
 
@@ -2326,8 +2461,10 @@ export function buildMachineDetailAnalytics(params: {
       goodOutput,
       downtimeMinutes,
       availabilityPct: groupMetrics.availabilityPct,
+      productivityPct: groupMetrics.productivityPctDisplay,
       qualityPct: groupMetrics.qualityPct,
       oeePct: groupMetrics.oeePct,
+      metrics: groupMetrics,
     });
   }
 
@@ -2361,6 +2498,9 @@ export function buildMachineDetailAnalytics(params: {
       goodOutput: opMetrics.goodOutput,
       downtimeMinutes: opMetrics.downtimeMinutes,
       planAchievementPct: opMetrics.planAchievementPct,
+      availabilityPct: opMetrics.availabilityPct,
+      productivityPct: opMetrics.productivityPctDisplay,
+      qualityPct: opMetrics.qualityPct,
       oeePct: opMetrics.oeePct,
     });
   }
@@ -2466,8 +2606,10 @@ export function buildMachineDetailAnalytics(params: {
       downtimeMinutes: groupMetrics.downtimeMinutes,
       planAchievementPct,
       availabilityPct: groupMetrics.availabilityPct,
+      productivityPct: groupMetrics.productivityPctDisplay,
       qualityPct: groupMetrics.qualityPct,
       oeePct: groupMetrics.oeePct,
+      metrics: groupMetrics,
     });
   }
 
@@ -2525,7 +2667,11 @@ export function buildMachineDetailAnalytics(params: {
       rework: Number(r.rework) || 0,
       totalBdMinutes: Number(r.totalBreakdownMinutes) || 0,
       breakdown: bd,
+      availabilityPct: rowMetrics.availabilityPct,
+      productivityPct: rowMetrics.productivityPctDisplay,
+      qualityPct: rowMetrics.qualityPct,
       oeePct: rowMetrics.oeePct,
+      metrics: rowMetrics,
       remarks: r.remarks || "",
     };
   });

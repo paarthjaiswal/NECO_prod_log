@@ -47,6 +47,8 @@ import {
   groupByMachine,
   buildGroupedMachineMatrix,
   sumBreakdownCategories,
+  calculateMachineProductivity,
+  MachineProductivityMetrics,
   EnrichedAnalyticsRow,
   OeeMetrics,
   ProductMatrixItem,
@@ -76,6 +78,7 @@ type TabType = "product" | "line" | "shift" | "period" | "machine" | "daily_shee
 type PresetKey = "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "single" | "custom";
 type MachineSortKey =
   | "oee"
+  | "productivity"
   | "actual"
   | "downtime"
   | "name"
@@ -112,6 +115,37 @@ function getBdPctBadgeClass(bdPct: number): string {
   if (bdPct > 30) return "bg-rose-50 text-rose-700 border-rose-200";
   if (bdPct >= 15) return "bg-amber-50 text-amber-700 border-amber-200";
   return "bg-emerald-50 text-emerald-700 border-emerald-200";
+}
+
+function getProductivityBadgeClass(pct: number): string {
+  if (pct >= 85) return "bg-emerald-50 text-emerald-700 border-emerald-200";
+  if (pct >= 65) return "bg-amber-50 text-amber-700 border-amber-200";
+  return "bg-rose-50 text-rose-700 border-rose-200";
+}
+
+function buildProductivityTooltip(
+  actualOutput: number,
+  prod?: Pick<MachineProductivityMetrics, "effectiveTargetPcs" | "netAvailableMinutes" | "excludedDtMinutes">
+): string {
+  if (!prod) {
+    return "Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)";
+  }
+  return `Actual: ${actualOutput.toLocaleString()} pcs / Net Target: ${prod.effectiveTargetPcs.toLocaleString()} pcs (Net Time: ${prod.netAvailableMinutes}m, Excl. BD+Power: ${prod.excludedDtMinutes}m)`;
+}
+
+function renderProdBadge(pct: number | null, boldClass = "font-bold") {
+  if (pct === null) {
+    return <span className="text-slate-300 font-normal">–</span>;
+  }
+  return (
+    <span
+      className={`px-1.5 py-0.5 rounded text-[11px] ${boldClass} border ${getProductivityBadgeClass(
+        pct
+      )}`}
+    >
+      {pct}%
+    </span>
+  );
 }
 
 function getShortWeekday(dateStr: string): string {
@@ -633,21 +667,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   const [expandedProducts, setExpandedProducts] = useState<Set<string>>(new Set());
 
   const [machineMatrixView, setMachineMatrixView] = useState<"oee" | "dt">("oee");
-  const [machineSortKey, setMachineSortKey] = useState<
-    | "oee"
-    | "actual"
-    | "downtime"
-    | "name"
-    | "totalBd"
-    | "bdPct"
-    | "bdNoDisc"
-    | "bdChange"
-    | "bdPower"
-    | "bdOperator"
-    | "bdMachine"
-    | "bdFixProg"
-    | "bdMisc"
-  >("oee");
+  const [machineSortKey, setMachineSortKey] = useState<MachineSortKey>("oee");
   const [machineSortOrder, setMachineSortOrder] = useState<"asc" | "desc">("desc");
 
   // Tab 1: Product Matrix
@@ -743,6 +763,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   const machineComparator = useCallback(
     (a: MachineRollupItem, b: MachineRollupItem) => {
+      if (machineSortKey === "productivity") {
+        const aVal = a.productivityPct;
+        const bVal = b.productivityPct;
+        if (aVal === null && bVal === null) {
+          return a.machineName.localeCompare(b.machineName);
+        }
+        if (aVal === null) return 1;
+        if (bVal === null) return -1;
+        const prodDiff = aVal - bVal;
+        if (prodDiff === 0) return a.machineName.localeCompare(b.machineName);
+        return machineSortOrder === "desc" ? -prodDiff : prodDiff;
+      }
+
       let diff = 0;
       if (machineSortKey === "oee") diff = a.metrics.oeePct - b.metrics.oeePct;
       else if (machineSortKey === "actual") diff = a.metrics.totalActual - b.metrics.totalActual;
@@ -793,6 +826,11 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   const machineDtGrandTotals = useMemo(
     () => sumBreakdownCategories(filteredRows),
+    [filteredRows]
+  );
+
+  const overallProductivity = useMemo(
+    () => calculateMachineProductivity(filteredRows),
     [filteredRows]
   );
 
@@ -1653,17 +1691,18 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       {/* ==================================================================== */}
       {/* TOP OEE EXECUTIVE KPI STRIP (Reflects Active Filters)                 */}
       {/* ==================================================================== */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {/* HERO CARD: OEE % */}
         <div
           className={`p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${getOeeColorClass(
             overallMetrics.oeePct
           )}`}
+          title={`OEE = Availability (${overallMetrics.availabilityPct}%) × Productivity (${overallMetrics.productivityPctDisplay !== null ? `${overallMetrics.productivityPctDisplay}%` : "–"}) × Quality (${overallMetrics.qualityPct}%)`}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider">Overall Equipment Effectiveness</span>
-            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/70 border border-current">
-              Good Run Time / Planned Time
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-xs font-bold uppercase tracking-wider">Overall OEE</span>
+            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/70 border border-current truncate">
+              Availability × Productivity × Quality
             </span>
           </div>
           <div className="my-2">
@@ -1728,48 +1767,42 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           </div>
         </div>
 
-        {/* CARD 3: Plan Achievement */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+        {/* CARD 3: Productivity % */}
+        <div
+          className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between"
+          title={buildProductivityTooltip(overallMetrics.totalActual, overallMetrics)}
+        >
           <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1.5">
-                <Target className="w-3.5 h-3.5 text-purple-600" />
-                <span>Plan Achievement</span>
+                <Cpu className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Productivity</span>
               </span>
-              <span className="text-sm font-extrabold text-slate-900">{overallMetrics.planAchievementPct}%</span>
+              <span className="text-sm font-extrabold text-slate-900">
+                {overallMetrics.productivityPctDisplay !== null
+                  ? `${overallMetrics.productivityPctDisplay}%`
+                  : "–"}
+              </span>
             </div>
+            <div className="text-[10px] text-slate-400">Excl. Break Down + Power</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
-                className="bg-purple-600 h-full rounded-full transition-all duration-300"
-                style={{ width: `${Math.min(100, overallMetrics.planAchievementPct)}%` }}
+                className="bg-indigo-600 h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.min(100, overallMetrics.productivityPct)}%` }}
               />
             </div>
           </div>
           <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
             <div className="flex justify-between">
-              <span className="text-slate-500">Actual Output:</span>
+              <span className="text-slate-500">Net Avail Mins:</span>
               <span className="font-mono font-bold text-slate-800">
-                {overallMetrics.totalActual.toLocaleString()} pcs
+                {overallMetrics.netAvailableMinutes.toLocaleString()} m
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500">Scheduled Target:</span>
-              <span className="font-mono font-bold text-slate-600">
-                {overallMetrics.totalStd.toLocaleString()} pcs
-              </span>
-            </div>
-            <div className="flex justify-between items-baseline pt-1 border-t border-slate-100">
-              <div>
-                <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                  <Package className="w-3 h-3" />
-                  <span>Total Prod (Pre-QC):</span>
-                </span>
-                <span className="text-[10px] text-slate-400 block font-normal ml-4">
-                  Pre-QC (100% Assumed)
-                </span>
-              </div>
-              <span className="font-mono font-bold text-emerald-700">
-                {totalFinishedProduction.toLocaleString()} pcs
+              <span className="text-slate-500">Excl. BD+Power:</span>
+              <span className="font-mono font-bold text-rose-700">
+                {overallMetrics.excludedDtMinutes.toLocaleString()} m
               </span>
             </div>
           </div>
@@ -1778,13 +1811,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         {/* CARD 4: Quality */}
         <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Quality (First Pass)</span>
+                <span>Quality</span>
               </span>
               <span className="text-sm font-extrabold text-slate-900">{overallMetrics.qualityPct}%</span>
             </div>
+            <div className="text-[10px] text-emerald-700 font-medium">100% — Pre-QC Assumed</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
                 className="bg-emerald-600 h-full rounded-full transition-all duration-300"
@@ -1803,6 +1837,42 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               <span className="text-slate-500">Rework Quantity:</span>
               <span className="font-mono font-bold text-amber-600">
                 {overallMetrics.totalRework.toLocaleString()} pcs
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* CARD 5: Plan Achievement & Pre-QC */}
+        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+              <span className="flex items-center gap-1.5">
+                <Target className="w-3.5 h-3.5 text-purple-600" />
+                <span>Plan Achievement</span>
+              </span>
+              <span className="text-sm font-extrabold text-slate-900">{overallMetrics.planAchievementPct}%</span>
+            </div>
+            <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
+              <div
+                className="bg-purple-600 h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.min(100, overallMetrics.planAchievementPct)}%` }}
+              />
+            </div>
+          </div>
+          <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Actual / Std:</span>
+              <span className="font-mono font-bold text-slate-800">
+                {overallMetrics.totalActual.toLocaleString()} / {overallMetrics.totalStd.toLocaleString()}
+              </span>
+            </div>
+            <div className="flex justify-between items-baseline pt-1 border-t border-slate-100">
+              <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                <Package className="w-3 h-3" />
+                <span>Pre-QC Prod:</span>
+              </span>
+              <span className="font-mono font-bold text-emerald-700">
+                {totalFinishedProduction.toLocaleString()} pcs
               </span>
             </div>
           </div>
@@ -2068,11 +2138,27 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             </span>
                           </div>
                           <div className="text-right pl-2 border-l border-slate-200">
+                            <span className="text-[10px] text-slate-500 uppercase block">
+                              Avail · Prod · Qual
+                            </span>
+                            <span
+                              className="font-mono text-[11px] font-semibold text-slate-700"
+                              title="Availability % · Productivity % (Excl. BD+Power) · Quality % (100% Assumed)"
+                            >
+                              {prod.metrics.availabilityPct}% ·{" "}
+                              {prod.metrics.productivityPctDisplay !== null
+                                ? `${prod.metrics.productivityPctDisplay}%`
+                                : "–"}{" "}
+                              · {prod.metrics.qualityPct}%
+                            </span>
+                          </div>
+                          <div className="text-right pl-2 border-l border-slate-200">
                             <span className="text-[10px] text-slate-500 uppercase block">Machine OEE</span>
                             <span
                               className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
                                 prod.metrics.oeePct
                               )}`}
+                              title="OEE = Availability × Productivity × Quality (100%)"
                             >
                               {prod.metrics.oeePct}%
                             </span>
@@ -2128,6 +2214,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-right">OT (m)</th>
                                     <th className="px-3 py-2 text-right">BD (m)</th>
                                     <th className="px-3 py-2 text-right">Avail %</th>
+                                    <th
+                                      className="px-3 py-2 text-right"
+                                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                    >
+                                      Prod %
+                                    </th>
                                     <th className="px-3 py-2 text-right">Qual %</th>
                                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                                     <th className="px-3 py-2 text-center">Jump</th>
@@ -2136,7 +2228,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                 <tbody>
                                   {prod.categoryGroups.length === 0 ? (
                                     <tr>
-                                      <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic font-sans">
+                                      <td colSpan={14} className="px-3 py-4 text-center text-slate-400 italic font-sans">
                                         No machine runs recorded for this item.
                                       </td>
                                     </tr>
@@ -2191,6 +2283,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                           </td>
                                           <td className="px-3 py-2 text-right font-mono text-slate-700">
                                             {group.availabilityPct}%
+                                          </td>
+                                          <td
+                                            className="px-3 py-2 text-right font-mono tabular-nums"
+                                            title={buildProductivityTooltip(group.actualOutput, group.metrics)}
+                                          >
+                                            {renderProdBadge(group.productivityPct)}
                                           </td>
                                           <td className="px-3 py-2 text-right font-mono text-slate-700">
                                             {group.qualityPct}%
@@ -2278,6 +2376,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             <td className="px-3 py-2 text-right font-mono text-slate-700">
                                               {m.availabilityPct}%
                                             </td>
+                                            <td
+                                              className="px-3 py-2 text-right font-mono tabular-nums"
+                                              title={buildProductivityTooltip(m.actualOutput, m.metrics)}
+                                            >
+                                              {renderProdBadge(m.productivityPct)}
+                                            </td>
                                             <td className="px-3 py-2 text-right font-mono text-slate-700">
                                               {m.qualityPct}%
                                             </td>
@@ -2319,6 +2423,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-right">Rework</th>
                                     <th className="px-3 py-2 text-right">BD (m)</th>
                                     <th className="px-3 py-2 text-right">Avail %</th>
+                                    <th
+                                      className="px-3 py-2 text-right"
+                                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                    >
+                                      Prod %
+                                    </th>
                                     <th className="px-3 py-2 text-right">Qual %</th>
                                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                                     <th className="px-3 py-2 text-right font-bold text-sky-300">Op Combined Prod</th>
@@ -2328,7 +2438,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                 <tbody>
                                   {prod.operationGroups.length === 0 ? (
                                     <tr>
-                                      <td colSpan={12} className="px-3 py-4 text-center text-slate-400 italic font-sans">
+                                      <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic font-sans">
                                         No machine operations recorded for this item.
                                       </td>
                                     </tr>
@@ -2435,6 +2545,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             {m.availabilityPct}%
                                           </td>
 
+                                          {/* Prod % */}
+                                          <td
+                                            className="px-3 py-2 text-right font-mono tabular-nums"
+                                            title={buildProductivityTooltip(m.actualOutput, m.metrics)}
+                                          >
+                                            {renderProdBadge(m.productivityPct)}
+                                          </td>
+
                                           {/* Qual % */}
                                           <td className="px-3 py-2 text-right font-mono text-slate-700">
                                             {m.qualityPct}%
@@ -2471,6 +2589,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                   className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-extrabold border ${getOeeBadgeClass(
                                                     group.combinedOeePct
                                                   )}`}
+                                                  title={`Op A: ${group.combinedAvailabilityPct}% · P: ${group.combinedProductivityPct !== null ? `${group.combinedProductivityPct}%` : "–"} · Q: ${group.combinedQualityPct}%`}
                                                 >
                                                   Op OEE: {group.combinedOeePct}%
                                                 </span>
@@ -2509,6 +2628,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-right">Good</th>
                                     <th className="px-3 py-2 text-right">Downtime</th>
                                     <th className="px-3 py-2 text-right">Avail %</th>
+                                    <th
+                                      className="px-3 py-2 text-right"
+                                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                    >
+                                      Prod %
+                                    </th>
                                     <th className="px-3 py-2 text-right">Qual %</th>
                                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                                     <th className="px-3 py-2 text-center">Jump</th>
@@ -2563,6 +2688,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       <td className="px-3 py-2 text-right text-emerald-700 font-bold">{m.goodOutput}</td>
                                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{m.breakdownMinutes}m</td>
                                       <td className="px-3 py-2 text-right text-slate-700">{m.metrics.availabilityPct}%</td>
+                                      <td
+                                        className="px-3 py-2 text-right tabular-nums"
+                                        title={buildProductivityTooltip(m.actualOutput, m.metrics)}
+                                      >
+                                        {renderProdBadge(m.metrics.productivityPctDisplay)}
+                                      </td>
                                       <td className="px-3 py-2 text-right text-slate-700">{m.metrics.qualityPct}%</td>
                                       <td className="px-3 py-2 text-right font-black">
                                         <span
@@ -2636,6 +2767,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
                     <th className="px-3 py-2.5 text-right">Availability</th>
+                    <th
+                      className="px-3 py-2.5 text-right"
+                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                    >
+                      Productivity
+                    </th>
                     <th className="px-3 py-2.5 text-right">Quality</th>
                     <th className="px-3 py-2.5 text-right font-black">Line OEE</th>
                   </tr>
@@ -2669,6 +2806,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <td className="px-3 py-2 text-right text-amber-600">{l.metrics.totalRework.toLocaleString()}</td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{l.metrics.downtimeMinutes}m</td>
                       <td className="px-3 py-2 text-right text-slate-700">{l.metrics.availabilityPct}%</td>
+                      <td
+                        className="px-3 py-2 text-right tabular-nums"
+                        title={buildProductivityTooltip(l.metrics.totalActual, l.metrics)}
+                      >
+                        {renderProdBadge(l.metrics.productivityPctDisplay)}
+                      </td>
                       <td className="px-3 py-2 text-right text-slate-700">{l.metrics.qualityPct}%</td>
                       <td className="px-3 py-2 text-right">
                         <span
@@ -2745,6 +2888,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
                     <th className="px-3 py-2.5 text-right">Availability</th>
+                    <th
+                      className="px-3 py-2.5 text-right"
+                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                    >
+                      Productivity
+                    </th>
                     <th className="px-3 py-2.5 text-right">Quality</th>
                     <th className="px-3 py-2.5 text-right font-black">Shift OEE</th>
                   </tr>
@@ -2792,6 +2941,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           <td className="px-3 py-2 text-right text-amber-600">{s.metrics.totalRework.toLocaleString()}</td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{s.metrics.downtimeMinutes}m</td>
                           <td className="px-3 py-2 text-right text-slate-700">{s.metrics.availabilityPct}%</td>
+                          <td
+                            className="px-3 py-2 text-right tabular-nums"
+                            title={buildProductivityTooltip(s.metrics.totalActual, s.metrics)}
+                          >
+                            {renderProdBadge(s.metrics.productivityPctDisplay)}
+                          </td>
                           <td className="px-3 py-2 text-right text-slate-700">{s.metrics.qualityPct}%</td>
                           <td className="px-3 py-2 text-right">
                             <span
@@ -2806,7 +2961,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={11} className="p-0 border-b border-slate-200 font-sans">
+                            <td colSpan={12} className="p-0 border-b border-slate-200 font-sans">
                               <div className="p-3 space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-800">
@@ -2832,6 +2987,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2 text-right">Rework</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
                                         <th className="px-3 py-2 text-right">Avail %</th>
+                                        <th
+                                          className="px-3 py-2 text-right"
+                                          title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                        >
+                                          Prod %
+                                        </th>
                                         <th className="px-3 py-2 text-right">Qual %</th>
                                         <th className="px-3 py-2 text-right font-black">OEE %</th>
                                         <th className="px-3 py-2 text-center">Actions</th>
@@ -2840,7 +3001,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <tbody className="divide-y divide-slate-200">
                                       {s.dailyEntries.length === 0 ? (
                                         <tr>
-                                          <td colSpan={12} className="px-3 py-4 text-center text-slate-400 italic">
+                                          <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic">
                                             No daily shift records found for this shift.
                                           </td>
                                         </tr>
@@ -2895,6 +3056,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             </td>
                                             <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
                                               {entry.availabilityPct}%
+                                            </td>
+                                            <td
+                                              className="px-3 py-2 text-right font-mono tabular-nums"
+                                              title={buildProductivityTooltip(entry.machineOpsActual, entry.metrics)}
+                                            >
+                                              {renderProdBadge(entry.productivityPct)}
                                             </td>
                                             <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
                                               {entry.qualityPct}%
@@ -3047,6 +3214,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
                     <th className="px-3 py-2.5 text-right">Avail %</th>
+                    <th
+                      className="px-3 py-2.5 text-right"
+                      title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                    >
+                      Prod %
+                    </th>
                     <th className="px-3 py-2.5 text-right">Qual %</th>
                     <th className="px-3 py-2.5 text-right font-black">Period OEE</th>
                   </tr>
@@ -3118,6 +3291,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           <td className="px-3 py-2 text-right text-amber-600">{p.metrics.totalRework.toLocaleString()}</td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{p.metrics.downtimeMinutes}m</td>
                           <td className="px-3 py-2 text-right text-slate-700">{p.metrics.availabilityPct}%</td>
+                          <td
+                            className="px-3 py-2 text-right tabular-nums"
+                            title={buildProductivityTooltip(p.metrics.totalActual, p.metrics)}
+                          >
+                            {renderProdBadge(p.metrics.productivityPctDisplay)}
+                          </td>
                           <td className="px-3 py-2 text-right text-slate-700">{p.metrics.qualityPct}%</td>
                           <td className="px-3 py-2 text-right">
                             <span
@@ -3132,7 +3311,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={11} className="p-0 border-b border-slate-200 font-sans">
+                            <td colSpan={12} className="p-0 border-b border-slate-200 font-sans">
                               <div className="p-3 space-y-2.5">
                                 {/* Mini Header Strip */}
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3193,6 +3372,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2 text-right">Rework</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
                                         <th className="px-3 py-2 text-right">Avail %</th>
+                                        <th
+                                          className="px-3 py-2 text-right"
+                                          title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
+                                        >
+                                          Prod %
+                                        </th>
                                         <th className="px-3 py-2 text-right">Qual %</th>
                                         <th className="px-3 py-2 text-right font-black">OEE %</th>
                                         <th className="px-3 py-2 text-center">Action</th>
@@ -3202,7 +3387,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       {p.itemShiftBreakdown.length === 0 ? (
                                         <tr>
                                           <td
-                                            colSpan={11}
+                                            colSpan={12}
                                             className="px-3 py-4 text-center text-slate-400 italic"
                                           >
                                             No item-level production or machine logs recorded for this date.
@@ -3324,6 +3509,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                               <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
                                                 {shiftRow.machineRunsCount > 0
                                                   ? `${shiftRow.availabilityPct}%`
+                                                  : "—"}
+                                              </td>
+
+                                              <td
+                                                className="px-3 py-2 text-right font-mono tabular-nums"
+                                                title={
+                                                  shiftRow.machineRunsCount > 0
+                                                    ? buildProductivityTooltip(shiftRow.machineOpsActual, shiftRow.metrics)
+                                                    : undefined
+                                                }
+                                              >
+                                                {shiftRow.machineRunsCount > 0
+                                                  ? renderProdBadge(shiftRow.productivityPct)
                                                   : "—"}
                                               </td>
 
@@ -3471,6 +3669,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     className="bg-slate-50 border border-slate-200 rounded px-2 py-1 font-semibold text-slate-800"
                   >
                     <option value="oee">OEE %</option>
+                    <option value="productivity">Productivity %</option>
                     <option value="actual">Actual Output</option>
                     <option value="downtime">Downtime Minutes</option>
                     <option value="name">Machine Name</option>
@@ -3819,6 +4018,18 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th className="px-3 py-2.5 text-right">Rework</th>
                       <th className="px-3 py-2.5 text-right">Downtime</th>
                       <th className="px-3 py-2.5 text-right">Avail %</th>
+                      <th
+                        onClick={() => handleMachineColumnSort("productivity")}
+                        className="px-3 py-2.5 text-right cursor-pointer hover:text-white select-none whitespace-nowrap"
+                        title="Productivity % = Actual / ((Working Mins − Breakdown − Power) / Cycle Time)"
+                      >
+                        Prod %
+                        {machineSortKey === "productivity" && (
+                          <span className="ml-1 text-sky-300">
+                            {machineSortOrder === "asc" ? "↑" : "↓"}
+                          </span>
+                        )}
+                      </th>
                       <th className="px-3 py-2.5 text-right">Qual %</th>
                       <th className="px-3 py-2.5 text-right font-black">Machine OEE</th>
                       <th className="px-3 py-2.5 text-center">Jump</th>
@@ -3827,7 +4038,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {groupedMachineMatrix.length === 0 ? (
                       <tr>
-                        <td colSpan={12} className="px-3 py-8 text-center text-slate-500 font-sans italic">
+                        <td colSpan={13} className="px-3 py-8 text-center text-slate-500 font-sans italic">
                           No machine logs found for current filters.
                         </td>
                       </tr>
@@ -3882,6 +4093,25 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               </td>
                               <td className="px-3 py-2 text-right text-slate-700">
                                 {group.metrics.availabilityPct}%
+                              </td>
+                              <td
+                                className="px-3 py-2 text-right tabular-nums"
+                                title={buildProductivityTooltip(
+                                  group.metrics.totalActual,
+                                  group.productivity
+                                )}
+                              >
+                                {group.productivityPct === null ? (
+                                  <span className="text-slate-300 font-normal">–</span>
+                                ) : (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold border ${getProductivityBadgeClass(
+                                      group.productivityPct
+                                    )}`}
+                                  >
+                                    {group.productivityPct}%
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3 py-2 text-right text-slate-700">
                                 {group.metrics.qualityPct}%
@@ -3966,6 +4196,25 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               <td className="px-3 py-2 text-right text-slate-700">
                                 {m.metrics.availabilityPct}%
                               </td>
+                              <td
+                                className="px-3 py-2 text-right tabular-nums"
+                                title={buildProductivityTooltip(
+                                  m.metrics.totalActual,
+                                  m.productivity
+                                )}
+                              >
+                                {m.productivityPct === null ? (
+                                  <span className="text-slate-300 font-normal">–</span>
+                                ) : (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold border ${getProductivityBadgeClass(
+                                      m.productivityPct
+                                    )}`}
+                                  >
+                                    {m.productivityPct}%
+                                  </span>
+                                )}
+                              </td>
                               <td className="px-3 py-2 text-right text-slate-700">
                                 {m.metrics.qualityPct}%
                               </td>
@@ -3996,6 +4245,76 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       ))
                     )}
                   </tbody>
+                  {groupedMachineMatrix.length > 0 && (
+                    <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold text-slate-900 sticky bottom-0 z-10">
+                      <tr>
+                        <td colSpan={3} className="px-3 py-2.5 font-sans font-extrabold text-slate-900">
+                          GRAND TOTALS (
+                          {machineGroupBy !== "none"
+                            ? `${groupedMachineMatrix.length} Groups · `
+                            : ""}
+                          {groupedMachineMatrix.reduce((acc, g) => acc + g.machines.length, 0)} Machines)
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                          {overallMetrics.totalStd.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-black text-slate-900 tabular-nums">
+                          {overallMetrics.totalActual.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                          {overallMetrics.goodOutput.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-amber-700 tabular-nums">
+                          {overallMetrics.totalRework.toLocaleString()}
+                        </td>
+                        <td className={`px-3 py-2.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                          <button
+                            type="button"
+                            onClick={() => setMachineMatrixView("dt")}
+                            className="inline-flex items-center justify-end font-bold underline decoration-dotted underline-offset-2 hover:decoration-solid hover:text-rose-800 transition-colors cursor-pointer"
+                            title="Switch to View DT (7 breakdown categories)"
+                          >
+                            {overallMetrics.downtimeMinutes}m
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                          {overallMetrics.availabilityPct}%
+                        </td>
+                        <td
+                          className="px-3 py-2.5 text-right tabular-nums"
+                          title={buildProductivityTooltip(
+                            overallMetrics.totalActual,
+                            overallProductivity
+                          )}
+                        >
+                          {overallProductivity.productivityPct === null ? (
+                            <span className="text-slate-400 font-normal">–</span>
+                          ) : (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getProductivityBadgeClass(
+                                overallProductivity.productivityPct
+                              )}`}
+                            >
+                              {overallProductivity.productivityPct}%
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                          {overallMetrics.qualityPct}%
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                              overallMetrics.oeePct
+                            )}`}
+                          >
+                            {overallMetrics.oeePct}%
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5" />
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               )}
             </div>
