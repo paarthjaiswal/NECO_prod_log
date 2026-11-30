@@ -32,6 +32,7 @@ import {
   getDowntimeCategoryByHeader,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
+import { OEE_METRIC_COLORS, getDtCategoryColor } from "@/lib/metricColors";
 import {
   extractCombinedSplitTotals,
   isMergedSplitGroup,
@@ -100,17 +101,36 @@ const thickBorder = (rgb: string = EXCEL_PALETTE.navySlate) => ({
 // ============================================================================
 
 /**
- * Classifies a header name into its semantic column group color:
- * - Identity / Context (#1E293B; #475569 for Remarks)
- * - Production / Output (#1D4ED8)
- * - Rework (#BE123C)
- * - Breakdown / Downtime (#B45309; #92400E for Total BD)
- * - OEE & Quality KPIs (#047857)
+ * Returns semantic header fill & font hex colors for column headers:
+ * - Availability % / Productivity % / Quality %: distinct OEE_METRIC_COLORS tokens
+ * - 7 Breakdown Categories: canonical DT_CATEGORY_COLORS header hex + white text
+ * - Total BD / Downtime: TOTAL_DOWNTIME_THEME crimson + white text
+ * - OEE & Finished QC KPIs: #047857 + white text
  */
-export function getHeaderFill(header: string): string {
+export function getHeaderStyleColors(header: string): { fillRgb: string; fontRgb: string } {
   const norm = (header || "").trim().toLowerCase();
 
-  // 1. OEE & Quality KPIs (#047857)
+  // 0. Individual A / P / Q KPI columns (from lib/metricColors.ts)
+  if (norm === "avail %" || norm === "availability %" || norm === "availability") {
+    return {
+      fillRgb: OEE_METRIC_COLORS.availability.excelFillHex,
+      fontRgb: OEE_METRIC_COLORS.availability.excelTextHex,
+    };
+  }
+  if (norm === "prod %" || norm === "productivity %" || norm === "productivity") {
+    return {
+      fillRgb: OEE_METRIC_COLORS.productivity.excelFillHex,
+      fontRgb: OEE_METRIC_COLORS.productivity.excelTextHex,
+    };
+  }
+  if (norm === "qual %" || norm === "quality %" || norm === "quality") {
+    return {
+      fillRgb: OEE_METRIC_COLORS.quality.excelFillHex,
+      fontRgb: OEE_METRIC_COLORS.quality.excelTextHex,
+    };
+  }
+
+  // 1. OEE & Finished Production KPIs (#047857)
   if (
     norm.includes("oee") ||
     norm.includes("avail") ||
@@ -120,23 +140,17 @@ export function getHeaderFill(header: string): string {
     norm.includes("preqc") ||
     norm.includes("total prod") ||
     norm.includes("qc passed") ||
-    norm === "availability %" ||
-    norm === "quality %" ||
-    norm === "productivity %" ||
-    norm === "prod %" ||
-    norm === "oee %" ||
     norm === "day oee"
   ) {
-    return EXCEL_PALETTE.deepEmerald;
+    return { fillRgb: EXCEL_PALETTE.deepEmerald, fontRgb: EXCEL_PALETTE.white };
   }
 
   // 2. Rework (#BE123C)
   if (norm.includes("rework")) {
-    return EXCEL_PALETTE.deepRose;
+    return { fillRgb: EXCEL_PALETTE.deepRose, fontRgb: EXCEL_PALETTE.white };
   }
 
   // 3. Breakdown / Downtime (Unified Canonical Palette)
-  // Total BD / Total Downtime gets Crimson (#B91C1C)
   if (
     norm.includes("total bd") ||
     norm.includes("total downtime") ||
@@ -146,15 +160,14 @@ export function getHeaderFill(header: string): string {
     norm === "downtime" ||
     norm === "bd mins"
   ) {
-    return TOTAL_DOWNTIME_THEME.excelHeaderHex;
+    return { fillRgb: TOTAL_DOWNTIME_THEME.excelHeaderHex, fontRgb: EXCEL_PALETTE.white };
   }
-  // Individual BD categories get their exact canonical category hex color
-  const dtCategory = getDowntimeCategoryByHeader(header);
-  if (dtCategory) {
-    return dtCategory.excelHeaderHex;
+  const dtColor = getDtCategoryColor(header) || getDowntimeCategoryByHeader(header);
+  if (dtColor) {
+    return { fillRgb: dtColor.excelHeaderHex, fontRgb: EXCEL_PALETTE.white };
   }
   if (norm.startsWith("bd_")) {
-    return EXCEL_PALETTE.warmAmber;
+    return { fillRgb: EXCEL_PALETTE.warmAmber, fontRgb: EXCEL_PALETTE.white };
   }
 
   // 4. Production / Output (#1D4ED8)
@@ -181,16 +194,20 @@ export function getHeaderFill(header: string): string {
     norm.includes("op combined") ||
     norm.includes("machine ops")
   ) {
-    return EXCEL_PALETTE.royalBlue;
+    return { fillRgb: EXCEL_PALETTE.royalBlue, fontRgb: EXCEL_PALETTE.white };
   }
 
   // 5. Remarks (#475569)
   if (norm.includes("remark") || norm.includes("note")) {
-    return EXCEL_PALETTE.mutedSlate;
+    return { fillRgb: EXCEL_PALETTE.mutedSlate, fontRgb: EXCEL_PALETTE.white };
   }
 
   // 6. Identity / Context (#1E293B)
-  return EXCEL_PALETTE.navySlate;
+  return { fillRgb: EXCEL_PALETTE.navySlate, fontRgb: EXCEL_PALETTE.white };
+}
+
+export function getHeaderFill(header: string): string {
+  return getHeaderStyleColors(header).fillRgb;
 }
 
 /**
@@ -398,21 +415,21 @@ export function getDataCellStyle(
 
   // 3. Breakdown category summary badge column (Overview Sheet 1)
   if (norm === "category code") {
-    const dtCategory = getDowntimeCategoryByHeader(String(rawVal ?? ""));
+    const dtCategory = getDtCategoryColor(String(rawVal ?? ""));
     if (dtCategory) {
-      bg = dtCategory.excelCellBgHex;
-      fontColor = dtCategory.excelCellTextHex;
+      bg = dtCategory.excelFillHex;
+      fontColor = dtCategory.excelTextHex;
       bold = true;
     }
   }
 
   // 4. Breakdown category columns (exact canonical tint & text when > 0)
-  const dtCategoryCol = getDowntimeCategoryByHeader(header);
+  const dtCategoryCol = getDtCategoryColor(header);
   if (dtCategoryCol) {
     const num = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal));
     if (!isNaN(num) && num > 0) {
-      bg = dtCategoryCol.excelCellBgHex;
-      fontColor = dtCategoryCol.excelCellTextHex;
+      bg = dtCategoryCol.excelFillHex;
+      fontColor = dtCategoryCol.excelTextHex;
       bold = true;
     }
   }
@@ -436,8 +453,32 @@ export function getDataCellStyle(
     }
   }
 
-  // 5. OEE % & Productivity % traffic-light
-  if (norm.includes("oee") || norm === "productivity %" || norm === "prod %") {
+  // 5B. Distinct A / P / Q Metric Columns (Sky Blue, Violet, Teal)
+  if (norm === "avail %" || norm === "availability %" || norm === "availability") {
+    const clean = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal || "").replace("%", "").trim());
+    if (!isNaN(clean)) {
+      bg = OEE_METRIC_COLORS.availability.excelFillHex;
+      fontColor = OEE_METRIC_COLORS.availability.excelTextHex;
+      bold = true;
+    }
+  } else if (norm === "prod %" || norm === "productivity %" || norm === "productivity") {
+    const clean = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal || "").replace("%", "").trim());
+    if (!isNaN(clean)) {
+      bg = OEE_METRIC_COLORS.productivity.excelFillHex;
+      fontColor = OEE_METRIC_COLORS.productivity.excelTextHex;
+      bold = true;
+    }
+  } else if (norm === "qual %" || norm === "quality %" || norm === "quality") {
+    const clean = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal || "").replace("%", "").trim());
+    if (!isNaN(clean)) {
+      bg = OEE_METRIC_COLORS.quality.excelFillHex;
+      fontColor = OEE_METRIC_COLORS.quality.excelTextHex;
+      bold = true;
+    }
+  }
+
+  // 5C. OEE % traffic-light
+  if (norm.includes("oee")) {
     let pctVal = NaN;
     if (typeof rawVal === "number") {
       pctVal = rawVal;
@@ -841,14 +882,14 @@ export function buildStyledWorksheet(options: StyledWorksheetOptions): XLSX.Work
       }
 
       secHeaders.forEach((h, c) => {
-        const fillRgb = getHeaderFill(h);
+        const { fillRgb, fontRgb } = getHeaderStyleColors(h);
         const addr = XLSX.utils.encode_cell({ r: currRow, c });
         ws[addr] = {
           v: h,
           t: "s",
           s: {
             fill: { fgColor: { rgb: fillRgb } },
-            font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.white } },
+            font: { name: "Calibri", sz: 10, bold: true, color: { rgb: fontRgb } },
             alignment: { vertical: "center", horizontal: "center", wrapText: true },
             border: {
               top: thinBorder("475569"),

@@ -34,6 +34,7 @@ import {
   DOWNTIME_PALETTE,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
+import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 
 interface MachineAnalyticsViewProps {
   machineId: string;
@@ -66,10 +67,8 @@ function getOeeBadgeClass(oee: number): string {
   return "bg-rose-100 text-rose-800 border-rose-300";
 }
 
-function getProductivityBadgeClass(pct: number): string {
-  if (pct >= 85) return "bg-emerald-50 text-emerald-700 border-emerald-200";
-  if (pct >= 65) return "bg-amber-50 text-amber-700 border-amber-200";
-  return "bg-rose-50 text-rose-700 border-rose-200";
+function getProductivityBadgeClass(): string {
+  return OEE_METRIC_COLORS.productivity.badgeClass;
 }
 
 function buildProductivityTitle(
@@ -473,18 +472,22 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         </div>
 
         {/* Availability % */}
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+        <div
+          className={`bg-white p-3 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.availability.cardBorderClass}`}
+        >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
               <span className="flex items-center gap-1">
-                <Clock className="w-3 h-3 text-blue-600" />
+                <Clock className={`w-3 h-3 ${OEE_METRIC_COLORS.availability.iconClass}`} />
                 <span>Availability</span>
               </span>
-              <span className="font-mono text-slate-900 font-extrabold">{overallMetrics.availabilityPct}%</span>
+              <span className={`font-mono font-extrabold ${OEE_METRIC_COLORS.availability.textClass}`}>
+                {overallMetrics.availabilityPct}%
+              </span>
             </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
               <div
-                className="bg-blue-600 h-full rounded-full transition-all duration-300"
+                className={`${OEE_METRIC_COLORS.availability.barClass} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, overallMetrics.availabilityPct)}%` }}
               />
             </div>
@@ -511,16 +514,22 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
 
         {/* Productivity % */}
         <div
-          className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between"
+          className={`bg-white p-3 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.productivity.cardBorderClass}`}
           title={buildProductivityTitle(overallMetrics.totalActual, overallMetrics)}
         >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1">
-                <Cpu className="w-3 h-3 text-indigo-600" />
+                <Cpu className={`w-3 h-3 ${OEE_METRIC_COLORS.productivity.iconClass}`} />
                 <span>Productivity</span>
               </span>
-              <span className="font-mono text-slate-900 font-extrabold">
+              <span
+                className={`font-mono font-extrabold ${
+                  overallMetrics.productivityPctDisplay !== null
+                    ? OEE_METRIC_COLORS.productivity.textClass
+                    : "text-slate-400"
+                }`}
+              >
                 {overallMetrics.productivityPctDisplay !== null
                   ? `${overallMetrics.productivityPctDisplay}%`
                   : "–"}
@@ -529,7 +538,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
             <div className="text-[10px] text-slate-400">Excl. Break Down + Power</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
               <div
-                className="bg-indigo-600 h-full rounded-full transition-all duration-300"
+                className={`${OEE_METRIC_COLORS.productivity.barClass} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, overallMetrics.productivityPct)}%` }}
               />
             </div>
@@ -547,19 +556,25 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         </div>
 
         {/* Quality % */}
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+        <div
+          className={`bg-white p-3 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
+        >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1">
-                <Package className="w-3 h-3 text-emerald-600" />
+                <Package className={`w-3 h-3 ${OEE_METRIC_COLORS.quality.iconClass}`} />
                 <span>Quality</span>
               </span>
-              <span className="font-mono text-slate-900 font-extrabold">{overallMetrics.qualityPct}%</span>
+              <span className={`font-mono font-extrabold ${OEE_METRIC_COLORS.quality.textClass}`}>
+                {overallMetrics.qualityPct}%
+              </span>
             </div>
-            <div className="text-[10px] text-emerald-700 font-medium">100% — Pre-QC Assumed</div>
+            <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
+              100% — Pre-QC Assumed
+            </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
               <div
-                className="bg-emerald-600 h-full rounded-full transition-all duration-300"
+                className={`${OEE_METRIC_COLORS.quality.barClass} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, overallMetrics.qualityPct)}%` }}
               />
             </div>
@@ -823,14 +838,22 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                   <th className="px-3 py-2 text-right">Rework</th>
                   <th className="px-3 py-2 text-right">Good Output</th>
                   <th className="px-3 py-2 text-right">Downtime</th>
-                  <th className="px-3 py-2 text-right">Avail %</th>
                   <th
-                    className="px-3 py-2 text-right"
+                    className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                  >
+                    Avail %
+                  </th>
+                  <th
+                    className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                     title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                   >
                     Prod %
                   </th>
-                  <th className="px-3 py-2 text-right">Qual %</th>
+                  <th
+                    className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                  >
+                    Qual %
+                  </th>
                   <th className="px-3 py-2 text-right font-black">OEE %</th>
                 </tr>
               </thead>
@@ -851,7 +874,9 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <td className="px-3 py-2 text-right text-amber-600">{op.rework}</td>
                     <td className="px-3 py-2 text-right font-bold text-emerald-700">{op.goodOutput}</td>
                     <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{op.downtimeMinutes}m</td>
-                    <td className="px-3 py-2 text-right text-slate-700">{op.availabilityPct}%</td>
+                    <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                      {op.availabilityPct}%
+                    </td>
                     <td
                       className="px-3 py-2 text-right tabular-nums"
                       title={buildProductivityTitle(op.actualOutput, op.metrics)}
@@ -860,15 +885,15 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                         <span className="text-slate-300 font-normal">–</span>
                       ) : (
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${getProductivityBadgeClass(
-                            op.productivityPct
-                          )}`}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${getProductivityBadgeClass()}`}
                         >
                           {op.productivityPct}%
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-right text-slate-700">{op.qualityPct}%</td>
+                    <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                      {op.qualityPct}%
+                    </td>
                     <td className="px-3 py-2 text-right font-black">
                       <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-black border ${getOeeBadgeClass(
@@ -946,14 +971,22 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <th className="px-3 py-2 text-right">Actual / Std</th>
                     <th className="px-3 py-2 text-right">Rework</th>
                     <th className="px-3 py-2 text-right">BD Mins</th>
-                    <th className="px-3 py-2 text-right">Avail %</th>
                     <th
-                      className="px-3 py-2 text-right"
+                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                    >
+                      Avail %
+                    </th>
+                    <th
+                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                     >
                       Prod %
                     </th>
-                    <th className="px-3 py-2 text-right">Qual %</th>
+                    <th
+                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                    >
+                      Qual %
+                    </th>
                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                   </tr>
                 </thead>
@@ -1076,7 +1109,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                         </td>
 
                         {/* 7. Avail % */}
-                        <td className="px-3 py-2 text-right text-slate-700">
+                        <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                           {d.availabilityPct}%
                         </td>
 
@@ -1091,9 +1124,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                             <span className="text-slate-300 font-normal">–</span>
                           ) : (
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${getProductivityBadgeClass(
-                                d.productivityPct
-                              )}`}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${getProductivityBadgeClass()}`}
                             >
                               {d.productivityPct}%
                             </span>
@@ -1101,7 +1132,11 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                         </td>
 
                         {/* 9. Qual % */}
-                        <td className="px-3 py-2 text-right text-slate-700">
+                        <td
+                          className={`px-3 py-2 text-right ${
+                            d.isDowntimeOnly ? "text-slate-400" : OEE_METRIC_COLORS.quality.cellClass
+                          }`}
+                        >
                           {d.isDowntimeOnly ? "—" : `${d.qualityPct}%`}
                         </td>
 
@@ -1148,14 +1183,22 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <th className="px-3 py-2 text-right">Actual</th>
                     <th className="px-3 py-2 text-right">Rework</th>
                     <th className="px-3 py-2 text-right">Downtime</th>
-                    <th className="px-3 py-2 text-right">Avail %</th>
                     <th
-                      className="px-3 py-2 text-right"
+                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                    >
+                      Avail %
+                    </th>
+                    <th
+                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                     >
                       Prod %
                     </th>
-                    <th className="px-3 py-2 text-right">Qual %</th>
+                    <th
+                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                    >
+                      Qual %
+                    </th>
                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                     <th className="px-3 py-2">Remarks</th>
                     <th className="px-3 py-2 text-center">Action</th>
@@ -1191,7 +1234,9 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                       <td className="px-3 py-2 text-right font-bold text-slate-950">{row.actualOutput}</td>
                       <td className="px-3 py-2 text-right text-amber-600">{row.rework}</td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{row.totalBdMinutes}m</td>
-                      <td className="px-3 py-2 text-right text-slate-700">{row.availabilityPct}%</td>
+                      <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                        {row.availabilityPct}%
+                      </td>
                       <td
                         className="px-3 py-2 text-right tabular-nums"
                         title={buildProductivityTitle(row.actualOutput, row.metrics)}
@@ -1200,15 +1245,15 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                           <span className="text-slate-300 font-normal">–</span>
                         ) : (
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${getProductivityBadgeClass(
-                              row.productivityPct
-                            )}`}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${getProductivityBadgeClass()}`}
                           >
                             {row.productivityPct}%
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-right text-slate-700">{row.qualityPct}%</td>
+                      <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                        {row.qualityPct}%
+                      </td>
                       <td className="px-3 py-2 text-right">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-black border ${getOeeBadgeClass(

@@ -1244,6 +1244,49 @@ export default function DashboardClient({
     );
   };
 
+  const handleSaveKioskShiftProduction = async (
+    totalsToSave: ShiftItemProductionRow[]
+  ) => {
+    if (isShiftLocked) {
+      alert("Shift is locked — changes cannot be saved.");
+      return;
+    }
+
+    const sanitizedTotals: ShiftItemProductionRow[] = (totalsToSave || []).map((t) => ({
+      ...t,
+      date: selectedDate || t.date,
+      shift: selectedShift || t.shift,
+      line: selectedLine || t.line,
+    }));
+
+    const totalPcs = sanitizedTotals.reduce(
+      (sum, r) => sum + (Number(r.totalProduction) || 0),
+      0
+    );
+
+    await runWithFeedback(
+      async () => {
+        const result = await saveShiftItemProduction(
+          selectedDate,
+          selectedShift,
+          selectedLine,
+          sanitizedTotals
+        );
+        if (result?.success) {
+          setShiftItemTotals(sanitizedTotals);
+          return result;
+        }
+        throw new Error("Could not save shift production.");
+      },
+      {
+        loadingMessage: "Saving Shift Production (Pre-QC)...",
+        successTitle: "Shift Production Saved",
+        successDetail: `${selectedLine} • ${selectedShift} Pre-QC synced (${totalPcs.toLocaleString()} pcs)`,
+        errorTitle: "Could Not Save Shift Production",
+      }
+    );
+  };
+
   const handleRefreshMasterData = async () => {
     await runWithFeedback(
       async () => {
@@ -1477,6 +1520,9 @@ export default function DashboardClient({
             }}
             onSaveMachine={handleSaveSingleKioskRow}
             onSaveMachineRuns={handleSaveMachineRuns}
+            shiftItemTotals={shiftItemTotals}
+            onShiftItemTotalsChange={setShiftItemTotals}
+            onSaveShiftItemProduction={handleSaveKioskShiftProduction}
             onRefreshMasterData={handleRefreshMasterData}
             onRowsChange={handleRowsChange}
             isSaving={isPending}

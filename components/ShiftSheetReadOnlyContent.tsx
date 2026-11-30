@@ -14,6 +14,7 @@ import {
   DOWNTIME_PALETTE,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
+import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import {
   extractCombinedSplitTotals,
   isMergedSplitGroup,
@@ -556,9 +557,24 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
           </span>
         </td>
         <td className="px-2 py-2 text-[10px] text-slate-600 font-normal">
-          Plan: {metrics.planAchievementPct}% · A: {metrics.availabilityPct}% · P:{" "}
-          {metrics.productivityPctDisplay !== null ? `${metrics.productivityPctDisplay}%` : "–"} · Q:{" "}
-          {metrics.qualityPct}%
+          Plan: {metrics.planAchievementPct}% ·{" "}
+          <span className={`font-semibold ${OEE_METRIC_COLORS.availability.textClass}`}>
+            A: {metrics.availabilityPct}%
+          </span>{" "}
+          ·{" "}
+          <span
+            className={`font-semibold ${
+              metrics.productivityPctDisplay !== null
+                ? OEE_METRIC_COLORS.productivity.textClass
+                : "text-slate-400"
+            }`}
+          >
+            P: {metrics.productivityPctDisplay !== null ? `${metrics.productivityPctDisplay}%` : "–"}
+          </span>{" "}
+          ·{" "}
+          <span className={`font-semibold ${OEE_METRIC_COLORS.quality.textClass}`}>
+            Q: {metrics.qualityPct}%
+          </span>
         </td>
       </tr>
     );
@@ -649,14 +665,24 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
               {totalsMetrics.oeePct}%
             </span>
             <span
-              className="text-[10px] text-slate-600 font-mono"
+              className="text-[10px] font-mono inline-flex items-center gap-1 flex-wrap"
               title="Availability % | Productivity % (Excl. BD+Power) | Quality % (100% Assumed)"
             >
-              A:{totalsMetrics.availabilityPct}% · P:
-              {totalsMetrics.productivityPctDisplay !== null
-                ? `${totalsMetrics.productivityPctDisplay}%`
-                : "–"}{" "}
-              · Q:{totalsMetrics.qualityPct}%
+              <span className={`px-1 py-0.2 rounded border font-bold ${OEE_METRIC_COLORS.availability.badgeClass}`}>
+                A:{totalsMetrics.availabilityPct}%
+              </span>
+              <span
+                className={`px-1 py-0.2 rounded border font-bold ${
+                  totalsMetrics.productivityPctDisplay !== null
+                    ? OEE_METRIC_COLORS.productivity.badgeClass
+                    : "bg-slate-100 text-slate-400 border-slate-200"
+                }`}
+              >
+                P:{totalsMetrics.productivityPctDisplay !== null ? `${totalsMetrics.productivityPctDisplay}%` : "–"}
+              </span>
+              <span className={`px-1 py-0.2 rounded border font-bold ${OEE_METRIC_COLORS.quality.badgeClass}`}>
+                Q:{totalsMetrics.qualityPct}%
+              </span>
             </span>
           </div>
         </div>

@@ -63,6 +63,12 @@ import {
   DOWNTIME_PALETTE,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
+import {
+  DT_CATEGORY_COLORS,
+  DtCategoryKey,
+  OEE_METRIC_COLORS,
+  getDtCategoryColor,
+} from "@/lib/metricColors";
 
 interface AnalyticsPreviewProps {
   rows: MachineShiftRow[];
@@ -93,16 +99,16 @@ type MachineSortKey =
   | "bdMisc";
 
 const MACHINE_DT_CATEGORIES: ReadonlyArray<{
-  key: "bdNoDisc" | "bdChange" | "bdPower" | "bdOperator" | "bdMachine" | "bdFixProg" | "bdMisc";
+  key: DtCategoryKey;
   label: string;
 }> = [
-  { key: "bdNoDisc", label: "NO/DISC" },
-  { key: "bdChange", label: "CHANGE" },
-  { key: "bdPower", label: "POWER" },
-  { key: "bdOperator", label: "OPERATOR" },
-  { key: "bdMachine", label: "BREAK DOWN" },
-  { key: "bdFixProg", label: "FIX/PROG" },
-  { key: "bdMisc", label: "MISC." },
+  { key: "bdNoDisc", label: DT_CATEGORY_COLORS.bdNoDisc.shortLabel },
+  { key: "bdChange", label: DT_CATEGORY_COLORS.bdChange.shortLabel },
+  { key: "bdPower", label: DT_CATEGORY_COLORS.bdPower.shortLabel },
+  { key: "bdOperator", label: DT_CATEGORY_COLORS.bdOperator.shortLabel },
+  { key: "bdMachine", label: DT_CATEGORY_COLORS.bdMachine.shortLabel },
+  { key: "bdFixProg", label: DT_CATEGORY_COLORS.bdFixProg.shortLabel },
+  { key: "bdMisc", label: DT_CATEGORY_COLORS.bdMisc.shortLabel },
 ];
 
 function formatDtMinutes(val: number): string {
@@ -117,10 +123,8 @@ function getBdPctBadgeClass(bdPct: number): string {
   return "bg-emerald-50 text-emerald-700 border-emerald-200";
 }
 
-function getProductivityBadgeClass(pct: number): string {
-  if (pct >= 85) return "bg-emerald-50 text-emerald-700 border-emerald-200";
-  if (pct >= 65) return "bg-amber-50 text-amber-700 border-amber-200";
-  return "bg-rose-50 text-rose-700 border-rose-200";
+function getProductivityBadgeClass(): string {
+  return OEE_METRIC_COLORS.productivity.badgeClass;
 }
 
 function buildProductivityTooltip(
@@ -139,9 +143,7 @@ function renderProdBadge(pct: number | null, boldClass = "font-bold") {
   }
   return (
     <span
-      className={`px-1.5 py-0.5 rounded text-[11px] ${boldClass} border ${getProductivityBadgeClass(
-        pct
-      )}`}
+      className={`px-1.5 py-0.5 rounded text-[11px] ${boldClass} border ${getProductivityBadgeClass()}`}
     >
       {pct}%
     </span>
@@ -1727,18 +1729,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         </div>
 
         {/* CARD 2: Availability */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+        <div
+          className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.availability.cardBorderClass}`}
+        >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
               <span className="flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-blue-600" />
+                <Clock className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.availability.iconClass}`} />
                 <span>Availability</span>
               </span>
-              <span className="text-sm font-extrabold text-slate-900">{overallMetrics.availabilityPct}%</span>
+              <span className={`text-sm font-extrabold ${OEE_METRIC_COLORS.availability.textClass}`}>
+                {overallMetrics.availabilityPct}%
+              </span>
             </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
-                className="bg-blue-600 h-full rounded-full transition-all duration-300"
+                className={`${OEE_METRIC_COLORS.availability.barClass} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, overallMetrics.availabilityPct)}%` }}
               />
             </div>
@@ -1769,16 +1775,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
         {/* CARD 3: Productivity % */}
         <div
-          className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between"
+          className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.productivity.cardBorderClass}`}
           title={buildProductivityTooltip(overallMetrics.totalActual, overallMetrics)}
         >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-indigo-600" />
+                <Cpu className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.productivity.iconClass}`} />
                 <span>Productivity</span>
               </span>
-              <span className="text-sm font-extrabold text-slate-900">
+              <span
+                className={`text-sm font-extrabold ${
+                  overallMetrics.productivityPctDisplay !== null
+                    ? OEE_METRIC_COLORS.productivity.textClass
+                    : "text-slate-400"
+                }`}
+              >
                 {overallMetrics.productivityPctDisplay !== null
                   ? `${overallMetrics.productivityPctDisplay}%`
                   : "–"}
@@ -1787,7 +1799,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             <div className="text-[10px] text-slate-400">Excl. Break Down + Power</div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
-                className="bg-indigo-600 h-full rounded-full transition-all duration-300"
+                className={`${OEE_METRIC_COLORS.productivity.barClass} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, overallMetrics.productivityPct)}%` }}
               />
             </div>
@@ -1809,19 +1821,25 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         </div>
 
         {/* CARD 4: Quality */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+        <div
+          className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
+        >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
               <span className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <CheckCircle2 className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.quality.iconClass}`} />
                 <span>Quality</span>
               </span>
-              <span className="text-sm font-extrabold text-slate-900">{overallMetrics.qualityPct}%</span>
+              <span className={`text-sm font-extrabold ${OEE_METRIC_COLORS.quality.textClass}`}>
+                {overallMetrics.qualityPct}%
+              </span>
             </div>
-            <div className="text-[10px] text-emerald-700 font-medium">100% — Pre-QC Assumed</div>
+            <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
+              100% — Pre-QC Assumed
+            </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
-                className="bg-emerald-600 h-full rounded-full transition-all duration-300"
+                className={`${OEE_METRIC_COLORS.quality.barClass} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, overallMetrics.qualityPct)}%` }}
               />
             </div>
@@ -2142,14 +2160,28 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               Avail · Prod · Qual
                             </span>
                             <span
-                              className="font-mono text-[11px] font-semibold text-slate-700"
+                              className="font-mono text-[11px] font-semibold inline-flex items-center gap-1"
                               title="Availability % · Productivity % (Excl. BD+Power) · Quality % (100% Assumed)"
                             >
-                              {prod.metrics.availabilityPct}% ·{" "}
-                              {prod.metrics.productivityPctDisplay !== null
-                                ? `${prod.metrics.productivityPctDisplay}%`
-                                : "–"}{" "}
-                              · {prod.metrics.qualityPct}%
+                              <span className={OEE_METRIC_COLORS.availability.textClass}>
+                                {prod.metrics.availabilityPct}%
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span
+                                className={
+                                  prod.metrics.productivityPctDisplay !== null
+                                    ? OEE_METRIC_COLORS.productivity.textClass
+                                    : "text-slate-400"
+                                }
+                              >
+                                {prod.metrics.productivityPctDisplay !== null
+                                  ? `${prod.metrics.productivityPctDisplay}%`
+                                  : "–"}
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span className={OEE_METRIC_COLORS.quality.textClass}>
+                                {prod.metrics.qualityPct}%
+                              </span>
                             </span>
                           </div>
                           <div className="text-right pl-2 border-l border-slate-200">
@@ -2213,14 +2245,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-right">Good</th>
                                     <th className="px-3 py-2 text-right">OT (m)</th>
                                     <th className="px-3 py-2 text-right">BD (m)</th>
-                                    <th className="px-3 py-2 text-right">Avail %</th>
                                     <th
-                                      className="px-3 py-2 text-right"
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                    >
+                                      Avail %
+                                    </th>
+                                    <th
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                                     >
                                       Prod %
                                     </th>
-                                    <th className="px-3 py-2 text-right">Qual %</th>
+                                    <th
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                                    >
+                                      Qual %
+                                    </th>
                                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                                     <th className="px-3 py-2 text-center">Jump</th>
                                   </tr>
@@ -2281,7 +2321,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                           <td className={`px-3 py-2 text-right font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                             {group.downtimeMinutes}m
                                           </td>
-                                          <td className="px-3 py-2 text-right font-mono text-slate-700">
+                                          <td
+                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.availability.cellClass}`}
+                                          >
                                             {group.availabilityPct}%
                                           </td>
                                           <td
@@ -2290,7 +2332,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                           >
                                             {renderProdBadge(group.productivityPct)}
                                           </td>
-                                          <td className="px-3 py-2 text-right font-mono text-slate-700">
+                                          <td
+                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                          >
                                             {group.qualityPct}%
                                           </td>
                                           <td className="px-3 py-2 text-right font-mono font-black">
@@ -2373,7 +2417,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             <td className={`px-3 py-2 text-right font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                               {m.downtimeMinutes}m
                                             </td>
-                                            <td className="px-3 py-2 text-right font-mono text-slate-700">
+                                            <td
+                                              className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.availability.cellClass}`}
+                                            >
                                               {m.availabilityPct}%
                                             </td>
                                             <td
@@ -2382,7 +2428,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             >
                                               {renderProdBadge(m.productivityPct)}
                                             </td>
-                                            <td className="px-3 py-2 text-right font-mono text-slate-700">
+                                            <td
+                                              className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                            >
                                               {m.qualityPct}%
                                             </td>
                                             <td className="px-3 py-2 text-right font-mono font-black">
@@ -2422,14 +2470,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-right">Actual / Target</th>
                                     <th className="px-3 py-2 text-right">Rework</th>
                                     <th className="px-3 py-2 text-right">BD (m)</th>
-                                    <th className="px-3 py-2 text-right">Avail %</th>
                                     <th
-                                      className="px-3 py-2 text-right"
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                    >
+                                      Avail %
+                                    </th>
+                                    <th
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                                     >
                                       Prod %
                                     </th>
-                                    <th className="px-3 py-2 text-right">Qual %</th>
+                                    <th
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                                    >
+                                      Qual %
+                                    </th>
                                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                                     <th className="px-3 py-2 text-right font-bold text-sky-300">Op Combined Prod</th>
                                     <th className="px-3 py-2 text-center">Jump</th>
@@ -2541,7 +2597,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                           </td>
 
                                           {/* Avail % */}
-                                          <td className="px-3 py-2 text-right font-mono text-slate-700">
+                                          <td
+                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.availability.cellClass}`}
+                                          >
                                             {m.availabilityPct}%
                                           </td>
 
@@ -2554,7 +2612,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                           </td>
 
                                           {/* Qual % */}
-                                          <td className="px-3 py-2 text-right font-mono text-slate-700">
+                                          <td
+                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                          >
                                             {m.qualityPct}%
                                           </td>
 
@@ -2627,14 +2687,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-right">Rework</th>
                                     <th className="px-3 py-2 text-right">Good</th>
                                     <th className="px-3 py-2 text-right">Downtime</th>
-                                    <th className="px-3 py-2 text-right">Avail %</th>
                                     <th
-                                      className="px-3 py-2 text-right"
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                    >
+                                      Avail %
+                                    </th>
+                                    <th
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                                     >
                                       Prod %
                                     </th>
-                                    <th className="px-3 py-2 text-right">Qual %</th>
+                                    <th
+                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                                    >
+                                      Qual %
+                                    </th>
                                     <th className="px-3 py-2 text-right font-black">OEE %</th>
                                     <th className="px-3 py-2 text-center">Jump</th>
                                   </tr>
@@ -2687,14 +2755,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       <td className="px-3 py-2 text-right text-amber-600">{m.rework}</td>
                                       <td className="px-3 py-2 text-right text-emerald-700 font-bold">{m.goodOutput}</td>
                                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{m.breakdownMinutes}m</td>
-                                      <td className="px-3 py-2 text-right text-slate-700">{m.metrics.availabilityPct}%</td>
+                                      <td
+                                        className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}
+                                      >
+                                        {m.metrics.availabilityPct}%
+                                      </td>
                                       <td
                                         className="px-3 py-2 text-right tabular-nums"
                                         title={buildProductivityTooltip(m.actualOutput, m.metrics)}
                                       >
                                         {renderProdBadge(m.metrics.productivityPctDisplay)}
                                       </td>
-                                      <td className="px-3 py-2 text-right text-slate-700">{m.metrics.qualityPct}%</td>
+                                      <td
+                                        className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                      >
+                                        {m.metrics.qualityPct}%
+                                      </td>
                                       <td className="px-3 py-2 text-right font-black">
                                         <span
                                           className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getOeeBadgeClass(
@@ -2766,14 +2842,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
                     <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
-                    <th className="px-3 py-2.5 text-right">Availability</th>
                     <th
-                      className="px-3 py-2.5 text-right"
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                    >
+                      Availability
+                    </th>
+                    <th
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                     >
                       Productivity
                     </th>
-                    <th className="px-3 py-2.5 text-right">Quality</th>
+                    <th
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                    >
+                      Quality
+                    </th>
                     <th className="px-3 py-2.5 text-right font-black">Line OEE</th>
                   </tr>
                 </thead>
@@ -2805,14 +2889,18 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       </td>
                       <td className="px-3 py-2 text-right text-amber-600">{l.metrics.totalRework.toLocaleString()}</td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{l.metrics.downtimeMinutes}m</td>
-                      <td className="px-3 py-2 text-right text-slate-700">{l.metrics.availabilityPct}%</td>
+                      <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                        {l.metrics.availabilityPct}%
+                      </td>
                       <td
                         className="px-3 py-2 text-right tabular-nums"
                         title={buildProductivityTooltip(l.metrics.totalActual, l.metrics)}
                       >
                         {renderProdBadge(l.metrics.productivityPctDisplay)}
                       </td>
-                      <td className="px-3 py-2 text-right text-slate-700">{l.metrics.qualityPct}%</td>
+                      <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                        {l.metrics.qualityPct}%
+                      </td>
                       <td className="px-3 py-2 text-right">
                         <span
                           className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
@@ -2887,14 +2975,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
                     <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
-                    <th className="px-3 py-2.5 text-right">Availability</th>
                     <th
-                      className="px-3 py-2.5 text-right"
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                    >
+                      Availability
+                    </th>
+                    <th
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                     >
                       Productivity
                     </th>
-                    <th className="px-3 py-2.5 text-right">Quality</th>
+                    <th
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                    >
+                      Quality
+                    </th>
                     <th className="px-3 py-2.5 text-right font-black">Shift OEE</th>
                   </tr>
                 </thead>
@@ -2940,14 +3036,18 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           </td>
                           <td className="px-3 py-2 text-right text-amber-600">{s.metrics.totalRework.toLocaleString()}</td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{s.metrics.downtimeMinutes}m</td>
-                          <td className="px-3 py-2 text-right text-slate-700">{s.metrics.availabilityPct}%</td>
+                          <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                            {s.metrics.availabilityPct}%
+                          </td>
                           <td
                             className="px-3 py-2 text-right tabular-nums"
                             title={buildProductivityTooltip(s.metrics.totalActual, s.metrics)}
                           >
                             {renderProdBadge(s.metrics.productivityPctDisplay)}
                           </td>
-                          <td className="px-3 py-2 text-right text-slate-700">{s.metrics.qualityPct}%</td>
+                          <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                            {s.metrics.qualityPct}%
+                          </td>
                           <td className="px-3 py-2 text-right">
                             <span
                               className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
@@ -2986,14 +3086,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2 text-right">Plan %</th>
                                         <th className="px-3 py-2 text-right">Rework</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
-                                        <th className="px-3 py-2 text-right">Avail %</th>
                                         <th
-                                          className="px-3 py-2 text-right"
+                                          className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                        >
+                                          Avail %
+                                        </th>
+                                        <th
+                                          className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                                           title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                                         >
                                           Prod %
                                         </th>
-                                        <th className="px-3 py-2 text-right">Qual %</th>
+                                        <th
+                                          className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                                        >
+                                          Qual %
+                                        </th>
                                         <th className="px-3 py-2 text-right font-black">OEE %</th>
                                         <th className="px-3 py-2 text-center">Actions</th>
                                       </tr>
@@ -3054,7 +3162,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             <td className={`px-3 py-2 text-right font-mono tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                               {entry.downtimeMinutes}m
                                             </td>
-                                            <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
+                                            <td
+                                              className={`px-3 py-2 text-right font-mono tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
+                                            >
                                               {entry.availabilityPct}%
                                             </td>
                                             <td
@@ -3063,7 +3173,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             >
                                               {renderProdBadge(entry.productivityPct)}
                                             </td>
-                                            <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
+                                            <td
+                                              className={`px-3 py-2 text-right font-mono tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                            >
                                               {entry.qualityPct}%
                                             </td>
                                             <td className="px-3 py-2 text-right font-mono tabular-nums">
@@ -3213,14 +3325,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
                     <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
-                    <th className="px-3 py-2.5 text-right">Avail %</th>
                     <th
-                      className="px-3 py-2.5 text-right"
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                    >
+                      Avail %
+                    </th>
+                    <th
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                       title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                     >
                       Prod %
                     </th>
-                    <th className="px-3 py-2.5 text-right">Qual %</th>
+                    <th
+                      className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                    >
+                      Qual %
+                    </th>
                     <th className="px-3 py-2.5 text-right font-black">Period OEE</th>
                   </tr>
                 </thead>
@@ -3290,14 +3410,18 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           </td>
                           <td className="px-3 py-2 text-right text-amber-600">{p.metrics.totalRework.toLocaleString()}</td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{p.metrics.downtimeMinutes}m</td>
-                          <td className="px-3 py-2 text-right text-slate-700">{p.metrics.availabilityPct}%</td>
+                          <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                            {p.metrics.availabilityPct}%
+                          </td>
                           <td
                             className="px-3 py-2 text-right tabular-nums"
                             title={buildProductivityTooltip(p.metrics.totalActual, p.metrics)}
                           >
                             {renderProdBadge(p.metrics.productivityPctDisplay)}
                           </td>
-                          <td className="px-3 py-2 text-right text-slate-700">{p.metrics.qualityPct}%</td>
+                          <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                            {p.metrics.qualityPct}%
+                          </td>
                           <td className="px-3 py-2 text-right">
                             <span
                               className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
@@ -3371,14 +3495,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
                                         <th className="px-3 py-2 text-right">Rework</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
-                                        <th className="px-3 py-2 text-right">Avail %</th>
                                         <th
-                                          className="px-3 py-2 text-right"
+                                          className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                        >
+                                          Avail %
+                                        </th>
+                                        <th
+                                          className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                                           title="Productivity % = (Actual × CT) / (Working Mins − Breakdown − Power)"
                                         >
                                           Prod %
                                         </th>
-                                        <th className="px-3 py-2 text-right">Qual %</th>
+                                        <th
+                                          className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                                        >
+                                          Qual %
+                                        </th>
                                         <th className="px-3 py-2 text-right font-black">OEE %</th>
                                         <th className="px-3 py-2 text-center">Action</th>
                                       </tr>
@@ -3506,7 +3638,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                   : "—"}
                                               </td>
 
-                                              <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
+                                              <td
+                                                className={`px-3 py-2 text-right font-mono tabular-nums ${
+                                                  shiftRow.machineRunsCount > 0
+                                                    ? OEE_METRIC_COLORS.availability.cellClass
+                                                    : "text-slate-400"
+                                                }`}
+                                              >
                                                 {shiftRow.machineRunsCount > 0
                                                   ? `${shiftRow.availabilityPct}%`
                                                   : "—"}
@@ -3525,7 +3663,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                   : "—"}
                                               </td>
 
-                                              <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
+                                              <td
+                                                className={`px-3 py-2 text-right font-mono tabular-nums ${
+                                                  shiftRow.machineRunsCount > 0
+                                                    ? OEE_METRIC_COLORS.quality.cellClass
+                                                    : "text-slate-400"
+                                                }`}
+                                              >
                                                 {shiftRow.machineRunsCount > 0
                                                   ? `${shiftRow.qualityPct}%`
                                                   : "—"}
@@ -3732,16 +3876,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th className="px-3 py-2.5 text-center whitespace-nowrap">Runs</th>
                       {MACHINE_DT_CATEGORIES.map((cat) => {
                         const isActiveSort = machineSortKey === cat.key;
+                        const catColor = DT_CATEGORY_COLORS[cat.key];
                         return (
                           <th
                             key={cat.key}
                             onClick={() => handleMachineColumnSort(cat.key)}
-                            className="px-2.5 py-2.5 text-right cursor-pointer hover:text-white select-none whitespace-nowrap"
+                            className={`px-2.5 py-2.5 text-right cursor-pointer hover:brightness-110 select-none whitespace-nowrap border-l border-slate-800/40 ${catColor.headerClass}`}
                             title={`Sort by ${cat.label} downtime`}
                           >
                             {cat.label}
                             {isActiveSort && (
-                              <span className="ml-1 text-sky-300">
+                              <span className="ml-1 text-white">
                                 {machineSortOrder === "asc" ? "↑" : "↓"}
                               </span>
                             )}
@@ -3814,10 +3959,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               </td>
                               {MACHINE_DT_CATEGORIES.map((cat) => {
                                 const val = group.breakdowns[cat.key];
+                                const catColor = DT_CATEGORY_COLORS[cat.key];
                                 return (
                                   <td
                                     key={cat.key}
-                                    className="px-2.5 py-2 text-right tabular-nums text-slate-700"
+                                    className={`px-2.5 py-2 text-right tabular-nums ${
+                                      val > 0 ? catColor.cellTintClass : "text-slate-400"
+                                    }`}
                                   >
                                     {val <= 0 ? (
                                       <span className="text-slate-300 font-normal">–</span>
@@ -3845,9 +3993,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               </td>
                               <td className="px-3 py-2 text-center font-sans">
                                 {group.breakdowns.topBdCategory ? (
-                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">
-                                    {group.breakdowns.topBdCategory}
-                                  </span>
+                                  (() => {
+                                    const topColor = getDtCategoryColor(group.breakdowns.topBdCategory);
+                                    return (
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                                          topColor?.badgeClass ||
+                                          "bg-rose-100 text-rose-800 border-rose-200"
+                                        }`}
+                                      >
+                                        {group.breakdowns.topBdCategory}
+                                      </span>
+                                    );
+                                  })()
                                 ) : (
                                   <span className="text-[11px] text-slate-400 font-medium">
                                     None
@@ -3904,13 +4062,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                 const val = m.breakdowns[cat.key];
                                 const isTop =
                                   val > 0 && m.breakdowns.topBdCategory === cat.label;
+                                const catColor = DT_CATEGORY_COLORS[cat.key];
                                 return (
                                   <td
                                     key={cat.key}
                                     className={`px-2.5 py-2 text-right tabular-nums ${
-                                      isTop
-                                        ? "bg-rose-50/70 font-semibold text-rose-800"
-                                        : "text-slate-700"
+                                      val > 0
+                                        ? `${catColor.cellTintClass} ${isTop ? catColor.ringClass : ""}`
+                                        : "text-slate-400"
                                     }`}
                                   >
                                     {val <= 0 ? (
@@ -3939,9 +4098,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               </td>
                               <td className="px-3 py-2 text-center font-sans">
                                 {m.breakdowns.topBdCategory ? (
-                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">
-                                    {m.breakdowns.topBdCategory}
-                                  </span>
+                                  (() => {
+                                    const topColor = getDtCategoryColor(m.breakdowns.topBdCategory);
+                                    return (
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                                          topColor?.badgeClass ||
+                                          "bg-rose-100 text-rose-800 border-rose-200"
+                                        }`}
+                                      >
+                                        {m.breakdowns.topBdCategory}
+                                      </span>
+                                    );
+                                  })()
                                 ) : (
                                   <span className="text-[11px] text-slate-400">None</span>
                                 )}
@@ -3967,10 +4136,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         </td>
                         {MACHINE_DT_CATEGORIES.map((cat) => {
                           const val = machineDtGrandTotals[cat.key];
+                          const catColor = DT_CATEGORY_COLORS[cat.key];
                           return (
                             <td
                               key={cat.key}
-                              className="px-2.5 py-2.5 text-right tabular-nums text-slate-900"
+                              className={`px-2.5 py-2.5 text-right tabular-nums ${
+                                val > 0 ? catColor.cellTintClass : "text-slate-400"
+                              }`}
                             >
                               {val <= 0 ? (
                                 <span className="text-slate-400 font-normal">–</span>
@@ -3994,9 +4166,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         </td>
                         <td className="px-3 py-2.5 text-center font-sans">
                           {machineDtGrandTotals.topBdCategory ? (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">
-                              {machineDtGrandTotals.topBdCategory}
-                            </span>
+                            (() => {
+                              const topColor = getDtCategoryColor(machineDtGrandTotals.topBdCategory);
+                              return (
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold border whitespace-nowrap ${
+                                    topColor?.badgeClass ||
+                                    "bg-rose-100 text-rose-800 border-rose-200"
+                                  }`}
+                                >
+                                  {machineDtGrandTotals.topBdCategory}
+                                </span>
+                              );
+                            })()
                           ) : (
                             <span className="text-[11px] text-slate-400">None</span>
                           )}
@@ -4017,20 +4199,28 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th className="px-3 py-2.5 text-right">Good Output</th>
                       <th className="px-3 py-2.5 text-right">Rework</th>
                       <th className="px-3 py-2.5 text-right">Downtime</th>
-                      <th className="px-3 py-2.5 text-right">Avail %</th>
+                      <th
+                        className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                      >
+                        Avail %
+                      </th>
                       <th
                         onClick={() => handleMachineColumnSort("productivity")}
-                        className="px-3 py-2.5 text-right cursor-pointer hover:text-white select-none whitespace-nowrap"
+                        className={`px-3 py-2.5 text-right cursor-pointer hover:brightness-110 select-none whitespace-nowrap ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
                         title="Productivity % = Actual / ((Working Mins − Breakdown − Power) / Cycle Time)"
                       >
                         Prod %
                         {machineSortKey === "productivity" && (
-                          <span className="ml-1 text-sky-300">
+                          <span className="ml-1 text-white">
                             {machineSortOrder === "asc" ? "↑" : "↓"}
                           </span>
                         )}
                       </th>
-                      <th className="px-3 py-2.5 text-right">Qual %</th>
+                      <th
+                        className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                      >
+                        Qual %
+                      </th>
                       <th className="px-3 py-2.5 text-right font-black">Machine OEE</th>
                       <th className="px-3 py-2.5 text-center">Jump</th>
                     </tr>
@@ -4091,7 +4281,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                   {group.metrics.downtimeMinutes}m
                                 </button>
                               </td>
-                              <td className="px-3 py-2 text-right text-slate-700">
+                              <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                                 {group.metrics.availabilityPct}%
                               </td>
                               <td
@@ -4101,19 +4291,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                   group.productivity
                                 )}
                               >
-                                {group.productivityPct === null ? (
-                                  <span className="text-slate-300 font-normal">–</span>
-                                ) : (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold border ${getProductivityBadgeClass(
-                                      group.productivityPct
-                                    )}`}
-                                  >
-                                    {group.productivityPct}%
-                                  </span>
-                                )}
+                                {renderProdBadge(group.productivityPct)}
                               </td>
-                              <td className="px-3 py-2 text-right text-slate-700">
+                              <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
                                 {group.metrics.qualityPct}%
                               </td>
                               <td className="px-3 py-2 text-right">
@@ -4193,7 +4373,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                   {m.metrics.downtimeMinutes}m
                                 </button>
                               </td>
-                              <td className="px-3 py-2 text-right text-slate-700">
+                              <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                                 {m.metrics.availabilityPct}%
                               </td>
                               <td
@@ -4203,19 +4383,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                   m.productivity
                                 )}
                               >
-                                {m.productivityPct === null ? (
-                                  <span className="text-slate-300 font-normal">–</span>
-                                ) : (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold border ${getProductivityBadgeClass(
-                                      m.productivityPct
-                                    )}`}
-                                  >
-                                    {m.productivityPct}%
-                                  </span>
-                                )}
+                                {renderProdBadge(m.productivityPct)}
                               </td>
-                              <td className="px-3 py-2 text-right text-slate-700">
+                              <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
                                 {m.metrics.qualityPct}%
                               </td>
                               <td className="px-3 py-2 text-right">
@@ -4277,7 +4447,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             {overallMetrics.downtimeMinutes}m
                           </button>
                         </td>
-                        <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                        <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}>
                           {overallMetrics.availabilityPct}%
                         </td>
                         <td
@@ -4291,15 +4461,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             <span className="text-slate-400 font-normal">–</span>
                           ) : (
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getProductivityBadgeClass(
-                                overallProductivity.productivityPct
-                              )}`}
+                              className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getProductivityBadgeClass()}`}
                             >
                               {overallProductivity.productivityPct}%
                             </span>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                        <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}>
                           {overallMetrics.qualityPct}%
                         </td>
                         <td className="px-3 py-2.5 text-right">

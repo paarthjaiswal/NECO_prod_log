@@ -16,6 +16,7 @@ import {
   X,
   Check,
   Search,
+  Package,
 } from "lucide-react";
 import {
   BreakdownKey,
@@ -28,7 +29,9 @@ import {
   ShiftType,
   ShiftLockInfo,
   MachineMaster,
+  ShiftItemProductionRow,
 } from "@/types";
+import { ShiftProductionSection } from "./ShiftProductionSection";
 import {
   calculateEfficiency,
   calculateTotalBreakdown,
@@ -62,6 +65,8 @@ import {
 } from "@/lib/timeBuffer";
 import { useFeedback } from "@/context/FeedbackContext";
 
+export const PRODUCTION_STEP_ID = "__SHIFT_PRODUCTION__";
+
 export interface OperatorKioskProps {
   masterData: MasterDataState;
   rows: MachineShiftRow[];
@@ -70,6 +75,9 @@ export interface OperatorKioskProps {
   selectedLine: string;
   onSaveMachine: (updatedRow: MachineShiftRow, autoBalancedCount?: number) => void;
   onSaveMachineRuns?: (updatedRuns: MachineShiftRow[], autoBalancedCount?: number) => void;
+  shiftItemTotals?: ShiftItemProductionRow[];
+  onShiftItemTotalsChange?: (totals: ShiftItemProductionRow[]) => void;
+  onSaveShiftItemProduction?: (totals: ShiftItemProductionRow[]) => Promise<void> | void;
   onRefreshMasterData?: () => Promise<void>;
   onRowsChange?: (rows: MachineShiftRow[]) => void;
   isSaving?: boolean;
@@ -257,6 +265,9 @@ export function OperatorKiosk({
   selectedLine,
   onSaveMachine,
   onSaveMachineRuns,
+  shiftItemTotals: propShiftItemTotals,
+  onShiftItemTotalsChange,
+  onSaveShiftItemProduction,
   onRefreshMasterData,
   onRowsChange,
   isSaving = false,
@@ -275,6 +286,20 @@ export function OperatorKiosk({
   const { machines, operators, items } = masterData;
   const cycleTimes = useMemo(() => masterData.cycleTimes ?? [], [masterData.cycleTimes]);
   const uniqueItems = useMemo(() => getUniqueItems(items ?? []), [items]);
+  const shiftItemTotals = useMemo(
+    () => propShiftItemTotals ?? [],
+    [propShiftItemTotals]
+  );
+  const totalPreQcPcs = useMemo(
+    () =>
+      shiftItemTotals.reduce(
+        (sum, row) => sum + (Number(row.totalProduction) || 0),
+        0
+      ),
+    [shiftItemTotals]
+  );
+  const hasSavedProduction = totalPreQcPcs > 0;
+  const pendingAdvanceAfterSaveRef = useRef(false);
 
   // Master quick-add modals
   const [showAddOperatorModal, setShowAddOperatorModal] = useState(false);
@@ -312,6 +337,7 @@ export function OperatorKiosk({
 
   const selectedMachineId =
     externalMachineId !== undefined ? externalMachineId : internalMachineId;
+  const isProductionStep = selectedMachineId === PRODUCTION_STEP_ID;
 
   const onSelectMachineHandler = externalOnSelectMachine || externalOnSelectMachineId;
 
@@ -410,7 +436,7 @@ export function OperatorKiosk({
   // Sync draft when selectedMachineId or activeRunNo changes (and auto-hydrate cycleTime if missing)
   useEffect(() => {
     setMissingFieldsWarning(null);
-    if (!selectedMachineId) {
+    if (!selectedMachineId || selectedMachineId === PRODUCTION_STEP_ID) {
       setDraft(null);
       setValidationError(null);
       return;
@@ -1690,8 +1716,8 @@ export function OperatorKiosk({
   );
 
   // Executes existing validation + save flow (applying ±2m buffer & Merged DT reconciliation first)
-  const executeSave = () => {
-    if (isShiftLocked || isSaving || !draft || !selectedMachineId) return;
+  const executeSave = (): boolean => {
+    if (isShiftLocked || isSaving || !draft || !selectedMachineId) return false;
 
     let runsToSave = getRunsForSave();
     const baseShiftMins = getBaseShiftMins(runsToSave[0] || draft);
@@ -1736,7 +1762,7 @@ export function OperatorKiosk({
                 ? `Please select an Operator for Run #${run.runNo || 1}.`
                 : "Please select the operator name for this machine."
             );
-            return;
+            return false;
           }
           if (!run.itemId) {
             setValidationError(
@@ -1744,7 +1770,7 @@ export function OperatorKiosk({
                 ? `Please select an Item for Run #${run.runNo || 1}.`
                 : "Please select the item/component being machined."
             );
-            return;
+            return false;
           }
         }
       }
@@ -1770,7 +1796,7 @@ export function OperatorKiosk({
             `Missing Breakdown Time: Shift is ${balance.shiftMinutes} mins. Productive time is ${balance.productionMinutes} mins, leaving ${balance.requiredBreakdownMinutes} mins of breakdown time. You have logged ${balance.loggedBreakdownMinutes} mins — please fill the remaining ${balance.unaccountedMinutes} mins in Breakdown.`
           );
         }
-        return;
+        return false;
       }
     }
 
@@ -1795,12 +1821,85 @@ export function OperatorKiosk({
 
     setSaveSuccessMsg(true);
     setTimeout(() => setSaveSuccessMsg(false), 2500);
+    return true;
   };
 
+  // Prev / Next Machine Navigation
+  const allNavigableMachines = useMemo(() => {
+    if (
+      draft &&
+      selectedMachineId &&
+      selectedMachineId !== PRODUCTION_STEP_ID &&
+      !lineMachines.some((m) => m.id === selectedMachineId)
+    ) {
+      return [
+        ...lineMachines,
+        {
+          id: draft.machineId,
+          name: draft.machineName || "Temp Machine",
+          code: draft.machineCode || "",
+          line: draft.line || selectedLine,
+          type: "TEMP",
+          status: "active",
+        },
+      ];
+    }
+    return lineMachines;
+  }, [lineMachines, draft, selectedMachineId, selectedLine]);
+
+  const currentIdx = allNavigableMachines.findIndex((m) => m.id === selectedMachineId);
+  const lastLineMachine =
+    allNavigableMachines.length > 0
+      ? allNavigableMachines[allNavigableMachines.length - 1]
+      : null;
+  const isLastMachine =
+    currentIdx >= 0 && currentIdx === allNavigableMachines.length - 1;
+  const prevMachine = currentIdx > 0 ? allNavigableMachines[currentIdx - 1] : null;
+  const nextMachine =
+    currentIdx >= 0 && currentIdx < allNavigableMachines.length - 1
+      ? allNavigableMachines[currentIdx + 1]
+      : null;
+
+  const handlePrevMachine = useCallback(() => {
+    if (isProductionStep) {
+      if (lastLineMachine) {
+        onSelectMachineId(lastLineMachine.id);
+        if (typeof window !== "undefined") {
+          window.scrollTo({ top: 0, behavior: "instant" });
+        }
+      }
+      return;
+    }
+    if (prevMachine) {
+      onSelectMachineId(prevMachine.id);
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    }
+  }, [isProductionStep, lastLineMachine, prevMachine, onSelectMachineId]);
+
+  const handleNextMachine = useCallback(() => {
+    if (nextMachine) {
+      onSelectMachineId(nextMachine.id);
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+      return;
+    }
+    if (isLastMachine) {
+      onSelectMachineId(PRODUCTION_STEP_ID);
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    }
+  }, [nextMachine, isLastMachine, onSelectMachineId]);
+
   // Submit entry: check the 4 Job & Cycle Setup fields first (non-blocking)
-  const handleSubmit = (e?: React.FormEvent) => {
+  const handleSubmit = (e?: React.FormEvent, advanceAfterSave = false) => {
     if (e) e.preventDefault();
-    if (isShiftLocked || isSaving || !draft || !selectedMachineId) return;
+    if (isShiftLocked || isSaving || !draft || !selectedMachineId || isProductionStep) return;
+
+    pendingAdvanceAfterSaveRef.current = Boolean(advanceAfterSave);
 
     const runsToSave = getRunsForSave();
     const checkedRuns = onSaveMachineRuns ? runsToSave : [draft];
@@ -1815,10 +1914,15 @@ export function OperatorKiosk({
       return;
     }
 
-    executeSave();
+    const didSave = executeSave();
+    pendingAdvanceAfterSaveRef.current = false;
+    if (didSave && advanceAfterSave) {
+      handleNextMachine();
+    }
   };
 
   const handleGoBackAndFill = useCallback(() => {
+    pendingAdvanceAfterSaveRef.current = false;
     const firstMissingRun = missingFieldsWarning?.runs[0];
     const firstMissingField = firstMissingRun?.fields[0]?.key;
     setMissingFieldsWarning(null);
@@ -1850,8 +1954,13 @@ export function OperatorKiosk({
 
   const handleConfirmSaveAnyway = () => {
     if (isSaving) return;
+    const shouldAdvance = pendingAdvanceAfterSaveRef.current;
+    pendingAdvanceAfterSaveRef.current = false;
     setMissingFieldsWarning(null);
-    executeSave();
+    const didSave = executeSave();
+    if (didSave && shouldAdvance) {
+      handleNextMachine();
+    }
   };
 
   // Close missing-fields modal on Escape
@@ -1865,53 +1974,6 @@ export function OperatorKiosk({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [missingFieldsWarning, handleGoBackAndFill]);
-
-  // Prev / Next Machine Navigation
-  const allNavigableMachines = useMemo(() => {
-    if (
-      draft &&
-      selectedMachineId &&
-      !lineMachines.some((m) => m.id === selectedMachineId)
-    ) {
-      return [
-        ...lineMachines,
-        {
-          id: draft.machineId,
-          name: draft.machineName || "Temp Machine",
-          code: draft.machineCode || "",
-          line: draft.line || selectedLine,
-          type: "TEMP",
-          status: "active",
-        },
-      ];
-    }
-    return lineMachines;
-  }, [lineMachines, draft, selectedMachineId, selectedLine]);
-
-  const currentIdx = allNavigableMachines.findIndex((m) => m.id === selectedMachineId);
-  const prevMachine = currentIdx > 0 ? allNavigableMachines[currentIdx - 1] : null;
-  const nextMachine =
-    currentIdx >= 0 && currentIdx < allNavigableMachines.length - 1
-      ? allNavigableMachines[currentIdx + 1]
-      : null;
-
-  const handlePrevMachine = useCallback(() => {
-    if (prevMachine) {
-      onSelectMachineId(prevMachine.id);
-      if (typeof window !== "undefined") {
-        window.scrollTo({ top: 0, behavior: "instant" });
-      }
-    }
-  }, [prevMachine, onSelectMachineId]);
-
-  const handleNextMachine = useCallback(() => {
-    if (nextMachine) {
-      onSelectMachineId(nextMachine.id);
-      if (typeof window !== "undefined") {
-        window.scrollTo({ top: 0, behavior: "instant" });
-      }
-    }
-  }, [nextMachine, onSelectMachineId]);
 
   // Render quick add modals
   const renderQuickAddModals = () => {
@@ -2084,6 +2146,190 @@ export function OperatorKiosk({
   };
 
   // ============================================================================
+  // FINAL STEP: SHIFT PRODUCTION (PRE-QC) VIEW
+  // ============================================================================
+  if (isProductionStep) {
+    return (
+      <div className="w-full space-y-3 pb-24 lg:pb-6">
+        {/* Shift Lock Banner */}
+        {isShiftLocked && (
+          <div className="bg-rose-950 border border-rose-500/60 rounded-lg p-2.5 sm:p-3 text-rose-100 flex flex-wrap items-center justify-between gap-2 shadow-xs text-xs font-semibold">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{shiftLock?.reason || "Shift Locked — 30-minute grace window expired."}</span>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider bg-rose-900 text-rose-200 px-2 py-0.5 rounded border border-rose-700">
+              Read-Only
+            </span>
+          </div>
+        )}
+
+        {/* Grace Period Banner */}
+        {!isShiftLocked && shiftLock?.status === "grace_period" && (
+          <div className="bg-amber-950 border border-amber-500/60 rounded-lg p-2.5 sm:p-3 text-amber-100 flex flex-wrap items-center justify-between gap-2 shadow-xs text-xs font-semibold">
+            <div className="flex items-center gap-2">
+              <span className="text-sm animate-pulse">⏳</span>
+              <span>
+                Shift ended — <strong>{shiftLock.remainingMinutes} mins left</strong> to complete logging.
+              </span>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-800 text-amber-100 px-2 py-0.5 rounded border border-amber-600">
+              Grace Active
+            </span>
+          </div>
+        )}
+
+        {/* Sticky Top Header */}
+        <div className="bg-slate-900 text-white rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <button
+              type="button"
+              onClick={() => onSelectMachineId(null)}
+              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+              title="Return to machines grid"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Machines</span>
+            </button>
+
+            {lastLineMachine && (
+              <button
+                type="button"
+                onClick={handlePrevMachine}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 border border-slate-700 cursor-pointer"
+                title={`Back to last machine: ${lastLineMachine.name}`}
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>← Back to Last Machine</span>
+              </button>
+            )}
+
+            <div className="flex items-center gap-2 flex-wrap min-w-0 pl-1">
+              <Package className="w-4 h-4 text-emerald-400 shrink-0" />
+              <h2 className="text-sm sm:text-base font-extrabold text-white tracking-tight">
+                Final Step — Shift Production (Pre-QC)
+              </h2>
+              <span className="text-[11px] text-slate-300 font-mono">
+                {selectedDate} · {selectedShift} · {selectedLine}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  hasSavedProduction
+                    ? "bg-emerald-900/90 text-emerald-200 border-emerald-500/50"
+                    : "bg-amber-900/90 text-amber-200 border-amber-500/50"
+                }`}
+              >
+                {hasSavedProduction
+                  ? `Saved (${totalPreQcPcs.toLocaleString()} pcs)`
+                  : "Pending"}
+              </span>
+            </div>
+          </div>
+
+          {!isShiftLocked && onSaveShiftItemProduction && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => onSaveShiftItemProduction(shiftItemTotals)}
+              className="px-3.5 py-1.5 rounded-md font-bold text-xs uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{isSaving ? "Saving..." : "Save Shift Production"}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Main Pre-QC Production Table */}
+        <ShiftProductionSection
+          key={`${selectedDate}_${selectedShift}_${selectedLine}`}
+          rows={rows}
+          items={items ?? []}
+          shiftItemTotals={shiftItemTotals}
+          onShiftItemTotalsChange={onShiftItemTotalsChange}
+          selectedDate={selectedDate}
+          selectedShift={selectedShift}
+          selectedLine={selectedLine}
+          isReadOnly={isShiftLocked}
+          isSaving={isSaving}
+          title={`Final Step — Shift Production (Pre-QC) · ${selectedDate} · ${selectedShift} · ${selectedLine}`}
+          subtitle="Review all items produced on this shift, verify or add manual items, and save Pre-QC finished production counts."
+          badgeText={
+            hasSavedProduction
+              ? `Saved (${totalPreQcPcs.toLocaleString()} pcs)`
+              : "Pending Entry"
+          }
+          saveButtonLabel="Save Shift Production"
+          onSave={
+            onSaveShiftItemProduction
+              ? () => onSaveShiftItemProduction(shiftItemTotals)
+              : undefined
+          }
+        />
+
+        {/* Desktop Bottom Navigation Strip */}
+        <div className="hidden lg:flex items-center justify-between gap-2 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={handlePrevMachine}
+            disabled={!lastLineMachine}
+            className="h-8 px-3 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 text-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {lastLineMachine
+                ? `Back to Last Machine (${lastLineMachine.name})`
+                : "Back to Machines"}
+            </span>
+          </button>
+
+          <span className="text-xs font-mono font-semibold text-emerald-700">
+            Final Step · Shift Production (Pre-QC): {totalPreQcPcs.toLocaleString()} pcs
+          </span>
+
+          {!isShiftLocked && onSaveShiftItemProduction ? (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => onSaveShiftItemProduction(shiftItemTotals)}
+              className="h-8 px-3.5 text-xs font-bold rounded-md bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span>{isSaving ? "Saving..." : "Save Shift Production"}</span>
+            </button>
+          ) : (
+            <span className="text-xs text-slate-400">Read-Only</span>
+          )}
+        </div>
+
+        {/* Mobile Sticky Bottom Bar */}
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 py-2 shadow-lg flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={handlePrevMachine}
+            disabled={!lastLineMachine}
+            className="min-h-[40px] px-3 rounded-md border border-slate-300 bg-white active:bg-slate-100 disabled:opacity-40 text-xs font-semibold text-slate-800 flex items-center gap-1 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>Last Machine</span>
+          </button>
+
+          {!isShiftLocked && onSaveShiftItemProduction && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => onSaveShiftItemProduction(shiftItemTotals)}
+              className="min-h-[42px] px-4 rounded-lg font-bold text-xs text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50"
+            >
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{isSaving ? "Saving..." : "Save Shift Production"}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
   // PART 1: HIGH-DENSITY MACHINE PICKER GRID (when no machine is selected)
   // ============================================================================
   if (!selectedMachineId || !draft) {
@@ -2251,6 +2497,23 @@ export function OperatorKiosk({
                 Mismatch ({countMismatch})
               </button>
             )}
+            <span className="hidden sm:inline-block h-4 w-px bg-slate-300 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded flex items-center gap-1.5 transition-colors cursor-pointer ${
+                hasSavedProduction
+                  ? "bg-teal-50 text-teal-800 border border-teal-300 hover:bg-teal-100"
+                  : "bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100"
+              }`}
+              title="Open Final Step: Shift Production (Pre-QC)"
+            >
+              <Package className="w-3 h-3 shrink-0" />
+              <span>Production</span>
+              <span className="font-mono">
+                {hasSavedProduction ? `${totalPreQcPcs.toLocaleString()} pcs` : "Pending"}
+              </span>
+            </button>
           </div>
 
           {/* Right: + Add Temp Machine & Quick Action buttons */}
@@ -2573,6 +2836,55 @@ export function OperatorKiosk({
               </div>
             );
           })}
+        </div>
+
+        {/* Final Step Divider + Shift Production (Pre-QC) Step Card */}
+        <div className="pt-2 border-t-2 border-slate-200">
+          <button
+            type="button"
+            onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+            className={`w-full text-left p-3 sm:p-3.5 rounded-lg border-2 shadow-2xs hover:shadow-xs transition-all flex flex-wrap items-center justify-between gap-3 cursor-pointer ${
+              hasSavedProduction
+                ? "bg-emerald-50/50 border-emerald-300 hover:border-emerald-500"
+                : "bg-teal-50/40 border-teal-300 hover:border-teal-500"
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                <Package className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-900 text-emerald-300">
+                    Final Step
+                  </span>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Shift Production (Pre-QC)
+                  </h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      hasSavedProduction
+                        ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                        : "bg-amber-100 text-amber-800 border-amber-300"
+                    }`}
+                  >
+                    {hasSavedProduction
+                      ? `Saved (${totalPreQcPcs.toLocaleString()} pcs)`
+                      : "Pending"}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Enter authoritative Pre-QC finished production counts for {selectedLine} ·{" "}
+                  {selectedShift} ({selectedDate})
+                </p>
+              </div>
+            </div>
+
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-bold shrink-0">
+              <span>{hasSavedProduction ? "Review / Edit Production" : "Enter Production"}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
         </div>
 
         {renderQuickAddModals()}
@@ -3007,25 +3319,58 @@ export function OperatorKiosk({
             </div>
           )}
 
-          {/* Prev/Next arrows */}
-          <div className="flex items-center gap-1">
+          {/* Prev/Next arrows + Direct Final Step Production Pill */}
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handlePrevMachine}
+                disabled={!prevMachine}
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300 cursor-pointer disabled:cursor-not-allowed"
+                title={prevMachine ? `Previous machine: ${prevMachine.name}` : "First machine"}
+              >
+                <ArrowLeft className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleNextMachine}
+                disabled={!nextMachine && !isLastMachine}
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300 cursor-pointer disabled:cursor-not-allowed"
+                title={
+                  nextMachine
+                    ? `Next machine: ${nextMachine.name}`
+                    : isLastMachine
+                    ? "Next: Shift Production (Pre-QC)"
+                    : "Last step"
+                }
+              >
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            <span className="h-4 w-px bg-slate-700" />
+
             <button
               type="button"
-              onClick={handlePrevMachine}
-              disabled={!prevMachine}
-              className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
-              title={prevMachine ? `Previous machine: ${prevMachine.name}` : "First machine"}
+              onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                hasSavedProduction
+                  ? "bg-emerald-950/90 text-emerald-200 border-emerald-500/50 hover:bg-emerald-900"
+                  : "bg-teal-950/90 text-teal-200 border-teal-500/50 hover:bg-teal-900"
+              }`}
+              title="Jump to Final Step: Shift Production (Pre-QC)"
             >
-              <ArrowLeft className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={handleNextMachine}
-              disabled={!nextMachine}
-              className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
-              title={nextMachine ? `Next machine: ${nextMachine.name}` : "Last machine"}
-            >
-              <ArrowRight className="w-3 h-3" />
+              <Package className="w-3 h-3 text-emerald-400 shrink-0" />
+              <span className="hidden sm:inline">Production</span>
+              <span
+                className={`px-1 py-0.2 rounded text-[9px] font-mono ${
+                  hasSavedProduction
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "bg-amber-500/20 text-amber-200"
+                }`}
+              >
+                {hasSavedProduction ? `Saved (${totalPreQcPcs.toLocaleString()} pcs)` : "Pending"}
+              </span>
             </button>
           </div>
         </div>
@@ -3182,29 +3527,53 @@ export function OperatorKiosk({
             )}
           </div>
 
-          {/* Desktop Primary Save Button */}
-          <button
-            type="button"
-            disabled={isSaving || isShiftLocked}
-            onClick={() => handleSubmit()}
-            className={`px-3 py-1.5 rounded-md font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 transition-colors shadow-xs ${
-              isShiftLocked
-                ? "bg-slate-700 text-slate-400 cursor-not-allowed"
-                : hasEntryError
-                ? "bg-amber-500 hover:bg-amber-600 text-slate-950 font-black animate-pulse"
-                : "bg-emerald-600 hover:bg-emerald-500 text-white"
-            }`}
-            title={
-              isShiftLocked
-                ? "Shift is locked"
-                : hasEntryError
-                ? "Shift time balance mismatch — please verify production and breakdown minutes"
-                : "Save machine entry"
-            }
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>{isSaving ? "Saving..." : "Save Entry"}</span>
-          </button>
+          {/* Desktop Primary Save Buttons */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isSaving || isShiftLocked}
+              onClick={() => handleSubmit()}
+              className={`px-3 py-1.5 rounded-md font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:cursor-not-allowed ${
+                isShiftLocked
+                  ? "bg-slate-700 text-slate-400"
+                  : hasEntryError
+                  ? "bg-amber-500 hover:bg-amber-600 text-slate-950 font-black animate-pulse"
+                  : "bg-emerald-600 hover:bg-emerald-500 text-white"
+              }`}
+              title={
+                isShiftLocked
+                  ? "Shift is locked"
+                  : hasEntryError
+                  ? "Shift time balance mismatch — please verify production and breakdown minutes"
+                  : "Save machine entry"
+              }
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{isSaving ? "Saving..." : "Save Entry"}</span>
+            </button>
+
+            {(nextMachine || isLastMachine) && (
+              <button
+                type="button"
+                disabled={isSaving || isShiftLocked}
+                onClick={() => handleSubmit(undefined, true)}
+                className={`px-3 py-1.5 rounded-md font-bold text-xs tracking-wide flex items-center gap-1 transition-colors shadow-xs cursor-pointer disabled:cursor-not-allowed ${
+                  isShiftLocked
+                    ? "bg-slate-800 text-slate-500"
+                    : isLastMachine
+                    ? "bg-teal-600 hover:bg-teal-500 text-white"
+                    : "bg-blue-600 hover:bg-blue-500 text-white"
+                }`}
+                title={
+                  isLastMachine
+                    ? "Save this machine and continue to Final Step: Shift Production (Pre-QC)"
+                    : `Save this machine and advance to ${nextMachine?.name}`
+                }
+              >
+                <span>{isLastMachine ? "Save & Next: Production →" : "Save & Next →"}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -4265,22 +4634,74 @@ export function OperatorKiosk({
           </span>
         </button>
 
-        <div className="text-xs font-mono font-medium text-slate-500">
-          Machine {currentIdx >= 0 ? currentIdx + 1 : 1} of {allNavigableMachines.length}
+        <div className="flex items-center gap-2 text-xs font-mono font-medium text-slate-500">
+          <span>
+            Machine {currentIdx >= 0 ? currentIdx + 1 : 1} of {allNavigableMachines.length}
+          </span>
+          <span className="h-3.5 w-px bg-slate-300" />
+          <button
+            type="button"
+            onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-sans font-bold border transition-colors cursor-pointer ${
+              hasSavedProduction
+                ? "bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100"
+                : "bg-teal-50 text-teal-800 border-teal-300 hover:bg-teal-100"
+            }`}
+          >
+            Final Step: Production (
+            {hasSavedProduction ? `Saved ${totalPreQcPcs.toLocaleString()} pcs` : "Pending"})
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleNextMachine}
-          disabled={!nextMachine}
-          className="h-8 px-3 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 text-slate-700 flex items-center gap-1.5 transition-colors max-w-[280px] cursor-pointer disabled:cursor-not-allowed"
-          title={nextMachine ? `Go to ${nextMachine.name}` : "Last machine on this line"}
-        >
-          <span className="truncate">
-            {nextMachine ? `Next: ${nextMachine.name}` : "Last Machine"}
-          </span>
-          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleNextMachine}
+            disabled={!nextMachine && !isLastMachine}
+            className={`h-8 px-3 text-xs font-medium rounded-md border flex items-center gap-1.5 transition-colors max-w-[260px] cursor-pointer disabled:cursor-not-allowed ${
+              isLastMachine
+                ? "border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-900 font-bold"
+                : "border-slate-300 bg-white hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 text-slate-700"
+            }`}
+            title={
+              nextMachine
+                ? `Go to ${nextMachine.name}`
+                : isLastMachine
+                ? "Go to Final Step: Shift Production (Pre-QC)"
+                : "Last step"
+            }
+          >
+            <span className="truncate">
+              {nextMachine
+                ? `Next: ${nextMachine.name}`
+                : isLastMachine
+                ? "Next: Production →"
+                : "Last Machine"}
+            </span>
+            {!isLastMachine && <ArrowRight className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+
+          {!isShiftLocked && (nextMachine || isLastMachine) && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleSubmit(undefined, true)}
+              className={`h-8 px-3.5 text-xs font-bold rounded-md text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-50 ${
+                isLastMachine
+                  ? "bg-emerald-600 hover:bg-emerald-500"
+                  : "bg-blue-600 hover:bg-blue-500"
+              }`}
+              title={
+                isLastMachine
+                  ? "Save current machine and proceed to Shift Production (Pre-QC)"
+                  : `Save current machine and proceed to ${nextMachine?.name}`
+              }
+            >
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span>{isLastMachine ? "Save & Next: Production →" : "Save & Next →"}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 4. Mobile Sticky Bottom Action Bar (< 1024px) */}
@@ -4305,12 +4726,28 @@ export function OperatorKiosk({
           <button
             type="button"
             onClick={handleNextMachine}
-            disabled={!nextMachine}
-            className="min-h-[38px] px-2.5 rounded-md border border-slate-300 bg-white active:bg-slate-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-end gap-1 truncate max-w-[40%] shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed"
-            title={nextMachine ? `Go to ${nextMachine.name}` : "Last machine"}
+            disabled={!nextMachine && !isLastMachine}
+            className={`min-h-[38px] px-2.5 rounded-md border text-xs font-semibold flex items-center justify-end gap-1 truncate max-w-[44%] shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed ${
+              isLastMachine
+                ? "border-teal-300 bg-teal-50 active:bg-teal-100 text-teal-900 font-bold"
+                : "border-slate-300 bg-white active:bg-slate-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 text-slate-800"
+            }`}
+            title={
+              nextMachine
+                ? `Go to ${nextMachine.name}`
+                : isLastMachine
+                ? "Next: Shift Production (Pre-QC)"
+                : "Last step"
+            }
           >
-            <span className="truncate">{nextMachine ? nextMachine.name : "Next"}</span>
-            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {nextMachine
+                ? nextMachine.name
+                : isLastMachine
+                ? "Next: Production →"
+                : "Next"}
+            </span>
+            {!isLastMachine && <ArrowRight className="w-3.5 h-3.5 shrink-0" />}
           </button>
         </div>
 
@@ -4350,21 +4787,38 @@ export function OperatorKiosk({
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={isSaving || isShiftLocked}
-            onClick={() => handleSubmit()}
-            className={`min-h-[44px] px-5 rounded-lg font-bold text-sm text-white flex items-center justify-center gap-1.5 shadow-md shrink-0 transition-colors ${
-              isShiftLocked
-                ? "bg-slate-400 cursor-not-allowed"
-                : hasEntryError
-                ? "bg-amber-600 hover:bg-amber-700"
-                : "bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800"
-            }`}
-          >
-            <Check className="w-4 h-4" />
-            <span>{isSaving ? "Saving..." : "Save Entry"}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={isSaving || isShiftLocked}
+              onClick={() => handleSubmit()}
+              className={`min-h-[42px] px-3.5 rounded-lg font-bold text-xs text-white flex items-center justify-center gap-1 shadow-md transition-colors ${
+                isShiftLocked
+                  ? "bg-slate-400 cursor-not-allowed"
+                  : hasEntryError
+                  ? "bg-amber-600 hover:bg-amber-700"
+                  : "bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800"
+              }`}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{isSaving ? "Saving..." : "Save"}</span>
+            </button>
+
+            {(nextMachine || isLastMachine) && !isShiftLocked && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => handleSubmit(undefined, true)}
+                className={`min-h-[42px] px-3 rounded-lg font-bold text-xs text-white flex items-center justify-center gap-1 shadow-md transition-colors ${
+                  isLastMachine
+                    ? "bg-teal-600 hover:bg-teal-700"
+                    : "bg-blue-600 hover:bg-blue-700"
+                }`}
+              >
+                <span>{isLastMachine ? "Save & Next: Prod →" : "Save & Next →"}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
