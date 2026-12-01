@@ -358,6 +358,8 @@ export interface DashboardClientProps {
   initialDate: string;
   initialShift: ShiftType;
   initialLine: string;
+  initialTab?: ActiveTab;
+  initialMachineId?: string | null;
   isAdmin?: boolean;
   serverNowIst: string;
 }
@@ -370,14 +372,32 @@ export default function DashboardClient({
   initialDate,
   initialShift,
   initialLine,
+  initialTab = "sheet",
+  initialMachineId = null,
   isAdmin = false,
   serverNowIst = "",
 }: DashboardClientProps) {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("sheet");
-  const [selectedMachineId, setSelectedMachineId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab);
+  const [selectedMachineId, setSelectedMachineId] = useState<string | null>(initialMachineId);
   const [returnTab, setReturnTab] = useState<ActiveTab | "master" | string | null>(null);
   const [masterData, setMasterData] =
     useState<MasterDataState>(initialMasterData);
+
+  // Derive active production lines from masterData (fallback to PRODUCTION_LINES)
+  const availableLines = useMemo(() => {
+    const active = masterData.lines
+      ?.filter((l) => l.isActive !== false)
+      .map((l) => l.name);
+    return active && active.length > 0 ? active : PRODUCTION_LINES;
+  }, [masterData.lines]);
+
+  // Derive active shifts from masterData (fallback to SHIFTS)
+  const availableShifts = useMemo(() => {
+    const active = masterData.shifts
+      ?.filter((s) => s.isActive !== false)
+      .map((s) => s.displayName as ShiftType);
+    return active && active.length > 0 ? active : (SHIFTS as ShiftType[]);
+  }, [masterData.shifts]);
 
   // Active filter state
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);
@@ -394,7 +414,7 @@ export default function DashboardClient({
   const [isSavingIncharge, setIsSavingIncharge] = useState<boolean>(false);
   const [isShiftLoading, setIsShiftLoading] = useState<boolean>(false);
 
-  // Read URL query parameters on initial mount (client-only to prevent hydration mismatch)
+  // Read URL query parameters on initial mount ONLY when they diverge from SSR-hydrated values
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -405,24 +425,25 @@ export default function DashboardClient({
       const qLine = searchParams.get("line");
       const qMachineId = searchParams.get("machineId");
 
-      if (qTab && ["sheet", "kiosk", "analytics", "settings"].includes(qTab)) {
+      if (qTab && ["sheet", "kiosk", "analytics", "settings"].includes(qTab) && qTab !== initialTab) {
         setActiveTab(qTab);
       }
-      if (qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate)) {
+      if (qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) && qDate !== initialDate) {
         setSelectedDate(qDate);
       }
-      if (qShift && SHIFTS.includes(qShift)) {
+      if (qShift && availableShifts.includes(qShift) && qShift !== initialShift) {
         setSelectedShift(qShift);
       }
-      if (qLine && PRODUCTION_LINES.includes(qLine)) {
+      if (qLine && availableLines.includes(qLine) && qLine !== initialLine) {
         setSelectedLine(qLine);
       }
-      if (qMachineId) {
+      if (qMachineId && qMachineId !== initialMachineId) {
         setSelectedMachineId(qMachineId);
       }
     } catch {
       // Ignore URL parsing errors on restricted environments
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Keep URL query parameters synced via window.history.replaceState
@@ -519,23 +540,26 @@ export default function DashboardClient({
     return () => clearInterval(timer);
   }, []);
 
-  // Sync clock with true server timestamp when filters change
+  // Periodic background clock sync (every 5 min) — avoids blocking initial load or filter switches
   useEffect(() => {
     let isMounted = true;
-    getFactoryTimeContext()
-      .then((ctx) => {
-        if (isMounted && ctx?.serverNowIst) {
-          baseServerMsRef.current = parseIstMs(ctx.serverNowIst);
-          basePerfMsRef.current =
-            typeof performance !== "undefined" ? performance.now() : 0;
-          setCurrentServerNowIst(ctx.serverNowIst);
-        }
-      })
-      .catch(() => {});
+    const syncTimer = setInterval(() => {
+      getFactoryTimeContext()
+        .then((ctx) => {
+          if (isMounted && ctx?.serverNowIst) {
+            baseServerMsRef.current = parseIstMs(ctx.serverNowIst);
+            basePerfMsRef.current =
+              typeof performance !== "undefined" ? performance.now() : 0;
+            setCurrentServerNowIst(ctx.serverNowIst);
+          }
+        })
+        .catch(() => {});
+    }, 300_000);
     return () => {
       isMounted = false;
+      clearInterval(syncTimer);
     };
-  }, [selectedDate, selectedShift, selectedLine]);
+  }, []);
 
   // Compute shift lock info based strictly on server time
   const shiftLock: ShiftLockInfo = useMemo(() => {
@@ -552,6 +576,7 @@ export default function DashboardClient({
   const [isShiftLocked, setIsShiftLocked] = useState<boolean>(
     !isAdmin && !shiftLock.isEditable
   );
+  const initialLockCheckSkippedRef = useRef(true);
 
   // Check editability whenever selectedDate or selectedShift changes via server action wrapper
   useEffect(() => {
@@ -562,6 +587,17 @@ export default function DashboardClient({
 
     // Synchronously set optimistic lock state from client-evaluated shiftLock
     setIsShiftLocked(!shiftLock.isEditable);
+
+    // Skip redundant server round-trip on initial mount when hydrated from SSR serverNowIst
+    if (
+      initialLockCheckSkippedRef.current &&
+      selectedDate === initialDate &&
+      selectedShift === initialShift
+    ) {
+      initialLockCheckSkippedRef.current = false;
+      return;
+    }
+    initialLockCheckSkippedRef.current = false;
 
     let isMounted = true;
     checkShiftEditWindow(selectedDate, selectedShift, 30)
@@ -579,23 +615,7 @@ export default function DashboardClient({
     return () => {
       isMounted = false;
     };
-  }, [selectedDate, selectedShift, isAdmin, shiftLock.isEditable]);
-
-  // Derive active production lines from masterData (fallback to PRODUCTION_LINES)
-  const availableLines = useMemo(() => {
-    const active = masterData.lines
-      ?.filter((l) => l.isActive !== false)
-      .map((l) => l.name);
-    return active && active.length > 0 ? active : PRODUCTION_LINES;
-  }, [masterData.lines]);
-
-  // Derive active shifts from masterData (fallback to SHIFTS)
-  const availableShifts = useMemo(() => {
-    const active = masterData.shifts
-      ?.filter((s) => s.isActive !== false)
-      .map((s) => s.displayName as ShiftType);
-    return active && active.length > 0 ? active : (SHIFTS as ShiftType[]);
-  }, [masterData.shifts]);
+  }, [selectedDate, selectedShift, initialDate, initialShift, isAdmin, shiftLock.isEditable]);
 
   // Unified callback to jump directly from Analytics to the editable Daily Shift Sheet tab
   const handleOpenShiftSheet = useCallback(
