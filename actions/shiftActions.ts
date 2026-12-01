@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { cookies } from "next/headers";
 import { createAdminClient } from "@/utils/supabase/server";
 import { getIsUnitHead } from "@/actions/authActions";
@@ -936,115 +936,133 @@ export async function checkShiftEditWindow(
   };
 }
 
+const MASTER_DATA_CACHE_TAG = "master-data";
+
+function revalidateMasterDataCache() {
+  revalidateTag(MASTER_DATA_CACHE_TAG);
+  revalidatePath("/");
+}
+
+const getCachedMasterData = unstable_cache(
+  async (): Promise<MasterDataState> => {
+    const supabase = createAdminClient();
+
+    const [
+      machinesRes,
+      operatorsRes,
+      shiftInchargesRes,
+      usedShiftInchargesRes,
+      itemsRes,
+      linesRes,
+      shiftsRes,
+      cycleTimesRes,
+    ] = await Promise.all([
+      supabase
+        .from("machines")
+        .select("*")
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
+      supabase
+        .from("operators")
+        .select("*")
+        .eq("is_active", true)
+        .order("name", { ascending: true }),
+      supabase
+        .from("shift_incharges")
+        .select("*")
+        .order("name", { ascending: true }),
+      supabase
+        .from("shift_line_incharges")
+        .select("incharge_name, updated_at")
+        .order("updated_at", { ascending: false })
+        .limit(250),
+      supabase.from("items").select("*").order("item_code", { ascending: true }),
+      supabase
+        .from("production_lines")
+        .select("*")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
+      supabase
+        .from("shifts")
+        .select("*")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
+      supabase
+        .from("machine_item_cycle_times")
+        .select("*")
+        .eq("is_active", true),
+    ]);
+
+    if (machinesRes.error) throw new Error(machinesRes.error.message);
+    if (operatorsRes.error) throw new Error(operatorsRes.error.message);
+    if (shiftInchargesRes.error) {
+      console.warn("Failed to fetch shift_incharges:", shiftInchargesRes.error.message);
+    }
+    if (usedShiftInchargesRes.error) {
+      console.warn(
+        "Failed to fetch pre-used shift_line_incharges:",
+        usedShiftInchargesRes.error.message
+      );
+    }
+    if (itemsRes.error) throw new Error(itemsRes.error.message);
+    if (linesRes.error) throw new Error(linesRes.error.message);
+    if (shiftsRes.error) throw new Error(shiftsRes.error.message);
+    if (cycleTimesRes.error) throw new Error(cycleTimesRes.error.message);
+
+    const rawShifts = (shiftsRes.data as DbShiftRow[]) ?? [];
+    if (rawShifts.length > 0) {
+      try {
+        await syncDefaultShiftTimings(supabase, rawShifts);
+      } catch {
+        // ignore
+      }
+    }
+
+    const usedShiftIncharges: string[] = [];
+    const seenUsed = new Set<string>();
+    for (const row of (usedShiftInchargesRes.data as Array<{ incharge_name?: string | null }>) ?? []) {
+      const clean = (row.incharge_name || "").trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seenUsed.has(key)) {
+        seenUsed.add(key);
+        usedShiftIncharges.push(clean);
+      }
+    }
+
+    return {
+      machines: (machinesRes.data as DbMachineRow[]).map(mapDbMachineToUi),
+      operators: (operatorsRes.data as DbOperatorRow[]).map((op) => op.name),
+      shiftIncharges: ((shiftInchargesRes.data as DbShiftInchargeRow[]) ?? []).map((row) => ({
+        id: Number(row.id) || 0,
+        name: (row.name || "").trim(),
+        isActive: row.is_active !== false,
+        createdAt: row.created_at || undefined,
+      })),
+      usedShiftIncharges,
+      items: (itemsRes.data as DbItemRow[]).map(mapDbItemToUi),
+      lines: linesRes.data
+        ? (linesRes.data as DbProductionLineRow[]).map(mapDbLineToUi)
+        : [],
+      shifts: rawShifts.map(mapDbShiftToUi),
+      cycleTimes: cycleTimesRes.data
+        ? (cycleTimesRes.data as DbCycleTimeRow[]).map(mapDbCycleTimeToUi)
+        : [],
+    };
+  },
+  ["master-data-v1"],
+  {
+    tags: [MASTER_DATA_CACHE_TAG],
+    revalidate: 300,
+  }
+);
+
 /**
- * ACTION 1: Fetch All Master Data in Parallel
+ * ACTION 1: Fetch All Master Data in Parallel (Cached via unstable_cache)
  * Fetches machines, operators, items, production_lines, shifts, and cycle_times.
  */
 export async function getMasterData(): Promise<MasterDataState> {
-  const supabase = createAdminClient();
-
-  const [
-    machinesRes,
-    operatorsRes,
-    shiftInchargesRes,
-    usedShiftInchargesRes,
-    itemsRes,
-    linesRes,
-    shiftsRes,
-    cycleTimesRes,
-  ] = await Promise.all([
-    supabase
-      .from("machines")
-      .select("*")
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true }),
-    supabase
-      .from("operators")
-      .select("*")
-      .eq("is_active", true)
-      .order("name", { ascending: true }),
-    supabase
-      .from("shift_incharges")
-      .select("*")
-      .order("name", { ascending: true }),
-    supabase
-      .from("shift_line_incharges")
-      .select("incharge_name, updated_at")
-      .order("updated_at", { ascending: false })
-      .limit(250),
-    supabase.from("items").select("*").order("item_code", { ascending: true }),
-    supabase
-      .from("production_lines")
-      .select("*")
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("shifts")
-      .select("*")
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("machine_item_cycle_times")
-      .select("*")
-      .eq("is_active", true),
-  ]);
-
-  if (machinesRes.error) throw new Error(machinesRes.error.message);
-  if (operatorsRes.error) throw new Error(operatorsRes.error.message);
-  if (shiftInchargesRes.error) {
-    console.warn("Failed to fetch shift_incharges:", shiftInchargesRes.error.message);
-  }
-  if (usedShiftInchargesRes.error) {
-    console.warn(
-      "Failed to fetch pre-used shift_line_incharges:",
-      usedShiftInchargesRes.error.message
-    );
-  }
-  if (itemsRes.error) throw new Error(itemsRes.error.message);
-  if (linesRes.error) throw new Error(linesRes.error.message);
-  if (shiftsRes.error) throw new Error(shiftsRes.error.message);
-  if (cycleTimesRes.error) throw new Error(cycleTimesRes.error.message);
-
-  const rawShifts = (shiftsRes.data as DbShiftRow[]) ?? [];
-  if (rawShifts.length > 0) {
-    try {
-      await syncDefaultShiftTimings(supabase, rawShifts);
-    } catch {
-      // ignore
-    }
-  }
-
-  const usedShiftIncharges: string[] = [];
-  const seenUsed = new Set<string>();
-  for (const row of (usedShiftInchargesRes.data as Array<{ incharge_name?: string | null }>) ?? []) {
-    const clean = (row.incharge_name || "").trim();
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (!seenUsed.has(key)) {
-      seenUsed.add(key);
-      usedShiftIncharges.push(clean);
-    }
-  }
-
-  return {
-    machines: (machinesRes.data as DbMachineRow[]).map(mapDbMachineToUi),
-    operators: (operatorsRes.data as DbOperatorRow[]).map((op) => op.name),
-    shiftIncharges: ((shiftInchargesRes.data as DbShiftInchargeRow[]) ?? []).map((row) => ({
-      id: Number(row.id) || 0,
-      name: (row.name || "").trim(),
-      isActive: row.is_active !== false,
-      createdAt: row.created_at || undefined,
-    })),
-    usedShiftIncharges,
-    items: (itemsRes.data as DbItemRow[]).map(mapDbItemToUi),
-    lines: linesRes.data
-      ? (linesRes.data as DbProductionLineRow[]).map(mapDbLineToUi)
-      : [],
-    shifts: rawShifts.map(mapDbShiftToUi),
-    cycleTimes: cycleTimesRes.data
-      ? (cycleTimesRes.data as DbCycleTimeRow[]).map(mapDbCycleTimeToUi)
-      : [],
-  };
+  return getCachedMasterData();
 }
 
 /**
@@ -1230,8 +1248,10 @@ async function syncMachineItemCycleTimes(
       });
     if (retry.error) {
       console.warn("Failed to auto-sync machine_item_cycle_times:", retry.error.message);
+      return;
     }
   }
+  revalidateTag(MASTER_DATA_CACHE_TAG);
 }
 
 function reconcileMergedSplitGroups(
@@ -1692,7 +1712,7 @@ export async function upsertMachineMaster(
 
   if (error) throw new Error(error.message);
 
-  revalidatePath("/");
+  revalidateMasterDataCache();
   const machineUi = mapDbMachineToUi(data as DbMachineRow);
   return {
     success: true,
@@ -1769,7 +1789,7 @@ export async function updateMachine(payload: UpdateMachinePayload): Promise<{
       return { success: false, error: msg };
     }
 
-    revalidatePath("/");
+    revalidateMasterDataCache();
     return {
       success: true,
       data: mapDbMachineToUi(data as DbMachineRow),
@@ -1792,7 +1812,7 @@ export async function disableMachineMaster(machineId: string) {
     .eq("id", machineId);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -1824,7 +1844,7 @@ export async function upsertItemMaster(
 
   if (error) throw new Error(error.message);
 
-  revalidatePath("/");
+  revalidateMasterDataCache();
   const itemUi = mapDbItemToUi(data as DbItemRow);
   return {
     success: true,
@@ -1839,7 +1859,7 @@ export async function deleteItemMaster(itemId: string) {
   const { error } = await supabase.from("items").delete().eq("id", itemId);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -1854,7 +1874,7 @@ export async function addOperatorMaster(operatorName: string) {
     .maybeSingle();
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return {
     success: true,
     name: cleanName,
@@ -1874,7 +1894,7 @@ export async function removeOperatorMaster(operatorName: string) {
     .eq("name", operatorName.trim());
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -1943,7 +1963,7 @@ export async function updateOperatorMaster(input: {
     }
   }
 
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return {
     success: true,
     operator: {
@@ -2253,7 +2273,7 @@ export async function updateItemMaster(input: {
     }
   }
 
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true, renames };
 }
 
@@ -2313,7 +2333,7 @@ export async function upsertMachineItemCycleTime(entry: MachineItemCycleTime) {
     console.warn("Failed to upsert machine_item_cycle_times:", error.message);
     return { success: false, error: error.message };
   }
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2326,7 +2346,7 @@ export async function deleteMachineItemCycleTime(id: number) {
     .eq("id", id);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2346,7 +2366,7 @@ export async function upsertProductionLine(line: ProductionLineMaster) {
   );
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2371,7 +2391,7 @@ export async function upsertShiftMaster(shift: ShiftMaster) {
   );
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2385,7 +2405,7 @@ export async function deleteProductionLine(lineId: string) {
     .eq("id", lineId);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2399,7 +2419,7 @@ export async function deleteShiftMaster(shiftId: string) {
     .eq("id", shiftId);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2856,7 +2876,7 @@ export async function addShiftIncharge(name: string): Promise<{
         .select()
         .single();
       if (reactErr) throw new Error(reactErr.message);
-      revalidatePath("/");
+      revalidateMasterDataCache();
       return {
         success: true,
         incharge: {
@@ -2878,7 +2898,7 @@ export async function addShiftIncharge(name: string): Promise<{
 
   if (error) throw new Error(error.message);
 
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return {
     success: true,
     incharge: {
@@ -2902,7 +2922,7 @@ export async function toggleShiftInchargeStatus(
     .eq("id", id);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -2950,7 +2970,7 @@ export async function updateShiftIncharge(input: {
     }
   }
 
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return {
     success: true,
     incharge: {
@@ -2971,7 +2991,7 @@ export async function deleteShiftIncharge(id: number): Promise<{ success: boolea
     .eq("id", id);
 
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  revalidateMasterDataCache();
   return { success: true };
 }
 
@@ -3034,6 +3054,7 @@ export async function saveShiftLineIncharge(
     );
 
   if (error) throw new Error(error.message);
+  revalidateTag(MASTER_DATA_CACHE_TAG);
   return { success: true, inchargeName: cleanName };
 }
 
