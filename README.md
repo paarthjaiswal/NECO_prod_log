@@ -94,14 +94,22 @@ flowchart LR
 
 ## Run Locally
 
-**Prerequisites:** Node.js `20+`, `npm`, and a Supabase project configured with the application tables and RPCs.
+**Prerequisites:** Node.js `20+`, `npm`, and a Supabase project initialized from `supabase/migrations/20261201000000_initial_schema.sql`.
 
 | Variable | Purpose |
 | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Base URL of the Supabase project |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Public anon key for `/unit-head` SSR sessions (`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` fallback) |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public client/anon key from `.env.example` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` also accepted) |
 | `SUPABASE_SECRET_KEY` | Server-side secret key used by `createAdminClient()` in Server Actions |
 | `UNIT_HEAD_EMAIL` | Optional login email for `/unit-head` (defaults to `unithead@neco.com`) |
+
+### Deploying to a New Environment
+
+1. **Create Supabase Project:** Select **Mumbai (`ap-south-1`)** to match `"regions": ["bom1"]` in `vercel.json`.
+2. **Apply Schema:**
+   - **CLI:** Run `npx supabase link --project-ref <NEW_PROJECT_REF>` and `npx supabase db push --remote`.
+   - **SQL Editor (No CLI):** Paste `supabase/migrations/20261201000000_initial_schema.sql` into SQL Editor, run it, then run `NOTIFY pgrst, 'reload schema';`.
+3. **Deploy App:** Deploy to Vercel (or your host) and paste the new Supabase URL and keys from `.env.example` into Environment Variables.
 
 ```bash
 git clone https://github.com/paarthjaiswal/NECO_prod_log.git
