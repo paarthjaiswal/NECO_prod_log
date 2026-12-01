@@ -947,6 +947,7 @@ export async function getMasterData(): Promise<MasterDataState> {
     machinesRes,
     operatorsRes,
     shiftInchargesRes,
+    usedShiftInchargesRes,
     itemsRes,
     linesRes,
     shiftsRes,
@@ -966,6 +967,11 @@ export async function getMasterData(): Promise<MasterDataState> {
       .from("shift_incharges")
       .select("*")
       .order("name", { ascending: true }),
+    supabase
+      .from("shift_line_incharges")
+      .select("incharge_name, updated_at")
+      .order("updated_at", { ascending: false })
+      .limit(250),
     supabase.from("items").select("*").order("item_code", { ascending: true }),
     supabase
       .from("production_lines")
@@ -988,6 +994,12 @@ export async function getMasterData(): Promise<MasterDataState> {
   if (shiftInchargesRes.error) {
     console.warn("Failed to fetch shift_incharges:", shiftInchargesRes.error.message);
   }
+  if (usedShiftInchargesRes.error) {
+    console.warn(
+      "Failed to fetch pre-used shift_line_incharges:",
+      usedShiftInchargesRes.error.message
+    );
+  }
   if (itemsRes.error) throw new Error(itemsRes.error.message);
   if (linesRes.error) throw new Error(linesRes.error.message);
   if (shiftsRes.error) throw new Error(shiftsRes.error.message);
@@ -1002,6 +1014,18 @@ export async function getMasterData(): Promise<MasterDataState> {
     }
   }
 
+  const usedShiftIncharges: string[] = [];
+  const seenUsed = new Set<string>();
+  for (const row of (usedShiftInchargesRes.data as Array<{ incharge_name?: string | null }>) ?? []) {
+    const clean = (row.incharge_name || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seenUsed.has(key)) {
+      seenUsed.add(key);
+      usedShiftIncharges.push(clean);
+    }
+  }
+
   return {
     machines: (machinesRes.data as DbMachineRow[]).map(mapDbMachineToUi),
     operators: (operatorsRes.data as DbOperatorRow[]).map((op) => op.name),
@@ -1011,6 +1035,7 @@ export async function getMasterData(): Promise<MasterDataState> {
       isActive: row.is_active !== false,
       createdAt: row.created_at || undefined,
     })),
+    usedShiftIncharges,
     items: (itemsRes.data as DbItemRow[]).map(mapDbItemToUi),
     lines: linesRes.data
       ? (linesRes.data as DbProductionLineRow[]).map(mapDbLineToUi)
