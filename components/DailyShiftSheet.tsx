@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Download,
   CheckCircle2,
@@ -54,6 +54,7 @@ import {
 } from '@/actions/shiftActions';
 import { useFeedback } from '@/context/FeedbackContext';
 import { ShiftInchargeBar } from './ShiftInchargeBar';
+import { SupervisorRequiredModal } from './SupervisorRequiredModal';
 import {
   BreakdownKey,
   BD_KEYS,
@@ -115,6 +116,7 @@ interface DailyShiftSheetProps {
   onChangeShiftInchargeName?: (name: string) => void;
   onSaveShiftIncharge?: (name?: string) => Promise<void> | void;
   isSavingIncharge?: boolean;
+  isShiftLoading?: boolean;
 }
 
 export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
@@ -147,6 +149,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   onChangeShiftInchargeName,
   onSaveShiftIncharge,
   isSavingIncharge = false,
+  isShiftLoading = false,
 }) => {
   const currentDate = propCurrentDate ?? propSelectedDate ?? "";
   const selectedDate = currentDate;
@@ -162,6 +165,50 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   const items = useMemo(() => masterData?.items ?? [], [masterData?.items]);
   const uniqueItems = useMemo(() => getUniqueItems(items), [items]);
   const cycleTimes = useMemo(() => masterData?.cycleTimes ?? [], [masterData?.cycleTimes]);
+
+  // Hard Supervisor (Incharge) Gate
+  const hasSupervisor = (shiftInchargeName ?? '').trim().length > 0;
+  const isSupervisorMissing = !hasSupervisor && !isShiftLocked;
+  const [showSupervisorModal, setShowSupervisorModal] = useState(false);
+  const [supervisorModalAction, setSupervisorModalAction] = useState<string>('enter daily shift details');
+  const [supervisorHighlightPulse, setSupervisorHighlightPulse] = useState(false);
+  const supervisorInputRef = useRef<HTMLSelectElement | HTMLInputElement | null>(null);
+
+  const openSupervisorGate = useCallback((actionLabel: string) => {
+    setSupervisorModalAction(actionLabel);
+    setShowSupervisorModal(true);
+  }, []);
+
+  const ensureSupervisorForAction = useCallback(
+    (actionLabel: string): boolean => {
+      if (hasSupervisor || isShiftLocked) return true;
+      openSupervisorGate(actionLabel);
+      return false;
+    },
+    [hasSupervisor, isShiftLocked, openSupervisorGate]
+  );
+
+  const handleFocusSupervisorInput = useCallback(() => {
+    setSupervisorHighlightPulse(true);
+    requestAnimationFrame(() => {
+      const el = supervisorInputRef.current;
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el?.focus();
+      if (el instanceof HTMLInputElement) el.select();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!supervisorHighlightPulse) return;
+    const t = setTimeout(() => setSupervisorHighlightPulse(false), 1800);
+    return () => clearTimeout(t);
+  }, [supervisorHighlightPulse]);
+
+  useEffect(() => {
+    if (hasSupervisor && showSupervisorModal) {
+      setShowSupervisorModal(false);
+    }
+  }, [hasSupervisor, showSupervisorModal]);
 
   // --------------------------------------------------------------------------
   // SHIFT FINISHED PRODUCTION (Item Totals) State & Logic
@@ -313,6 +360,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
     value: string | number
   ) => {
     if (isReadOnly || !onShiftItemTotalsChange) return;
+    if (!ensureSupervisorForAction("enter finished production details")) return;
     const currentList = propShiftItemTotals || [];
     let found = false;
     const nextList: ShiftItemProductionRow[] = currentList.map((row) => {
@@ -353,6 +401,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
 
   const handleAddManualItem = (itemId: string) => {
     if (isReadOnly) return;
+    if (!ensureSupervisorForAction("add an item to finished production")) return;
     const match = items.find((it) => it.id === itemId);
     if (!match) return;
     const key = buildCanonicalItemKey(match.itemCode, match.itemName);
@@ -363,6 +412,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
 
   const handleRemoveManualItem = (itemKey: string) => {
     if (isReadOnly) return;
+    if (!ensureSupervisorForAction("modify finished production items")) return;
     setManualItemKeys((prev) => prev.filter((k) => k !== itemKey));
     if (onShiftItemTotalsChange && propShiftItemTotals) {
       const nextList = propShiftItemTotals.filter((row) => {
@@ -563,6 +613,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   const updateRow = useCallback(
     (index: number, updatedFields: Partial<MachineShiftRow>) => {
       if (isShiftLocked) return;
+      if (!ensureSupervisorForAction('enter daily shift details')) return;
       const targetRow = cleanRows[index] || rows[index];
       if (!targetRow) return;
       const targetMachineId = targetRow.machineId;
@@ -593,13 +644,14 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         onRowsChange(updatedRows);
       }
     },
-    [isShiftLocked, cleanRows, rows, onRowsChange, shiftWorkingMinutes, currentDate, currentShift, currentLine]
+    [isShiftLocked, ensureSupervisorForAction, cleanRows, rows, onRowsChange, shiftWorkingMinutes, currentDate, currentShift, currentLine]
   );
 
   // Split machine row into multiple runs (defaults to Merged DT = true)
   const handleSplitMachineRow = useCallback(
     (rowIndex: number) => {
       if (isShiftLocked) return;
+      if (!ensureSupervisorForAction('split machine runs')) return;
       const baseRow = cleanRows[rowIndex] || rows[rowIndex];
       if (!baseRow) return;
 
@@ -708,7 +760,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         onRowsChange(balancedRows);
       }
     },
-    [isShiftLocked, cleanRows, rows, shiftWorkingMinutes, onRowsChange]
+    [isShiftLocked, ensureSupervisorForAction, cleanRows, rows, shiftWorkingMinutes, onRowsChange]
   );
 
   // Remove a split sub-row (restoring full combined DT/OT onto sole remaining row when back to 1)
@@ -1391,6 +1443,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   // 5. Add Temporary Machine for this shift (not saved to Master Data)
   const handleAddTempMachine = useCallback(() => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('add a temporary machine')) return;
     const trimmedName = tempMachineName.trim();
     if (!trimmedName) {
       alert("Please enter a Temporary Machine Name");
@@ -1474,10 +1527,13 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
     rows,
     shiftWorkingMinutes,
     onRowsChange,
+    ensureSupervisorForAction,
   ]);
 
   // 6. Cycle Time Change Handler (Live stdOutput Recalculation)
   const handleCycleTimeChange = (rowIndex: number, rawVal: string) => {
+    if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('enter daily shift details')) return;
     const newCt = Math.max(0, Number(rawVal) || 0);
     const row = rows[rowIndex];
     if (!row) return;
@@ -1515,6 +1571,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   // 6B. Machine Overtime Change Handler (baseShiftMinutes + overtimeMinutes -> Live Std Output & Time Balance)
   const handleOvertimeChange = (rowIndex: number, rawVal: string) => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('enter overtime minutes')) return;
     const targetRow = cleanRows[rowIndex] || rows[rowIndex];
     if (!targetRow) return;
 
@@ -1582,6 +1639,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   const handleBreakdownChange = useCallback(
     (index: number, field: BreakdownKey, val: number) => {
       if (isShiftLocked) return;
+      if (!ensureSupervisorForAction('enter breakdown minutes')) return;
       const targetRow = cleanRows[index] || rows[index];
       if (!targetRow) return;
       const safeVal = isNaN(val) ? 0 : round2(Math.max(0, val));
@@ -1644,12 +1702,13 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         },
       });
     },
-    [isShiftLocked, cleanRows, rows, shiftWorkingMinutes, onRowsChange, updateRow]
+    [isShiftLocked, ensureSupervisorForAction, cleanRows, rows, shiftWorkingMinutes, onRowsChange, updateRow]
   );
 
   // Quick-adjust the currently focused BD cell (+5, +10, +15, +30, +60, -5, Clear)
   const handleQuickAdjustBd = (deltaOrExact: number, mode: 'add' | 'set' = 'add') => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('enter breakdown minutes')) return;
     const active = activeBdCell || { rowIndex: 0, field: 'noDisc' };
     const targetRow = cleanRows[active.rowIndex] || rows[active.rowIndex] || rows[0];
     if (!targetRow) return;
@@ -1676,6 +1735,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   // Auto-balance unaccounted minutes into the active BD column (or noDisc if none focused on that row)
   const handleFillUnaccountedBd = (rowIndex: number, preferredField?: BreakdownKey) => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('enter breakdown minutes')) return;
     const row = cleanRows[rowIndex] || rows[rowIndex];
     if (!row) return;
 
@@ -1706,6 +1766,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   // Apply bulk breakdown minutes across all machines on the line (e.g., Power Cut)
   const handleApplyBulkLineBd = () => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('apply line-wide breakdown')) return;
     const minsToAdd = parseFloat(bulkBdMinutes);
     if (isNaN(minsToAdd) || minsToAdd <= 0) return;
 
@@ -1765,6 +1826,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   // Apply bulk line overtime (+30m/+60m/+90m/+120m or Clear) to active machines (or all primary runs if none active)
   const handleApplyBulkLineOt = (minsOrClear: number | 'clear') => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('apply overtime minutes')) return;
     const hasActive = activeMachineIds.size > 0;
     const seenMach = new Set<string>();
     const touchedIds = new Set<string>();
@@ -1880,6 +1942,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   // Reset current shift sheet to blank rows
   const handleClearSheet = () => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction('clear shift sheet rows')) return;
     if (window.confirm('Clear all inputs on this shift sheet?')) {
       setBdDrafts({});
       patchRows(() => ({
@@ -1907,6 +1970,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       alert(shiftLock?.reason || 'Shift is locked. Data is read-only.');
       return;
     }
+    if (!ensureSupervisorForAction('save daily shift details')) return;
 
     // Step A: Normalize working minutes cleanly and apply ±2m buffer to touched machine groups
     const normalizedPreBuffer = cleanRows.map((r) => {
@@ -2297,7 +2361,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setShowAddMachineBar((prev) => !prev)}
+                onClick={() => {
+                  if (!ensureSupervisorForAction('add a machine')) return;
+                  setShowAddMachineBar((prev) => !prev);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-slate-800 text-white hover:bg-slate-700"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -2305,7 +2372,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setShowAddTempMachineBar((prev) => !prev)}
+                onClick={() => {
+                  if (!ensureSupervisorForAction('add a temporary machine')) return;
+                  setShowAddTempMachineBar((prev) => !prev);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-amber-600 text-white hover:bg-amber-500 shadow-2xs"
                 title="Add temporary machine for this shift (not saved in Master Data)"
               >
@@ -2315,6 +2385,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (!ensureSupervisorForAction('add an operator')) return;
                   setQuickAddOperatorRowIdx(0);
                   setNewOperatorName('');
                   setQuickAddError(null);
@@ -2328,6 +2399,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (!ensureSupervisorForAction('add an item')) return;
                   setQuickAddItemRowIdx(0);
                   setNewItemCode('');
                   setNewItemName('');
@@ -2417,20 +2489,53 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       {/* Shift / Line Incharge Bar (synced with Machines page) */}
       {onChangeShiftInchargeName && (
         <ShiftInchargeBar
+          autoSaveOnSelectOrBlur
           shiftIncharges={masterData?.shiftIncharges ?? []}
+          usedShiftIncharges={masterData?.usedShiftIncharges ?? []}
           value={shiftInchargeName}
           savedValue={savedShiftInchargeName}
           onChange={onChangeShiftInchargeName}
           onSave={onSaveShiftIncharge}
+          onRefreshMasterData={onRefreshMasterData}
           selectedShift={selectedShift}
           selectedLine={selectedLine}
           isReadOnly={isReadOnly}
           isSaving={isSavingIncharge}
+          isLoading={isShiftLoading}
+          inputRef={supervisorInputRef}
+          highlightPulse={supervisorHighlightPulse}
+          isRequiredMissing={!hasSupervisor && !isShiftLocked && !isShiftLoading}
         />
       )}
 
       {/* Quick Breakdown Entry & Line-Wide Bulk Action Strip: Hidden when Shift is Locked */}
       {!isShiftLocked && (
+        <div
+          className="relative"
+          onFocusCapture={(e) => {
+            if (!isSupervisorMissing) return;
+            e.preventDefault();
+            (e.target as HTMLElement)?.blur?.();
+            openSupervisorGate('enter breakdown or overtime details');
+          }}
+          onKeyDownCapture={(e) => {
+            if (!isSupervisorMissing) return;
+            if (e.key === 'Tab' || e.key === 'Shift' || e.key === 'Escape') return;
+            e.preventDefault();
+            openSupervisorGate('enter breakdown or overtime details');
+          }}
+        >
+          {isSupervisorMissing && (
+            <div
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openSupervisorGate('enter breakdown or overtime details');
+              }}
+              title="Enter Shift / Line Supervisor above to unlock Quick BD & Overtime controls"
+              className="absolute inset-0 z-20 cursor-not-allowed bg-slate-50/35 rounded-lg"
+            />
+          )}
         <div className="bg-amber-50/35 border border-amber-200 border-l-4 border-l-amber-500 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
           {/* Left: Context-Sensitive Quick-Add Buttons for the Focused BD Cell */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -2607,6 +2712,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {/* Inline Quick Add Machine Bar */}
@@ -2703,7 +2809,53 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       )}
       </div>
 
-      {/* Interactive Paper Log Sheet (Grouped Table) */}
+      {/* Subtle Supervisor Lock Banner */}
+      {isSupervisorMissing && !isShiftLoading && (
+        <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-rose-500 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-2xs">
+          <div className="flex items-center gap-2 font-semibold">
+            <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            <span>
+              Sheet locked — enter <strong>Shift / Line Supervisor</strong> above to start filling data
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleFocusSupervisorInput}
+            className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors cursor-pointer"
+          >
+            Enter Supervisor
+          </button>
+        </div>
+      )}
+
+      {/* Interactive Paper Log Sheet + Shift Finished Production (Gated until Supervisor filled) */}
+      <div
+        className="relative z-10 space-y-3"
+        aria-disabled={isSupervisorMissing}
+        onFocusCapture={(e) => {
+          if (!isSupervisorMissing) return;
+          e.preventDefault();
+          (e.target as HTMLElement)?.blur?.();
+          openSupervisorGate('enter daily shift details');
+        }}
+        onKeyDownCapture={(e) => {
+          if (!isSupervisorMissing) return;
+          if (e.key === 'Tab' || e.key === 'Shift' || e.key === 'Escape') return;
+          e.preventDefault();
+          openSupervisorGate('enter daily shift details');
+        }}
+      >
+        {isSupervisorMissing && (
+          <div
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openSupervisorGate('enter daily shift details');
+            }}
+            title="Enter Shift / Line Supervisor above to unlock data entry"
+            className="absolute inset-0 z-30 cursor-not-allowed bg-slate-50/35 rounded-lg"
+          />
+        )}
       <div className="bg-white rounded-lg border border-slate-300 shadow-xs overflow-hidden flex flex-col">
         <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-270px)] min-h-[380px]">
           <table className="w-full text-xs text-left border-collapse select-none min-w-310">
@@ -4264,6 +4416,17 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
           </table>
         </div>
       </div>
+      </div>
+
+      <SupervisorRequiredModal
+        isOpen={showSupervisorModal}
+        logDate={currentDate}
+        shift={currentShift}
+        line={currentLine}
+        attemptedAction={supervisorModalAction}
+        onClose={() => setShowSupervisorModal(false)}
+        onFocusSupervisor={handleFocusSupervisorInput}
+      />
 
       {/* Compact Inline Modal / Popover for Quick Creating Operators & Items */}
       {(quickAddOperatorRowIdx !== null || quickAddItemRowIdx !== null) && (

@@ -392,6 +392,7 @@ export default function DashboardClient({
     initialShiftInchargeName
   );
   const [isSavingIncharge, setIsSavingIncharge] = useState<boolean>(false);
+  const [isShiftLoading, setIsShiftLoading] = useState<boolean>(false);
 
   // Read URL query parameters on initial mount (client-only to prevent hydration mismatch)
   useEffect(() => {
@@ -835,6 +836,7 @@ export default function DashboardClient({
     setHasUnsavedDraft(false);
     setShiftInchargeName("");
     setSavedShiftInchargeName("");
+    setIsShiftLoading(true);
 
     // Do NOT restore unsaved localStorage draft if shift is locked
     if (!isShiftLocked) {
@@ -877,7 +879,12 @@ export default function DashboardClient({
                     setSavedShiftInchargeName(cleanInc);
                   }
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                  if (isMounted && currentFetchId === shiftFetchIdRef.current) {
+                    setIsShiftLoading(false);
+                  }
+                });
               return;
             } else {
               localStorage.removeItem(activeDraftKey);
@@ -919,7 +926,11 @@ export default function DashboardClient({
         errorTitle: "Failed to load shift sheet",
         taskKey: "shift-sheet-fetch",
       }
-    );
+    ).finally(() => {
+      if (isMounted && currentFetchId === shiftFetchIdRef.current) {
+        setIsShiftLoading(false);
+      }
+    });
 
     return () => {
       isMounted = false;
@@ -943,6 +954,7 @@ export default function DashboardClient({
     }
     setHasUnsavedDraft(false);
     const currentFetchId = ++shiftFetchIdRef.current;
+    setIsShiftLoading(true);
 
     await runWithFeedback(
       async () => {
@@ -975,8 +987,25 @@ export default function DashboardClient({
         errorTitle: "Could not reload shift rows",
         taskKey: "shift-sheet-fetch",
       }
-    );
+    ).finally(() => {
+      if (currentFetchId === shiftFetchIdRef.current) {
+        setIsShiftLoading(false);
+      }
+    });
   };
+
+  const recordUsedShiftIncharge = useCallback((name: string) => {
+    const clean = (name || "").trim();
+    if (!clean) return;
+    setMasterData((prev) => {
+      const existing = prev.usedShiftIncharges ?? [];
+      const filtered = existing.filter((n) => n.trim().toLowerCase() !== clean.toLowerCase());
+      return {
+        ...prev,
+        usedShiftIncharges: [clean, ...filtered],
+      };
+    });
+  }, []);
 
   const handleSaveShiftIncharge = async (nameOverride?: string) => {
     if (isShiftLocked) {
@@ -999,6 +1028,7 @@ export default function DashboardClient({
       if (res?.success) {
         setShiftInchargeName(res.inchargeName);
         setSavedShiftInchargeName(res.inchargeName);
+        recordUsedShiftIncharge(res.inchargeName);
         notifySuccess(
           res.inchargeName ? "Shift Incharge Saved" : "Shift Incharge Cleared",
           `${selectedLine} • ${selectedShift}: ${res.inchargeName || "Unassigned"}`
@@ -1175,6 +1205,7 @@ export default function DashboardClient({
           if (incRes?.success) {
             setShiftInchargeName(incRes.inchargeName);
             setSavedShiftInchargeName(incRes.inchargeName);
+            recordUsedShiftIncharge(incRes.inchargeName);
           }
           setHasUnsavedDraft(false);
           try {
@@ -1229,6 +1260,7 @@ export default function DashboardClient({
         if (incRes?.success) {
           setShiftInchargeName(incRes.inchargeName);
           setSavedShiftInchargeName(incRes.inchargeName);
+          recordUsedShiftIncharge(incRes.inchargeName);
         }
         if (result?.success && result?.row) {
           const exists = displayRows.some(
@@ -1299,6 +1331,7 @@ export default function DashboardClient({
         if (incRes?.success) {
           setShiftInchargeName(incRes.inchargeName);
           setSavedShiftInchargeName(incRes.inchargeName);
+          recordUsedShiftIncharge(incRes.inchargeName);
         }
         if (result?.success && result?.rows) {
           const targetMachineId = sanitizedRuns[0].machineId;
@@ -1377,6 +1410,7 @@ export default function DashboardClient({
         if (incRes?.success) {
           setShiftInchargeName(incRes.inchargeName);
           setSavedShiftInchargeName(incRes.inchargeName);
+          recordUsedShiftIncharge(incRes.inchargeName);
         }
         if (result?.success) {
           setShiftItemTotals(sanitizedTotals);
@@ -1587,6 +1621,7 @@ export default function DashboardClient({
             onChangeShiftInchargeName={setShiftInchargeName}
             onSaveShiftIncharge={handleSaveShiftIncharge}
             isSavingIncharge={isSavingIncharge}
+            isShiftLoading={isShiftLoading}
             isSaving={isPending}
             currentDate={selectedDate}
             selectedDate={selectedDate}
@@ -1639,6 +1674,7 @@ export default function DashboardClient({
             onChangeShiftInchargeName={setShiftInchargeName}
             onSaveShiftIncharge={handleSaveShiftIncharge}
             isSavingIncharge={isSavingIncharge}
+            isShiftLoading={isShiftLoading}
             onRefreshMasterData={handleRefreshMasterData}
             onRowsChange={handleRowsChange}
             isSaving={isPending}

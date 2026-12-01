@@ -33,6 +33,7 @@ import {
 } from "@/types";
 import { ShiftProductionSection } from "./ShiftProductionSection";
 import { ShiftInchargeBar } from "./ShiftInchargeBar";
+import { SupervisorRequiredModal } from "./SupervisorRequiredModal";
 import {
   calculateEfficiency,
   calculateTotalBreakdown,
@@ -84,6 +85,7 @@ export interface OperatorKioskProps {
   onChangeShiftInchargeName?: (name: string) => void;
   onSaveShiftIncharge?: (name?: string) => Promise<void> | void;
   isSavingIncharge?: boolean;
+  isShiftLoading?: boolean;
   onRefreshMasterData?: () => Promise<void>;
   onRowsChange?: (rows: MachineShiftRow[]) => void;
   isSaving?: boolean;
@@ -279,6 +281,7 @@ export function OperatorKiosk({
   onChangeShiftInchargeName,
   onSaveShiftIncharge,
   isSavingIncharge = false,
+  isShiftLoading = false,
   onRefreshMasterData,
   onRowsChange,
   isSaving = false,
@@ -362,6 +365,76 @@ export function OperatorKiosk({
       }
     },
     [onSelectMachineHandler]
+  );
+
+  // Hard Supervisor (Incharge) Gate
+  const hasSupervisor = (shiftInchargeName ?? "").trim().length > 0;
+  const isSupervisorBlocked = !hasSupervisor && !isShiftLocked;
+  const [showSupervisorModal, setShowSupervisorModal] = useState(false);
+  const [supervisorModalAction, setSupervisorModalAction] = useState<string>("open machine details");
+  const [supervisorHighlightPulse, setSupervisorHighlightPulse] = useState(false);
+  const supervisorInputRef = useRef<HTMLSelectElement | HTMLInputElement | null>(null);
+
+  const openSupervisorGate = useCallback((actionLabel: string) => {
+    setSupervisorModalAction(actionLabel);
+    setShowSupervisorModal(true);
+  }, []);
+
+  const ensureSupervisorForAction = useCallback(
+    (actionLabel: string): boolean => {
+      if (hasSupervisor || isShiftLocked) return true;
+      openSupervisorGate(actionLabel);
+      return false;
+    },
+    [hasSupervisor, isShiftLocked, openSupervisorGate]
+  );
+
+  const handleFocusSupervisorInput = useCallback(() => {
+    setSupervisorHighlightPulse(true);
+    requestAnimationFrame(() => {
+      const el = supervisorInputRef.current;
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus();
+      if (el instanceof HTMLInputElement) el.select();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!supervisorHighlightPulse) return;
+    const t = setTimeout(() => setSupervisorHighlightPulse(false), 1800);
+    return () => clearTimeout(t);
+  }, [supervisorHighlightPulse]);
+
+  useEffect(() => {
+    if (hasSupervisor && showSupervisorModal) {
+      setShowSupervisorModal(false);
+    }
+  }, [hasSupervisor, showSupervisorModal]);
+
+  // Exit any open machine/production view immediately if supervisor is cleared or shift has no supervisor
+  useEffect(() => {
+    if (isSupervisorBlocked && !isShiftLoading && selectedMachineId !== null) {
+      onSelectMachineId(null);
+    }
+  }, [isSupervisorBlocked, isShiftLoading, selectedMachineId, onSelectMachineId]);
+
+  const attemptSelectMachine = useCallback(
+    (machineId: string | null, actionLabel?: string, runNoToSelect?: number) => {
+      if (machineId !== null) {
+        const fallbackLabel =
+          machineId === PRODUCTION_STEP_ID
+            ? "open Shift Production"
+            : "open machine details";
+        if (!ensureSupervisorForAction(actionLabel || fallbackLabel)) {
+          return;
+        }
+      }
+      onSelectMachineId(machineId);
+      if (runNoToSelect !== undefined) {
+        setActiveRunNo(runNoToSelect);
+      }
+    },
+    [ensureSupervisorForAction, onSelectMachineId]
   );
 
   const returnTabLabel = useMemo(() => {
@@ -840,6 +913,7 @@ export function OperatorKiosk({
   // Add a split run to this machine (initial split defaults to Combined DT = true)
   const handleAddSplitRun = () => {
     if (isShiftLocked || !selectedMachineId || !draft) return;
+    if (!ensureSupervisorForAction("split machine runs")) return;
     setValidationError(null);
     const currentDraft = draft;
     const baseRun = currentDraft || rows.find((r) => r.machineId === selectedMachineId);
@@ -1283,6 +1357,7 @@ export function OperatorKiosk({
   // Create temporary machine
   const handleAddTempMachine = useCallback(() => {
     if (isShiftLocked) return;
+    if (!ensureSupervisorForAction("add a temporary machine")) return;
     const trimmedName = tempMachineName.trim();
     if (!trimmedName) {
       alert("Please enter a Temporary Machine Name");
@@ -1357,6 +1432,7 @@ export function OperatorKiosk({
     shiftWorkingMinutes,
     onRowsChange,
     onSelectMachineId,
+    ensureSupervisorForAction,
   ]);
 
   // Master Data Quick Creates
@@ -1729,6 +1805,7 @@ export function OperatorKiosk({
   // Executes existing validation + save flow (applying ±2m buffer & Merged DT reconciliation first)
   const executeSave = (): boolean => {
     if (isShiftLocked || isSaving || !draft || !selectedMachineId) return false;
+    if (!ensureSupervisorForAction("save machine details")) return false;
 
     let runsToSave = getRunsForSave();
     const baseShiftMins = getBaseShiftMins(runsToSave[0] || draft);
@@ -1874,7 +1951,7 @@ export function OperatorKiosk({
   const handlePrevMachine = useCallback(() => {
     if (isProductionStep) {
       if (lastLineMachine) {
-        onSelectMachineId(lastLineMachine.id);
+        attemptSelectMachine(lastLineMachine.id, `open ${lastLineMachine.name}`);
         if (typeof window !== "undefined") {
           window.scrollTo({ top: 0, behavior: "instant" });
         }
@@ -1882,33 +1959,34 @@ export function OperatorKiosk({
       return;
     }
     if (prevMachine) {
-      onSelectMachineId(prevMachine.id);
+      attemptSelectMachine(prevMachine.id, `open ${prevMachine.name}`);
       if (typeof window !== "undefined") {
         window.scrollTo({ top: 0, behavior: "instant" });
       }
     }
-  }, [isProductionStep, lastLineMachine, prevMachine, onSelectMachineId]);
+  }, [isProductionStep, lastLineMachine, prevMachine, attemptSelectMachine]);
 
   const handleNextMachine = useCallback(() => {
     if (nextMachine) {
-      onSelectMachineId(nextMachine.id);
+      attemptSelectMachine(nextMachine.id, `open ${nextMachine.name}`);
       if (typeof window !== "undefined") {
         window.scrollTo({ top: 0, behavior: "instant" });
       }
       return;
     }
     if (isLastMachine) {
-      onSelectMachineId(PRODUCTION_STEP_ID);
+      attemptSelectMachine(PRODUCTION_STEP_ID, "open Shift Production");
       if (typeof window !== "undefined") {
         window.scrollTo({ top: 0, behavior: "instant" });
       }
     }
-  }, [nextMachine, isLastMachine, onSelectMachineId]);
+  }, [nextMachine, isLastMachine, attemptSelectMachine]);
 
   // Submit entry: check the 4 Job & Cycle Setup fields first (non-blocking)
   const handleSubmit = (e?: React.FormEvent, advanceAfterSave = false) => {
     if (e) e.preventDefault();
     if (isShiftLocked || isSaving || !draft || !selectedMachineId || isProductionStep) return;
+    if (!ensureSupervisorForAction("save machine details")) return;
 
     pendingAdvanceAfterSaveRef.current = Boolean(advanceAfterSave);
 
@@ -2162,21 +2240,44 @@ export function OperatorKiosk({
         compact
         autoSaveOnSelectOrBlur
         shiftIncharges={masterData?.shiftIncharges ?? []}
+        usedShiftIncharges={masterData?.usedShiftIncharges ?? []}
         value={shiftInchargeName}
         savedValue={savedShiftInchargeName}
         onChange={onChangeShiftInchargeName}
         onSave={onSaveShiftIncharge}
+        onRefreshMasterData={onRefreshMasterData}
         selectedShift={selectedShift}
         selectedLine={selectedLine}
         isReadOnly={isShiftLocked}
         isSaving={isSavingIncharge}
+        isLoading={isShiftLoading}
+        inputRef={supervisorInputRef}
+        highlightPulse={supervisorHighlightPulse}
+        isRequiredMissing={!hasSupervisor && !isShiftLocked && !isShiftLoading}
       />
     ) : null;
+
+  const handleSaveShiftProductionClick = () => {
+    if (!ensureSupervisorForAction("save shift production")) return;
+    onSaveShiftItemProduction?.(shiftItemTotals);
+  };
+
+  const renderSupervisorModal = () => (
+    <SupervisorRequiredModal
+      isOpen={showSupervisorModal}
+      logDate={selectedDate}
+      shift={selectedShift}
+      line={selectedLine}
+      attemptedAction={supervisorModalAction}
+      onClose={() => setShowSupervisorModal(false)}
+      onFocusSupervisor={handleFocusSupervisorInput}
+    />
+  );
 
   // ============================================================================
   // FINAL STEP: SHIFT PRODUCTION (PRE-QC) VIEW
   // ============================================================================
-  if (isProductionStep) {
+  if (isProductionStep && !isSupervisorBlocked) {
     return (
       <div className="w-full space-y-3 pb-24 lg:pb-6">
         {/* Shift Lock Banner */}
@@ -2258,7 +2359,7 @@ export function OperatorKiosk({
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => onSaveShiftItemProduction(shiftItemTotals)}
+              onClick={handleSaveShiftProductionClick}
               className="px-3.5 py-1.5 rounded-md font-bold text-xs uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
             >
               <Check className="w-3.5 h-3.5" />
@@ -2291,7 +2392,7 @@ export function OperatorKiosk({
           saveButtonLabel="Save Shift Production"
           onSave={
             onSaveShiftItemProduction
-              ? () => onSaveShiftItemProduction(shiftItemTotals)
+              ? handleSaveShiftProductionClick
               : undefined
           }
         />
@@ -2320,7 +2421,7 @@ export function OperatorKiosk({
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => onSaveShiftItemProduction(shiftItemTotals)}
+              onClick={handleSaveShiftProductionClick}
               className="h-8 px-3.5 text-xs font-bold rounded-md bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
             >
               <Check className="w-3.5 h-3.5 shrink-0" />
@@ -2347,7 +2448,7 @@ export function OperatorKiosk({
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => onSaveShiftItemProduction(shiftItemTotals)}
+              onClick={handleSaveShiftProductionClick}
               className="min-h-[42px] px-4 rounded-lg font-bold text-xs text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50"
             >
               <Check className="w-4 h-4 shrink-0" />
@@ -2355,14 +2456,15 @@ export function OperatorKiosk({
             </button>
           )}
         </div>
+        {renderSupervisorModal()}
       </div>
     );
   }
 
   // ============================================================================
-  // PART 1: HIGH-DENSITY MACHINE PICKER GRID (when no machine is selected)
+  // PART 1: HIGH-DENSITY MACHINE PICKER GRID (when no machine is selected or supervisor missing)
   // ============================================================================
-  if (!selectedMachineId || !draft) {
+  if (isSupervisorBlocked || !selectedMachineId || !draft) {
     // Filter machine list by search query & status pill
     const filteredMachines = lineMachines.filter((machine) => {
       const machRuns = rows.filter((r) => r.machineId === machine.id);
@@ -2468,6 +2570,24 @@ export function OperatorKiosk({
         {/* Top Control Strip */}
         {renderShiftInchargeStrip()}
 
+        {isSupervisorBlocked && !isShiftLoading && (
+          <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-rose-500 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-2xs">
+            <div className="flex items-center gap-2 font-semibold">
+              <Lock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+              <span>
+                Machine entry locked — enter <strong>Shift / Line Supervisor</strong> above before opening any machine or production step
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleFocusSupervisorInput}
+              className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors cursor-pointer"
+            >
+              Enter Supervisor
+            </button>
+          </div>
+        )}
+
         <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-2">
           {/* Left: Search input */}
           <div className="relative flex-1 min-w-[180px] max-w-xs">
@@ -2532,18 +2652,32 @@ export function OperatorKiosk({
             <span className="hidden sm:inline-block h-4 w-px bg-slate-300 mx-0.5" />
             <button
               type="button"
-              onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+              onClick={() => attemptSelectMachine(PRODUCTION_STEP_ID, "open Shift Production")}
               className={`px-2.5 py-1 text-[11px] font-bold rounded flex items-center gap-1.5 transition-colors cursor-pointer ${
-                hasSavedProduction
+                isSupervisorBlocked
+                  ? "bg-slate-100 text-slate-600 border border-slate-300 hover:border-rose-300"
+                  : hasSavedProduction
                   ? "bg-teal-50 text-teal-800 border border-teal-300 hover:bg-teal-100"
                   : "bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100"
               }`}
-              title="Open Final Step: Shift Production (Pre-QC)"
+              title={
+                isSupervisorBlocked
+                  ? "Locked — enter Shift / Line Supervisor first"
+                  : "Open Final Step: Shift Production (Pre-QC)"
+              }
             >
-              <Package className="w-3 h-3 shrink-0" />
+              {isSupervisorBlocked ? (
+                <Lock className="w-3 h-3 text-rose-500 shrink-0" />
+              ) : (
+                <Package className="w-3 h-3 shrink-0" />
+              )}
               <span>Production</span>
               <span className="font-mono">
-                {hasSavedProduction ? `${totalPreQcPcs.toLocaleString()} pcs` : "Pending"}
+                {isSupervisorBlocked
+                  ? "Locked"
+                  : hasSavedProduction
+                  ? `${totalPreQcPcs.toLocaleString()} pcs`
+                  : "Pending"}
               </span>
             </button>
           </div>
@@ -2553,7 +2687,10 @@ export function OperatorKiosk({
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => setShowAddTempMachineBar((prev) => !prev)}
+                onClick={() => {
+                  if (!ensureSupervisorForAction("add a temporary machine")) return;
+                  setShowAddTempMachineBar((prev) => !prev);
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded bg-amber-600 hover:bg-amber-500 text-white shadow-2xs transition-colors cursor-pointer"
                 title="Add temporary machine to this shift (not saved to Master Data)"
               >
@@ -2562,7 +2699,10 @@ export function OperatorKiosk({
               </button>
               <button
                 type="button"
-                onClick={() => setShowAddMachineBar((prev) => !prev)}
+                onClick={() => {
+                  if (!ensureSupervisorForAction("add a permanent machine")) return;
+                  setShowAddMachineBar((prev) => !prev);
+                }}
                 className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-slate-900 hover:bg-slate-800 text-white shadow-2xs transition-colors cursor-pointer"
               >
                 <Plus className="w-3 h-3 text-emerald-400" />
@@ -2570,7 +2710,10 @@ export function OperatorKiosk({
               </button>
               <button
                 type="button"
-                onClick={() => setShowAddOperatorModal(true)}
+                onClick={() => {
+                  if (!ensureSupervisorForAction("add an operator")) return;
+                  setShowAddOperatorModal(true);
+                }}
                 className="hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition-colors"
               >
                 <UserPlus className="w-3 h-3 text-emerald-600" />
@@ -2578,7 +2721,10 @@ export function OperatorKiosk({
               </button>
               <button
                 type="button"
-                onClick={() => setShowAddItemModal(true)}
+                onClick={() => {
+                  if (!ensureSupervisorForAction("add an item")) return;
+                  setShowAddItemModal(true);
+                }}
                 className="hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition-colors"
               >
                 <PackagePlus className="w-3 h-3 text-emerald-600" />
@@ -2718,8 +2864,10 @@ export function OperatorKiosk({
               isRowActive &&
               machRuns.some((r) => getRowMissingJobSetupFields(r).length > 0);
 
-            // Border color: Rose/Amber = Mismatch, Amber dashed/tint = Unlogged Pending, Emerald = Balanced
-            const cardBorderClass = hasTimeMismatch
+            // Border color: Muted slate/rose when Supervisor gate locked, else status color
+            const cardBorderClass = isSupervisorBlocked
+              ? "border-l-4 border-l-slate-400 bg-slate-50/85 border-slate-300 hover:border-rose-300 opacity-90"
+              : hasTimeMismatch
               ? balance!.missingCycleTime || balance!.isProductionExceeded || balance!.isOver
                 ? "border-l-4 border-l-rose-500 bg-rose-50/25 border-slate-200 hover:border-rose-400"
                 : "border-l-4 border-l-amber-500 bg-amber-50/25 border-slate-200 hover:border-amber-400"
@@ -2742,11 +2890,11 @@ export function OperatorKiosk({
                 key={machine.id}
                 role="button"
                 tabIndex={0}
-                onClick={() => onSelectMachineId(machine.id)}
+                onClick={() => attemptSelectMachine(machine.id, `open ${machine.name}`)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    onSelectMachineId(machine.id);
+                    attemptSelectMachine(machine.id, `open ${machine.name}`);
                   }
                 }}
                 className={`relative text-left p-2.5 sm:p-3 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[118px] group cursor-pointer ${cardBorderClass}`}
@@ -2783,7 +2931,12 @@ export function OperatorKiosk({
                     </div>
 
                     {/* Right status badge */}
-                    {hasTimeMismatch ? (
+                    {isSupervisorBlocked ? (
+                      <span className="text-[9px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.2 rounded flex items-center gap-0.5">
+                        <Lock className="w-2.5 h-2.5 shrink-0" />
+                        <span>Locked</span>
+                      </span>
+                    ) : hasTimeMismatch ? (
                       <span className="text-[9px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.2 rounded flex items-center gap-0.5">
                         <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-rose-600" />
                         <span>
@@ -2838,8 +2991,7 @@ export function OperatorKiosk({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onSelectMachineId(machine.id);
-                                setActiveRunNo(runNum);
+                                attemptSelectMachine(machine.id, `open ${machine.name}`, runNum);
                               }}
                               className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-600 hover:text-white text-[9px] font-mono font-bold text-slate-700 border border-slate-200 transition-colors"
                             >
@@ -2868,6 +3020,11 @@ export function OperatorKiosk({
                         )}
                       </span>
                     </>
+                  ) : isSupervisorBlocked ? (
+                    <span className="text-rose-700/80 flex items-center justify-between w-full font-sans font-semibold">
+                      <span>Enter supervisor to unlock</span>
+                      <Lock className="w-3 h-3 shrink-0" />
+                    </span>
                   ) : (
                     <span className="text-slate-400 flex items-center justify-between w-full">
                       <span>Click to log</span>
@@ -2884,16 +3041,26 @@ export function OperatorKiosk({
         <div className="pt-2 border-t-2 border-slate-200">
           <button
             type="button"
-            onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+            onClick={() => attemptSelectMachine(PRODUCTION_STEP_ID, "open Shift Production")}
             className={`w-full text-left p-3 sm:p-3.5 rounded-lg border-2 shadow-2xs hover:shadow-xs transition-all flex flex-wrap items-center justify-between gap-3 cursor-pointer ${
-              hasSavedProduction
+              isSupervisorBlocked
+                ? "bg-slate-50 border-slate-300 hover:border-rose-300 opacity-90"
+                : hasSavedProduction
                 ? "bg-emerald-50/50 border-emerald-300 hover:border-emerald-500"
                 : "bg-teal-50/40 border-teal-300 hover:border-teal-500"
             }`}
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
-                <Package className="w-5 h-5" />
+              <div
+                className={`w-9 h-9 rounded-lg text-white flex items-center justify-center shrink-0 shadow-2xs ${
+                  isSupervisorBlocked ? "bg-slate-500" : "bg-emerald-600"
+                }`}
+              >
+                {isSupervisorBlocked ? (
+                  <Lock className="w-4 h-4" />
+                ) : (
+                  <Package className="w-5 h-5" />
+                )}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -2903,17 +3070,24 @@ export function OperatorKiosk({
                   <h3 className="text-sm font-extrabold text-slate-900">
                     Shift Production (Pre-QC)
                   </h3>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                      hasSavedProduction
-                        ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                        : "bg-amber-100 text-amber-800 border-amber-300"
-                    }`}
-                  >
-                    {hasSavedProduction
-                      ? `Saved (${totalPreQcPcs.toLocaleString()} pcs)`
-                      : "Pending"}
-                  </span>
+                  {isSupervisorBlocked ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-50 text-rose-700 border-rose-200">
+                      <Lock className="w-2.5 h-2.5 shrink-0" />
+                      <span>Locked</span>
+                    </span>
+                  ) : (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        hasSavedProduction
+                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                          : "bg-amber-100 text-amber-800 border-amber-300"
+                      }`}
+                    >
+                      {hasSavedProduction
+                        ? `Saved (${totalPreQcPcs.toLocaleString()} pcs)`
+                        : "Pending"}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-600 mt-0.5">
                   Enter authoritative Pre-QC finished production counts for {selectedLine} ·{" "}
@@ -2923,13 +3097,23 @@ export function OperatorKiosk({
             </div>
 
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-bold shrink-0">
-              <span>{hasSavedProduction ? "Review / Edit Production" : "Enter Production"}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              {isSupervisorBlocked ? (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-rose-300" />
+                  <span>Locked · Enter Supervisor</span>
+                </>
+              ) : (
+                <>
+                  <span>{hasSavedProduction ? "Review / Edit Production" : "Enter Production"}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </>
+              )}
             </span>
           </button>
         </div>
 
         {renderQuickAddModals()}
+        {renderSupervisorModal()}
       </div>
     );
   }
@@ -3394,7 +3578,7 @@ export function OperatorKiosk({
 
             <button
               type="button"
-              onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+              onClick={() => attemptSelectMachine(PRODUCTION_STEP_ID, "open Shift Production")}
               className={`px-2 py-0.5 rounded text-[11px] font-bold flex items-center gap-1.5 border transition-colors cursor-pointer ${
                 hasSavedProduction
                   ? "bg-emerald-950/90 text-emerald-200 border-emerald-500/50 hover:bg-emerald-900"
@@ -4810,7 +4994,7 @@ export function OperatorKiosk({
           <span className="h-3.5 w-px bg-slate-300" />
           <button
             type="button"
-            onClick={() => onSelectMachineId(PRODUCTION_STEP_ID)}
+            onClick={() => attemptSelectMachine(PRODUCTION_STEP_ID, "open Shift Production")}
             className={`px-2 py-0.5 rounded-full text-[11px] font-sans font-bold border transition-colors cursor-pointer ${
               hasSavedProduction
                 ? "bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100"
@@ -5080,6 +5264,7 @@ export function OperatorKiosk({
       )}
 
       {renderQuickAddModals()}
+      {renderSupervisorModal()}
     </div>
   );
 }

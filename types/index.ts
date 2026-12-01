@@ -156,6 +156,7 @@ export interface MasterDataState {
   machines: MachineMaster[];
   operators: string[];
   shiftIncharges?: ShiftIncharge[];
+  usedShiftIncharges?: string[];
   items: ItemMaster[];
   lines?: ProductionLineMaster[];           // NEW: Dynamic lines from DB
   shifts?: ShiftMaster[];                   // NEW: Dynamic shifts from DB
