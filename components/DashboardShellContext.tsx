@@ -1795,7 +1795,7 @@ export function DashboardShellProvider({
             isShiftLocked={isShiftLocked}
             shiftLock={shiftLock}
           />
-          <main className="w-full px-2 sm:px-3 py-3">{children}</main>
+          <main className="w-full max-w-none px-2 xl:px-3 py-3">{children}</main>
         </div>
       </AnalyticsStateProvider>
     </DashboardShellContext.Provider>
