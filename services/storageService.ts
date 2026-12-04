@@ -37,8 +37,9 @@ export function calculateTotalBreakdown(
 
 /**
  * Single source-of-truth gatekeeper for empty/idle machine rows.
- * Returns true when a row has 0 actual output, 0 rework, 0 breakdown minutes, 0 overtime, and no remarks.
- * Idle or blank rows must NEVER be submitted to public.shift_logs.
+ * Returns true ONLY when a row has no production, rework, breakdown, overtime, remarks,
+ * or job setup details (operator, item, operation).
+ * Completely untouched rows must NEVER be submitted to public.shift_logs.
  */
 export function isShiftRowEmpty(row: MachineShiftRow | null | undefined): boolean {
   if (!row) return true;
@@ -48,7 +49,11 @@ export function isShiftRowEmpty(row: MachineShiftRow | null | undefined): boolea
     (Number(row.rework) || 0) <= 0 &&
     totalBd <= 0 &&
     (Number(row.overtimeMinutes) || 0) <= 0 &&
-    !(row.remarks || "").trim()
+    !(row.remarks || "").trim() &&
+    !(row.operatorName || "").trim() &&
+    !(row.itemName || "").trim() &&
+    !(row.itemId || "").trim() &&
+    !(row.operation || "").trim()
   );
 }
 

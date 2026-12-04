@@ -20,9 +20,11 @@ import {
 } from "lucide-react";
 import {
   BreakdownKey,
+  BD_KEYS,
   DOWNTIME_PALETTE,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
+import { getDtCategoryColor } from "@/lib/metricColors";
 import {
   MachineShiftRow,
   MasterDataState,
@@ -194,6 +196,7 @@ const REMARKS_CHIPS = [
 ];
 
 type JobSetupFieldKey = "operator" | "item" | "operation" | "cycleTime";
+type SaveMode = "save" | "save_and_next";
 
 interface MissingFieldEntry {
   key: JobSetupFieldKey;
@@ -209,6 +212,296 @@ interface MissingFieldsWarningState {
   machineName: string;
   isMultiRun: boolean;
   runs: RunMissingFields[];
+}
+
+interface PendingSaveIntent {
+  mode: SaveMode;
+  warning: MissingFieldsWarningState;
+}
+
+/**
+ * Detects full-shift downtime where actual output is 0 and total logged DT across
+ * all 7 categories already covers (or is within the ±2m auto-balance buffer of)
+ * the effective shift target minutes (465m, 375m, + overtime, or split total).
+ */
+function isFullShiftDowntime(
+  runsToSave: MachineShiftRow[],
+  fallbackWorkingMinutes?: number
+): boolean {
+  if (!runsToSave || runsToSave.length === 0) return false;
+
+  const isMerged = runsToSave.length >= 2 && isMergedSplitGroup(runsToSave);
+  if (isMerged) {
+    const combined = extractCombinedSplitTotals(runsToSave);
+    const totalActual = runsToSave.reduce(
+      (sum, r) => sum + Math.max(0, Number(r.actualOutput) || 0),
+      0
+    );
+    const totalBd = round2(
+      Math.max(0, combined.noDisc) +
+        Math.max(0, combined.change) +
+        Math.max(0, combined.power) +
+        Math.max(0, combined.operator) +
+        Math.max(0, combined.machineBreakdown) +
+        Math.max(0, combined.fixProgSettings) +
+        Math.max(0, combined.miscellaneous)
+    );
+    const groupBaseSum = runsToSave.reduce(
+      (sum, r) => sum + Math.max(0, Number(r.totalWorkingMinutes) || 0),
+      0
+    );
+    const baseShift =
+      Number(runsToSave[0]?.shiftWorkingMinutes) ||
+      Number(fallbackWorkingMinutes) ||
+      465;
+    const shiftTargetMinutes =
+      groupBaseSum > 0
+        ? groupBaseSum
+        : round2(baseShift + Math.max(0, combined.overtimeMinutes));
+
+    return (
+      totalActual === 0 &&
+      totalBd > 0 &&
+      shiftTargetMinutes > 0 &&
+      (totalBd >= shiftTargetMinutes || shiftTargetMinutes - totalBd <= 2)
+    );
+  }
+
+  const totalActual = runsToSave.reduce(
+    (sum, r) => sum + Math.max(0, Number(r.actualOutput) || 0),
+    0
+  );
+  const totalBd = round2(
+    runsToSave.reduce((sum, r) => sum + calculateTotalBreakdown(r.breakdown), 0)
+  );
+  const firstRun = runsToSave[0];
+  const baseShift =
+    Number(firstRun?.shiftWorkingMinutes) ||
+    Number(fallbackWorkingMinutes) ||
+    Math.max(
+      0,
+      (Number(firstRun?.totalWorkingMinutes) || 0) -
+        Math.max(0, Number(firstRun?.overtimeMinutes) || 0)
+    ) ||
+    465;
+  const totalOt = runsToSave.reduce(
+    (sum, r) => sum + Math.max(0, Number(r.overtimeMinutes) || 0),
+    0
+  );
+  const shiftTargetMinutes = round2(baseShift + totalOt);
+
+  return (
+    totalActual === 0 &&
+    totalBd > 0 &&
+    shiftTargetMinutes > 0 &&
+    (totalBd >= shiftTargetMinutes || shiftTargetMinutes - totalBd <= 2)
+  );
+}
+
+function isRunActive(r: MachineShiftRow): boolean {
+  return (
+    Boolean((r.itemId || "").trim()) ||
+    Boolean((r.itemName || "").trim()) ||
+    Boolean((r.operatorName || "").trim()) ||
+    Boolean((r.operation || "").trim()) ||
+    (Number(r.actualOutput) || 0) > 0 ||
+    (Number(r.rework) || 0) > 0 ||
+    (Number(r.overtimeMinutes) || 0) > 0 ||
+    calculateTotalBreakdown(r.breakdown) > 0 ||
+    (Number(r.cycleTime) || 0) > 0 ||
+    Boolean((r.remarks || "").trim())
+  );
+}
+
+function sanitizeRunForSave(run: MachineShiftRow): MachineShiftRow {
+  return {
+    ...run,
+    operatorName: (run.operatorName ?? "").trim(),
+    itemId: (run.itemId ?? "").trim(),
+    itemName: (run.itemName ?? "").trim(),
+    operation: (run.operation ?? "").trim(),
+    remarks: (run.remarks ?? "").trim(),
+    cycleTime: Number.isFinite(Number(run.cycleTime))
+      ? Math.max(0, Number(run.cycleTime))
+      : 0,
+    stdOutput: Math.max(0, Math.round(Number(run.stdOutput) || 0)),
+    actualOutput: Math.max(0, Math.round(Number(run.actualOutput) || 0)),
+    rework: Math.max(0, Math.round(Number(run.rework) || 0)),
+    overtimeMinutes: Math.max(0, Number(run.overtimeMinutes) || 0),
+  };
+}
+
+type MachineBlockStatus = "zero_availability" | "filled" | "partial" | "pending";
+
+interface MachineBlockSummary {
+  status: MachineBlockStatus;
+  operators: string[];
+  items: string[];
+  operations: string[];
+  actualOutput: number;
+  stdOutput: number;
+  rework: number;
+  totalBd: number;
+  overtimeMinutes: number;
+  topBdKey: BreakdownKey | null;
+  topBdLabel: string | null;
+  isFullShiftDt: boolean;
+  allSetupFilled: boolean;
+  hasAnyData: boolean;
+  isLogged: boolean;
+}
+
+function pushUniqueLabel(list: string[], seen: Set<string>, raw?: string | null) {
+  const clean = (raw || "").trim();
+  if (!clean) return;
+  const key = clean.toLowerCase();
+  if (!seen.has(key)) {
+    seen.add(key);
+    list.push(clean);
+  }
+}
+
+/**
+ * Computes compact progress & entered-field summary for a mini machine block
+ * across single-row machines and Merged-DT / Separate-DT split machine groups.
+ */
+function getMachineBlockSummary(
+  machRuns: MachineShiftRow[],
+  itemCodeById: Map<string, string>,
+  shiftWorkingMinutes?: number
+): MachineBlockSummary {
+  if (!machRuns || machRuns.length === 0) {
+    return {
+      status: "pending",
+      operators: [],
+      items: [],
+      operations: [],
+      actualOutput: 0,
+      stdOutput: 0,
+      rework: 0,
+      totalBd: 0,
+      overtimeMinutes: 0,
+      topBdKey: null,
+      topBdLabel: null,
+      isFullShiftDt: false,
+      allSetupFilled: false,
+      hasAnyData: false,
+      isLogged: false,
+    };
+  }
+
+  const operators: string[] = [];
+  const items: string[] = [];
+  const operations: string[] = [];
+  const seenOps = new Set<string>();
+  const seenItems = new Set<string>();
+  const seenOperations = new Set<string>();
+
+  let actualOutput = 0;
+  let stdOutput = 0;
+  let rework = 0;
+  let hasRemarks = false;
+
+  for (const r of machRuns) {
+    pushUniqueLabel(operators, seenOps, r.operatorName);
+    const resolvedItem =
+      (r.itemName || "").trim() ||
+      (r.itemId ? itemCodeById.get(r.itemId.trim()) || r.itemId.trim() : "");
+    pushUniqueLabel(items, seenItems, resolvedItem);
+    pushUniqueLabel(operations, seenOperations, normalizeOperationLabel(r.operation));
+
+    actualOutput += Math.round(Math.max(0, Number(r.actualOutput) || 0));
+    stdOutput += Math.round(Math.max(0, Number(r.stdOutput) || 0));
+    rework += Math.round(Math.max(0, Number(r.rework) || 0));
+    if ((r.remarks || "").trim()) hasRemarks = true;
+  }
+
+  const isMerged = machRuns.length >= 2 && isMergedSplitGroup(machRuns);
+  const bdTotals: Record<BreakdownKey, number> = {
+    noDisc: 0,
+    change: 0,
+    power: 0,
+    operator: 0,
+    machineBreakdown: 0,
+    fixProgSettings: 0,
+    miscellaneous: 0,
+  };
+
+  let overtimeMinutes = 0;
+  if (isMerged) {
+    const combined = extractCombinedSplitTotals(machRuns);
+    overtimeMinutes = Math.max(0, combined.overtimeMinutes);
+    for (const k of BD_KEYS) {
+      bdTotals[k] = Math.max(0, combined[k] || 0);
+    }
+  } else {
+    for (const r of machRuns) {
+      overtimeMinutes += Math.max(0, Number(r.overtimeMinutes) || 0);
+      for (const k of BD_KEYS) {
+        bdTotals[k] += Math.max(0, Number(r.breakdown?.[k]) || 0);
+      }
+    }
+  }
+
+  let totalBd = 0;
+  let topBdKey: BreakdownKey | null = null;
+  let topBdVal = 0;
+  for (const k of BD_KEYS) {
+    const v = round2(bdTotals[k]);
+    totalBd += v;
+    if (v > topBdVal) {
+      topBdVal = v;
+      topBdKey = k;
+    }
+  }
+  totalBd = round2(totalBd);
+  const topBdLabel = topBdKey ? DOWNTIME_PALETTE[topBdKey].shortLabel : null;
+
+  const rowShiftMins = shiftWorkingMinutes || machRuns[0]?.totalWorkingMinutes || 0;
+  const isFullShiftDt = isFullShiftDowntime(machRuns, rowShiftMins);
+
+  const activeRuns = machRuns.filter((r) => isRunActive(r));
+  const allSetupFilled =
+    activeRuns.length > 0 &&
+    activeRuns.every((r) => getRowMissingJobSetupFields(r).length === 0);
+
+  const hasAnyData =
+    operators.length > 0 ||
+    items.length > 0 ||
+    operations.length > 0 ||
+    actualOutput > 0 ||
+    totalBd > 0 ||
+    rework > 0 ||
+    overtimeMinutes > 0 ||
+    hasRemarks;
+
+  const status: MachineBlockStatus = isFullShiftDt
+    ? "zero_availability"
+    : allSetupFilled && (actualOutput > 0 || totalBd > 0)
+    ? "filled"
+    : hasAnyData
+    ? "partial"
+    : "pending";
+
+  const isLogged = status === "filled" || status === "zero_availability";
+
+  return {
+    status,
+    operators,
+    items,
+    operations,
+    actualOutput,
+    stdOutput,
+    rework,
+    totalBd,
+    overtimeMinutes: round2(overtimeMinutes),
+    topBdKey,
+    topBdLabel,
+    isFullShiftDt,
+    allSetupFilled,
+    hasAnyData,
+    isLogged,
+  };
 }
 
 /**
@@ -313,7 +606,6 @@ export function OperatorKiosk({
     [shiftItemTotals]
   );
   const hasSavedProduction = totalPreQcPcs > 0;
-  const pendingAdvanceAfterSaveRef = useRef(false);
 
   // Master quick-add modals
   const [showAddOperatorModal, setShowAddOperatorModal] = useState(false);
@@ -448,8 +740,9 @@ export function OperatorKiosk({
   const [draft, setDraft] = useState<MachineShiftRow | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState(false);
-  const [missingFieldsWarning, setMissingFieldsWarning] =
-    useState<MissingFieldsWarningState | null>(null);
+  const [pendingSaveIntent, setPendingSaveIntent] =
+    useState<PendingSaveIntent | null>(null);
+  const missingFieldsWarning = pendingSaveIntent?.warning ?? null;
 
   // Refs for focusing the first missing Job & Cycle Setup input
   const operatorSelectRef = useRef<HTMLSelectElement>(null);
@@ -517,9 +810,82 @@ export function OperatorKiosk({
     return [...perms, ...tempMachines];
   }, [machines, rows, selectedLine]);
 
+  // Lightweight memoized mini-card summaries & progress counters for the picker grid
+  const {
+    machineCardEntries,
+    countActive,
+    countLogged,
+    countPending,
+    countMismatch,
+  } = useMemo(() => {
+    const itemCodeById = new Map<string, string>();
+    for (const it of items ?? []) {
+      if (it.id) {
+        itemCodeById.set(it.id.trim(), (it.itemName || it.itemCode || it.id).trim());
+      }
+    }
+
+    const runsByMachineId = new Map<string, MachineShiftRow[]>();
+    for (const r of rows) {
+      if (!r.machineId) continue;
+      const list = runsByMachineId.get(r.machineId);
+      if (list) list.push(r);
+      else runsByMachineId.set(r.machineId, [r]);
+    }
+
+    let activeCount = 0;
+    let loggedCount = 0;
+    let pendingCount = 0;
+    let mismatchCount = 0;
+
+    const entries = lineMachines.map((machine, index) => {
+      const machRuns = runsByMachineId.get(machine.id) ?? [];
+      const summary = getMachineBlockSummary(machRuns, itemCodeById, shiftWorkingMinutes);
+      const rowShiftMins = shiftWorkingMinutes || machRuns[0]?.totalWorkingMinutes || 0;
+      const balance = summary.hasAnyData
+        ? calculateMachineGroupTimeBalance(machRuns, machine.id, rowShiftMins)
+        : null;
+      const cardBuffer =
+        summary.hasAnyData && balance && !balance.isBalanced
+          ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
+          : null;
+      const isBufferCovered = Boolean(cardBuffer?.applied);
+      const hasTimeMismatch = Boolean(
+        summary.hasAnyData && balance && !balance.isBalanced && !isBufferCovered
+      );
+
+      if (hasTimeMismatch) mismatchCount++;
+      if (summary.isLogged) loggedCount++;
+      if (summary.hasAnyData) activeCount++;
+      else pendingCount++;
+
+      return {
+        machine,
+        index,
+        machRuns,
+        summary,
+        balance,
+        isBufferCovered,
+        hasTimeMismatch,
+        machIsMerged: machRuns.length >= 2 && isMergedSplitGroup(machRuns),
+        isTemp:
+          machine.type === "TEMP" ||
+          machRuns.some((r) => r.isTempMachine || r.machineId?.startsWith("temp_")),
+      };
+    });
+
+    return {
+      machineCardEntries: entries,
+      countActive: activeCount,
+      countLogged: loggedCount,
+      countPending: pendingCount,
+      countMismatch: mismatchCount,
+    };
+  }, [lineMachines, rows, items, shiftWorkingMinutes, lastEditedBdByKey]);
+
   // Sync draft when selectedMachineId or activeRunNo changes (and auto-hydrate cycleTime if missing)
   useEffect(() => {
-    setMissingFieldsWarning(null);
+    setPendingSaveIntent(null);
     if (!selectedMachineId || selectedMachineId === PRODUCTION_STEP_ID) {
       setDraft(null);
       setValidationError(null);
@@ -1802,12 +2168,16 @@ export function OperatorKiosk({
     [isMergedMode, currentMachineRuns.length]
   );
 
-  // Executes existing validation + save flow (applying ±2m buffer & Merged DT reconciliation first)
-  const executeSave = (): boolean => {
+  // Executes save flow (applying ±2m buffer & Merged DT reconciliation first).
+  // When bypassValidation is true (confirmed via "Save Anyway" / "Save & Next Anyway"),
+  // secondary setup/balance checks are skipped so incomplete entries always persist cleanly.
+  const executeSave = (options?: { bypassValidation?: boolean }): boolean => {
     if (isShiftLocked || isSaving || !draft || !selectedMachineId) return false;
     if (!ensureSupervisorForAction("save machine details")) return false;
 
-    let runsToSave = getRunsForSave();
+    const bypassValidation = Boolean(options?.bypassValidation);
+
+    let runsToSave = getRunsForSave().map(sanitizeRunForSave);
     const baseShiftMins = getBaseShiftMins(runsToSave[0] || draft);
     if (isMergedSplitGroup(runsToSave)) {
       const combined = extractCombinedSplitTotals(runsToSave);
@@ -1821,48 +2191,16 @@ export function OperatorKiosk({
       lastEditedBdByKey
     );
     if (bufferOutcome.applied) {
-      runsToSave = bufferOutcome.rows;
+      runsToSave = bufferOutcome.rows.map(sanitizeRunForSave);
       autoBalancedCount = bufferOutcome.adjustedCount;
       setEditingBdField(null);
       setEditingBdText("");
       applyMachineGroupUpdate(runsToSave);
     }
 
-    const hasAnyActivity = runsToSave.some(
-      (r) =>
-        !!r.itemId ||
-        !!r.operatorName ||
-        (r.actualOutput || 0) > 0 ||
-        calculateTotalBreakdown(r.breakdown) > 0 ||
-        (r.cycleTime || 0) > 0
-    );
+    const hasAnyActivity = runsToSave.some((r) => isRunActive(r));
 
-    if (hasAnyActivity) {
-      for (const run of runsToSave) {
-        const runHasActivity =
-          (run.actualOutput || 0) > 0 ||
-          calculateTotalBreakdown(run.breakdown) > 0 ||
-          (run.cycleTime || 0) > 0;
-        if (runHasActivity) {
-          if (!run.operatorName) {
-            setValidationError(
-              runsToSave.length > 1
-                ? `Please select an Operator for Run #${run.runNo || 1}.`
-                : "Please select the operator name for this machine."
-            );
-            return false;
-          }
-          if (!run.itemId) {
-            setValidationError(
-              runsToSave.length > 1
-                ? `Please select an Item for Run #${run.runNo || 1}.`
-                : "Please select the item/component being machined."
-            );
-            return false;
-          }
-        }
-      }
-
+    if (hasAnyActivity && !bypassValidation) {
       const activeShiftMins = shiftWorkingMinutes || draft.totalWorkingMinutes;
       const balance = calculateMachineGroupTimeBalance(runsToSave, selectedMachineId, activeShiftMins);
 
@@ -1897,12 +2235,12 @@ export function OperatorKiosk({
       const otMins = Math.round(Math.max(0, Number(targetSingle.overtimeMinutes) || 0));
       const baseMins = shiftWorkingMinutes || targetSingle.shiftWorkingMinutes || rowShiftMins || 465;
       onSaveMachine(
-        {
+        sanitizeRunForSave({
           ...targetSingle,
           overtimeMinutes: otMins,
           shiftWorkingMinutes: baseMins,
           totalWorkingMinutes: baseMins + otMins,
-        },
+        }),
         autoBalancedCount
       );
     }
@@ -1982,39 +2320,46 @@ export function OperatorKiosk({
     }
   }, [nextMachine, isLastMachine, attemptSelectMachine]);
 
-  // Submit entry: check the 4 Job & Cycle Setup fields first (non-blocking)
+  // Submit entry:
+  // 1) Supervisor gate remains a hard block.
+  // 2) Full-shift downtime (actual = 0 & totalBd >= target or within ±2m buffer) saves directly with 0 popups.
+  // 3) Otherwise, prompt if 1+ Job & Cycle Setup fields are missing, allowing "Save Anyway" / "Save & Next Anyway".
   const handleSubmit = (e?: React.FormEvent, advanceAfterSave = false) => {
     if (e) e.preventDefault();
     if (isShiftLocked || isSaving || !draft || !selectedMachineId || isProductionStep) return;
     if (!ensureSupervisorForAction("save machine details")) return;
 
-    pendingAdvanceAfterSaveRef.current = Boolean(advanceAfterSave);
-
+    const saveMode: SaveMode = advanceAfterSave ? "save_and_next" : "save";
     const runsToSave = getRunsForSave();
     const checkedRuns = onSaveMachineRuns ? runsToSave : [draft];
-    const missingSummary = getMissingJobSetupFields(
+    const fullShiftDt = isFullShiftDowntime(
       checkedRuns,
-      draft.machineName,
-      Boolean(onSaveMachineRuns)
+      shiftWorkingMinutes || draft.totalWorkingMinutes
     );
 
-    if (missingSummary) {
-      setMissingFieldsWarning(missingSummary);
-      return;
+    if (!fullShiftDt) {
+      const missingSummary = getMissingJobSetupFields(
+        checkedRuns,
+        draft.machineName,
+        Boolean(onSaveMachineRuns)
+      );
+
+      if (missingSummary) {
+        setPendingSaveIntent({ mode: saveMode, warning: missingSummary });
+        return;
+      }
     }
 
     const didSave = executeSave();
-    pendingAdvanceAfterSaveRef.current = false;
-    if (didSave && advanceAfterSave) {
+    if (didSave && saveMode === "save_and_next") {
       handleNextMachine();
     }
   };
 
   const handleGoBackAndFill = useCallback(() => {
-    pendingAdvanceAfterSaveRef.current = false;
-    const firstMissingRun = missingFieldsWarning?.runs[0];
+    const firstMissingRun = pendingSaveIntent?.warning.runs[0];
     const firstMissingField = firstMissingRun?.fields[0]?.key;
-    setMissingFieldsWarning(null);
+    setPendingSaveIntent(null);
 
     if (!firstMissingRun || !firstMissingField) return;
     if (isMergedMode && currentMachineRuns.length >= 2) {
@@ -2034,7 +2379,7 @@ export function OperatorKiosk({
       requestAnimationFrame(() => focusJobSetupField(firstMissingField));
     }
   }, [
-    missingFieldsWarning,
+    pendingSaveIntent,
     isMergedMode,
     currentMachineRuns.length,
     draft?.runNo,
@@ -2043,11 +2388,10 @@ export function OperatorKiosk({
 
   const handleConfirmSaveAnyway = () => {
     if (isSaving) return;
-    const shouldAdvance = pendingAdvanceAfterSaveRef.current;
-    pendingAdvanceAfterSaveRef.current = false;
-    setMissingFieldsWarning(null);
-    const didSave = executeSave();
-    if (didSave && shouldAdvance) {
+    const mode: SaveMode = pendingSaveIntent?.mode ?? "save";
+    setPendingSaveIntent(null);
+    const didSave = executeSave({ bypassValidation: true });
+    if (didSave && mode === "save_and_next") {
       handleNextMachine();
     }
   };
@@ -2465,77 +2809,27 @@ export function OperatorKiosk({
   // PART 1: HIGH-DENSITY MACHINE PICKER GRID (when no machine is selected or supervisor missing)
   // ============================================================================
   if (isSupervisorBlocked || !selectedMachineId || !draft) {
-    // Filter machine list by search query & status pill
-    const filteredMachines = lineMachines.filter((machine) => {
-      const machRuns = rows.filter((r) => r.machineId === machine.id);
-      const isRowActive = machRuns.some(
-        (r) =>
-          !!r.itemId ||
-          !!r.operatorName ||
-          (r.actualOutput || 0) > 0 ||
-          (r.overtimeMinutes || 0) > 0 ||
-          calculateTotalBreakdown(r.breakdown) > 0 ||
-          (r.cycleTime || 0) > 0
-      );
-      const rowShiftMins = shiftWorkingMinutes || machRuns[0]?.totalWorkingMinutes || 0;
-      const balance = isRowActive
-        ? calculateMachineGroupTimeBalance(rows, machine.id, rowShiftMins)
-        : null;
-      const cardBuffer =
-        isRowActive && balance && !balance.isBalanced
-          ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
-          : null;
-      const hasTimeMismatch = Boolean(
-        isRowActive && balance && !balance.isBalanced && !cardBuffer?.applied
-      );
-
-      if (gridStatusFilter === "active" && !isRowActive) return false;
-      if (gridStatusFilter === "pending" && isRowActive) return false;
+    // Filter memoized machine card entries by status pill & search query
+    const filteredEntries = machineCardEntries.filter((entry) => {
+      const { machine, machRuns, summary, hasTimeMismatch } = entry;
+      if (gridStatusFilter === "active" && !summary.hasAnyData) return false;
+      if (gridStatusFilter === "pending" && summary.hasAnyData) return false;
       if (gridStatusFilter === "mismatch" && !hasTimeMismatch) return false;
 
       if (gridSearchQuery.trim()) {
         const q = gridSearchQuery.toLowerCase();
         const matchesName = (machine.name || "").toLowerCase().includes(q);
         const matchesCode = (machine.code || "").toLowerCase().includes(q);
-        const matchesItem = machRuns.some((r) => (r.itemName || "").toLowerCase().includes(q));
-        const matchesOp = machRuns.some((r) => (r.operatorName || "").toLowerCase().includes(q));
+        const matchesItem =
+          summary.items.some((it) => it.toLowerCase().includes(q)) ||
+          machRuns.some((r) => (r.itemName || "").toLowerCase().includes(q));
+        const matchesOp =
+          summary.operators.some((op) => op.toLowerCase().includes(q)) ||
+          summary.operations.some((op) => op.toLowerCase().includes(q));
         if (!matchesName && !matchesCode && !matchesItem && !matchesOp) return false;
       }
       return true;
     });
-
-    // Counts for filter pills
-    let countActive = 0;
-    let countPending = 0;
-    let countMismatch = 0;
-
-    for (const machine of lineMachines) {
-      const machRuns = rows.filter((r) => r.machineId === machine.id);
-      const isRowActive = machRuns.some(
-        (r) =>
-          !!r.itemId ||
-          !!r.operatorName ||
-          (r.actualOutput || 0) > 0 ||
-          (r.overtimeMinutes || 0) > 0 ||
-          calculateTotalBreakdown(r.breakdown) > 0 ||
-          (r.cycleTime || 0) > 0
-      );
-      const rowShiftMins = shiftWorkingMinutes || machRuns[0]?.totalWorkingMinutes || 0;
-      const balance = isRowActive
-        ? calculateMachineGroupTimeBalance(rows, machine.id, rowShiftMins)
-        : null;
-      const cardBuffer =
-        isRowActive && balance && !balance.isBalanced
-          ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
-          : null;
-      const hasTimeMismatch = Boolean(
-        isRowActive && balance && !balance.isBalanced && !cardBuffer?.applied
-      );
-
-      if (hasTimeMismatch) countMismatch++;
-      if (isRowActive) countActive++;
-      else countPending++;
-    }
 
     return (
       <div className="w-full space-y-3">
@@ -2601,8 +2895,14 @@ export function OperatorKiosk({
             />
           </div>
 
-          {/* Center: Status filter pills */}
-          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md">
+          {/* Center: Status filter pills + Logged progress counter */}
+          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md flex-wrap">
+            <span
+              className="px-2 py-1 text-[11px] font-mono font-bold text-slate-700 bg-white/80 border border-slate-200 rounded"
+              title="Completed machines (Filled + 0% Availability full-shift DT)"
+            >
+              Logged: {countLogged} / {lineMachines.length}
+            </span>
             <button
               type="button"
               onClick={() => setGridStatusFilter("all")}
@@ -2828,62 +3128,52 @@ export function OperatorKiosk({
 
         {/* Responsive High-Density Machine Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-2.5">
-          {filteredMachines.map((machine, index) => {
-            const machRuns = rows.filter((r) => r.machineId === machine.id);
-            const totalAct = machRuns.reduce((s, r) => s + (Number(r.actualOutput) || 0), 0);
-            const totalStd = machRuns.reduce((s, r) => s + (Number(r.stdOutput) || 0), 0);
-            const totalBd = Number(
-              machRuns.reduce((s, r) => s + calculateTotalBreakdown(r.breakdown), 0).toFixed(2)
-            );
-            const isRowActive = machRuns.some(
-              (r) =>
-                !!r.itemId ||
-                !!r.operatorName ||
-                (r.actualOutput || 0) > 0 ||
-                (r.overtimeMinutes || 0) > 0 ||
-                calculateTotalBreakdown(r.breakdown) > 0 ||
-                (r.cycleTime || 0) > 0
-            );
-            const totalOt = machRuns.reduce((sum, r) => sum + Math.max(0, Number(r.overtimeMinutes) || 0), 0);
-            const isLogged = totalStd > 0 || totalAct > 0;
-            const efficiency = totalStd > 0 ? calculateEfficiency(totalAct, totalStd) : 0;
-            const rowShiftMins = shiftWorkingMinutes || machRuns[0]?.totalWorkingMinutes || 0;
-            const balance = isRowActive
-              ? calculateMachineGroupTimeBalance(rows, machine.id, rowShiftMins)
+          {filteredEntries.map((entry) => {
+            const {
+              machine,
+              index,
+              machRuns,
+              summary,
+              balance,
+              hasTimeMismatch,
+              machIsMerged,
+              isTemp,
+            } = entry;
+
+            const efficiency =
+              summary.stdOutput > 0
+                ? calculateEfficiency(summary.actualOutput, summary.stdOutput)
+                : 0;
+            const topBdColor = summary.topBdKey
+              ? getDtCategoryColor(summary.topBdKey)
               : null;
-            const cardBuffer =
-              isRowActive && balance && !balance.isBalanced
-                ? resolveMachineGroupTwoMinuteBuffer(machRuns, rowShiftMins, lastEditedBdByKey)
-                : null;
-            const isBufferCovered = Boolean(cardBuffer?.applied);
-            const hasTimeMismatch = Boolean(
-              isRowActive && balance && !balance.isBalanced && !isBufferCovered
-            );
 
-            const isSetupMissingOnActive =
-              isRowActive &&
-              machRuns.some((r) => getRowMissingJobSetupFields(r).length > 0);
-
-            // Border color: Muted slate/rose when Supervisor gate locked, else status color
             const cardBorderClass = isSupervisorBlocked
               ? "border-l-4 border-l-slate-400 bg-slate-50/85 border-slate-300 hover:border-rose-300 opacity-90"
+              : summary.status === "zero_availability"
+              ? "border-l-4 border-l-rose-500 bg-rose-50/30 border-rose-200 hover:border-rose-400"
               : hasTimeMismatch
               ? balance!.missingCycleTime || balance!.isProductionExceeded || balance!.isOver
                 ? "border-l-4 border-l-rose-500 bg-rose-50/25 border-slate-200 hover:border-rose-400"
                 : "border-l-4 border-l-amber-500 bg-amber-50/25 border-slate-200 hover:border-amber-400"
-              : isRowActive && (balance?.isBalanced || isBufferCovered)
-              ? isSetupMissingOnActive
-                ? "border-l-4 border-l-amber-500 bg-amber-50/20 border-amber-200 hover:border-amber-400"
-                : "border-l-4 border-l-emerald-500 bg-white border-emerald-200 hover:border-emerald-400"
-              : "border-l-4 border-l-amber-400 bg-amber-50/35 border-amber-200/80 hover:border-amber-400";
+              : summary.status === "filled"
+              ? "border-l-4 border-l-emerald-500 bg-white border-emerald-200 hover:border-emerald-400"
+              : summary.status === "partial"
+              ? "border-l-4 border-l-amber-500 bg-amber-50/25 border-amber-200 hover:border-amber-400"
+              : "border-l-4 border-l-slate-300 bg-slate-50/60 border-slate-200 hover:border-slate-400";
 
-            const machIsMerged = machRuns.length >= 2 && isMergedSplitGroup(machRuns);
-            const itemSummary =
-              machRuns.length >= 2
-                ? Array.from(
-                    new Set(machRuns.map((r) => r.itemName || r.itemId).filter(Boolean))
-                  ).join(" / ") || "No Item Assigned"
-                : machRuns[0]?.itemName || machRuns[0]?.itemId || "No Item Assigned";
+            const primaryItemLabel =
+              summary.items.length > 1
+                ? `${summary.items[0]} +${summary.items.length - 1}`
+                : summary.items[0] || "";
+            const primaryOpLabel =
+              summary.operators.length > 1
+                ? `${summary.operators[0]} +${summary.operators.length - 1}`
+                : summary.operators[0] || "";
+            const primaryOperationLabel =
+              summary.operations.length > 1
+                ? `${summary.operations[0]} +${summary.operations.length - 1}`
+                : summary.operations[0] || "";
 
             return (
               <div
@@ -2897,18 +3187,54 @@ export function OperatorKiosk({
                     attemptSelectMachine(machine.id, `open ${machine.name}`);
                   }
                 }}
-                className={`relative text-left p-2.5 sm:p-3 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[118px] group cursor-pointer ${cardBorderClass}`}
+                className={`relative text-left p-2.5 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[118px] group cursor-pointer ${cardBorderClass}`}
               >
-                <div>
-                  {/* Card Header: Sr/Index + Badges */}
-                  <div className="flex items-center justify-between gap-1 mb-1">
-                    <div className="flex items-center gap-1 flex-wrap">
-                      <span className="text-[10px] font-mono font-bold text-slate-500">
+                <div className="space-y-1 min-w-0">
+                  {/* Row 1 (Header): Machine Name (+ TEMP / Splits) on Left, Status Badge on Right */}
+                  <div className="flex items-start justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <span className="text-[10px] font-mono font-bold text-slate-400 shrink-0">
                         #{index + 1}
                       </span>
+                      <h3
+                        className="font-bold text-xs text-slate-900 leading-tight group-hover:text-blue-700 transition-colors truncate"
+                        title={machine.name}
+                      >
+                        {machine.name}
+                      </h3>
+                    </div>
+
+                    {isSupervisorBlocked ? (
+                      <span className="shrink-0 text-[9px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded flex items-center gap-0.5 whitespace-nowrap">
+                        <Lock className="w-2.5 h-2.5 shrink-0" />
+                        <span>Locked</span>
+                      </span>
+                    ) : summary.status === "zero_availability" ? (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">
+                        0% Availability
+                      </span>
+                    ) : summary.status === "filled" ? (
+                      <span className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                        <Check className="w-2.5 h-2.5 shrink-0" />
+                        <span>Filled</span>
+                      </span>
+                    ) : summary.status === "partial" ? (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-200 whitespace-nowrap">
+                        Partial
+                      </span>
+                    ) : (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-500 border border-slate-200 whitespace-nowrap">
+                        Pending
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Compact auxiliary tags only when split / OT / TEMP */}
+                  {(machRuns.length > 1 || summary.overtimeMinutes > 0 || isTemp) && (
+                    <div className="flex items-center gap-1 flex-wrap">
                       {machRuns.length > 1 && (
                         <span
-                          className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                          className={`px-1 py-0.2 rounded text-[9px] font-bold ${
                             machIsMerged
                               ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
                               : "bg-blue-100 text-blue-800"
@@ -2917,70 +3243,109 @@ export function OperatorKiosk({
                           {machIsMerged ? `${machRuns.length} Splits` : `${machRuns.length} Runs · Sep`}
                         </span>
                       )}
-                      {totalOt > 0 && (
+                      {summary.overtimeMinutes > 0 && (
                         <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 text-[9px] font-mono font-bold border border-amber-300">
-                          +{totalOt}m OT
+                          +{summary.overtimeMinutes}m OT
                         </span>
                       )}
-                      {(machine.type === "TEMP" ||
-                        machRuns.some((r) => r.isTempMachine || r.machineId?.startsWith("temp_"))) && (
+                      {isTemp && (
                         <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 text-[8px] font-black uppercase tracking-wider">
                           TEMP
                         </span>
                       )}
                     </div>
+                  )}
 
-                    {/* Right status badge */}
-                    {isSupervisorBlocked ? (
-                      <span className="text-[9px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.2 rounded flex items-center gap-0.5">
-                        <Lock className="w-2.5 h-2.5 shrink-0" />
-                        <span>Locked</span>
-                      </span>
-                    ) : hasTimeMismatch ? (
-                      <span className="text-[9px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.2 rounded flex items-center gap-0.5">
-                        <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-rose-600" />
-                        <span>
-                          {balance!.missingCycleTime
-                            ? "No CT"
-                            : balance!.isProductionExceeded || balance!.isOver
-                            ? "Over"
-                            : `+${balance!.unaccountedMinutes}m`}
-                        </span>
-                      </span>
-                    ) : isSetupMissingOnActive ? (
-                      <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.2 rounded">
-                        Setup Incomplete
-                      </span>
-                    ) : isLogged ? (
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
-                          efficiency >= 90
-                            ? "bg-emerald-100 text-emerald-800"
-                            : efficiency >= 75
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-rose-100 text-rose-800"
-                        }`}
+                  {/* Row 2 & Row 3: Entered Progress Details */}
+                  {summary.status === "zero_availability" ? (
+                    <div className="space-y-1 pt-0.5 min-w-0">
+                      <div
+                        className="rounded px-1.5 py-0.5 bg-rose-50/90 border border-rose-200 text-[10px] flex items-center gap-1 min-w-0"
+                        title={`${summary.totalBd}m DT${summary.topBdLabel ? ` · ${summary.topBdLabel}` : ""}`}
                       >
-                        {efficiency}%
-                      </span>
-                    ) : (
-                      <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.2 rounded">
-                        Pending
-                      </span>
-                    )}
-                  </div>
+                        <span className="font-mono font-bold text-rose-900 tabular-nums shrink-0">
+                          {summary.totalBd}m DT
+                        </span>
+                        {summary.topBdLabel && (
+                          <>
+                            <span className="text-rose-300 shrink-0">·</span>
+                            <span
+                              className={`px-1 py-0.2 rounded text-[9px] font-bold truncate ${
+                                topBdColor?.badgeClass || "bg-rose-100 text-rose-800"
+                              }`}
+                            >
+                              {summary.topBdLabel}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {(primaryOpLabel || primaryItemLabel) && (
+                        <p
+                          className="text-[10px] text-slate-600 truncate"
+                          title={[
+                            summary.operators.length > 0 ? `Op: ${summary.operators.join(", ")}` : "",
+                            summary.items.join(", "),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        >
+                          {[primaryOpLabel ? `Op: ${primaryOpLabel}` : "", primaryItemLabel]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                  ) : summary.status === "partial" || summary.status === "filled" ? (
+                    <div className="space-y-0.5 pt-0.5 min-w-0">
+                      {/* Line A: Item + Actual Output */}
+                      <div className="flex items-center justify-between gap-1.5 min-w-0 text-xs">
+                        <span
+                          className={`min-w-0 truncate font-medium ${
+                            primaryItemLabel ? "text-slate-800" : "text-slate-400"
+                          }`}
+                          title={summary.items.join(", ") || undefined}
+                        >
+                          {primaryItemLabel || "—"}
+                        </span>
+                        {(summary.actualOutput > 0 || summary.status === "filled") && (
+                          <span className="shrink-0 tabular-nums font-mono font-bold px-1.5 py-0.2 rounded text-[10px] bg-slate-900 text-white">
+                            Act: {summary.actualOutput}
+                          </span>
+                        )}
+                      </div>
 
-                  {/* Machine Name & Code */}
-                  <h3 className="font-bold text-xs sm:text-sm text-slate-900 leading-tight group-hover:text-blue-700 transition-colors line-clamp-1">
-                    {machine.name}
-                  </h3>
-                  <p className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
-                    {itemSummary}
-                  </p>
+                      {/* Line B: Operator + Operation (only render entered fields) */}
+                      {(primaryOpLabel || primaryOperationLabel) && (
+                        <div className="flex items-center gap-1 min-w-0 text-[10px] text-slate-600">
+                          {primaryOpLabel && (
+                            <span
+                              className={`font-semibold text-slate-700 truncate ${
+                                primaryOperationLabel ? "max-w-[48%] shrink-0" : "min-w-0"
+                              }`}
+                              title={summary.operators.join(", ")}
+                            >
+                              Op: {primaryOpLabel}
+                            </span>
+                          )}
+                          {primaryOpLabel && primaryOperationLabel && (
+                            <span className="text-slate-300 shrink-0">·</span>
+                          )}
+                          {primaryOperationLabel && (
+                            <span
+                              className="min-w-0 truncate text-slate-600"
+                              title={summary.operations.join(", ")}
+                            >
+                              {primaryOperationLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
 
                   {/* Separate-mode quick run selection pills */}
                   {machRuns.length >= 2 && !machIsMerged && (
-                    <div className="flex flex-wrap gap-1 mt-1.5">
+                    <div className="flex flex-wrap gap-1 pt-0.5">
                       {[...machRuns]
                         .sort((a, b) => (Number(a.runNo) || 1) - (Number(b.runNo) || 1))
                         .map((runRow, rIdx) => {
@@ -3003,28 +3368,55 @@ export function OperatorKiosk({
                   )}
                 </div>
 
-                {/* Card Footer: Metrics & Time */}
-                <div className="pt-1.5 border-t border-slate-100 text-[10px] flex items-center justify-between text-slate-600 font-mono">
-                  {isRowActive ? (
-                    <>
-                      <span>
-                        <strong className="text-slate-900">{totalAct}</strong> / {totalStd}
-                      </span>
-                      <span>
-                        {balance?.isBalanced ? (
-                          <span className="text-emerald-700 font-bold">
-                            ✓ {balance.isFullTargetBalanced && (balance.cycleRemainderMinutes ?? 0) > 0 ? `${balance.cycleRemainderMinutes}m rem.` : `${balance.shiftMinutes}m`}
-                          </span>
-                        ) : (
-                          <span className="text-amber-700 font-semibold">{totalBd}m BD</span>
-                        )}
-                      </span>
-                    </>
-                  ) : isSupervisorBlocked ? (
+                {/* Card Footer: Metrics & Time / Lock State */}
+                <div className="pt-1.5 mt-1 border-t border-slate-100 text-[10px] flex items-center justify-between gap-1 text-slate-600 font-mono">
+                  {isSupervisorBlocked ? (
                     <span className="text-rose-700/80 flex items-center justify-between w-full font-sans font-semibold">
                       <span>Enter supervisor to unlock</span>
                       <Lock className="w-3 h-3 shrink-0" />
                     </span>
+                  ) : summary.status === "zero_availability" ? (
+                    <>
+                      <span className="text-rose-700 font-sans font-semibold">Full-Shift DT</span>
+                      <span className="text-emerald-700 font-bold tabular-nums">
+                        ✓ {balance?.shiftMinutes || summary.totalBd}m
+                      </span>
+                    </>
+                  ) : summary.hasAnyData ? (
+                    <>
+                      <span className="truncate">
+                        {summary.stdOutput > 0 ? (
+                          <>
+                            <strong className="text-slate-900">{summary.actualOutput}</strong> / {summary.stdOutput}
+                            {efficiency > 0 ? ` (${efficiency}%)` : ""}
+                          </>
+                        ) : summary.totalBd > 0 ? (
+                          <span>{summary.totalBd}m BD</span>
+                        ) : (
+                          <span className="font-sans text-amber-700">In progress</span>
+                        )}
+                      </span>
+                      <span className="shrink-0">
+                        {hasTimeMismatch ? (
+                          <span className="text-rose-700 font-bold flex items-center gap-0.5">
+                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                            <span>
+                              {balance!.missingCycleTime
+                                ? "No CT"
+                                : balance!.isProductionExceeded || balance!.isOver
+                                ? "Over"
+                                : `+${balance!.unaccountedMinutes}m`}
+                            </span>
+                          </span>
+                        ) : balance?.isBalanced ? (
+                          <span className="text-emerald-700 font-bold">
+                            ✓ {balance.isFullTargetBalanced && (balance.cycleRemainderMinutes ?? 0) > 0 ? `${balance.cycleRemainderMinutes}m rem.` : `${balance.shiftMinutes}m`}
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">{summary.totalBd}m BD</span>
+                        )}
+                      </span>
+                    </>
                   ) : (
                     <span className="text-slate-400 flex items-center justify-between w-full">
                       <span>Click to log</span>
@@ -4105,7 +4497,14 @@ export function OperatorKiosk({
                               <Wrench className="w-3.5 h-3.5 text-sky-600" />
                               <span>Job &amp; Cycle Setup</span>
                             </span>
-                            {splitMissingFields.length > 0 ? (
+                            {isFullShiftDowntime(
+                              currentMachineRuns,
+                              effectiveShiftMins
+                            ) ? (
+                              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                Full-Shift DT — Setup details optional
+                              </span>
+                            ) : splitMissingFields.length > 0 ? (
                               <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                                 {splitMissingFields.length} Empty
                               </span>
@@ -4513,6 +4912,10 @@ export function OperatorKiosk({
           {/* CARD A: Job & Component Setup */}
           {(() => {
             const draftMissingFields = getRowMissingJobSetupFields(draft);
+            const draftIsFullShiftDt = isFullShiftDowntime(
+              [draft],
+              shiftWorkingMinutes || draft.totalWorkingMinutes
+            );
             const draftMissingOp = !(draft.operatorName ?? "").trim();
             const draftMissingItem = !(draft.itemName ?? "").trim() && !(draft.itemId ?? "").trim();
             const draftMissingOperation = !(draft.operation ?? "").trim();
@@ -4525,7 +4928,11 @@ export function OperatorKiosk({
                 <span>Job & Cycle Setup</span>
               </span>
               <div className="flex items-center gap-1.5">
-                {draftMissingFields.length > 0 ? (
+                {draftIsFullShiftDt ? (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    Full-Shift DT — Setup details optional
+                  </span>
+                ) : draftMissingFields.length > 0 ? (
                   <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                     {draftMissingFields.length} Empty
                   </span>
@@ -5256,7 +5663,11 @@ export function OperatorKiosk({
                 onClick={handleConfirmSaveAnyway}
                 className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors cursor-pointer"
               >
-                {isSaving ? "Saving..." : "Save Anyway"}
+                {isSaving
+                  ? "Saving..."
+                  : pendingSaveIntent?.mode === "save_and_next"
+                  ? "Save & Next Anyway"
+                  : "Save Anyway"}
               </button>
             </div>
           </div>

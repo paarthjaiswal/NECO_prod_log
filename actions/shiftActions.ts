@@ -345,13 +345,15 @@ function mapUiRowToDbRow(uiRow: MachineShiftRow, validItemIdSet?: Set<string>) {
   const rawItemId = (uiRow.itemId || "").trim();
   const rawItemName = (uiRow.itemName || "").trim();
 
-  // Validate item_id against validItemIdSet if provided. If empty or invalid, null it out cleanly.
+  // Validate item_id against validItemIdSet if provided. If empty or invalid, null it out cleanly
+  // while preserving any partial setup/cycle fields saved via Save Anyway.
   const isItemValid = rawItemId.length > 0 && (!validItemIdSet || validItemIdSet.has(rawItemId));
   const finalItemId = isItemValid ? rawItemId : null;
-  const finalItemName = isItemValid ? rawItemName : "";
-  const finalOperation = isItemValid ? (uiRow.operation?.trim() ?? "") : "";
-  const finalCycleTime = isItemValid ? Number(Math.max(0, Number(uiRow.cycleTime) || 0).toFixed(2)) : 0;
-  const finalStdOutput = isItemValid ? Math.round(Number(uiRow.stdOutput) || 0) : 0;
+  const finalItemName = rawItemName;
+  const finalOperation = uiRow.operation?.trim() ?? "";
+  const rawCt = Number(uiRow.cycleTime);
+  const finalCycleTime = Number.isFinite(rawCt) ? Number(Math.max(0, rawCt).toFixed(2)) : 0;
+  const finalStdOutput = Math.max(0, Math.round(Number(uiRow.stdOutput) || 0));
   const overtimeMinutes = Number(Math.max(0, Number(uiRow.overtimeMinutes) || 0).toFixed(2));
   const baseShiftWorking = Number(uiRow.shiftWorkingMinutes) || 0;
   const isMergedDt = Boolean(uiRow.isMergedDt);
@@ -381,8 +383,8 @@ function mapUiRowToDbRow(uiRow: MachineShiftRow, validItemIdSet?: Set<string>) {
     total_working_minutes: effectiveTotalWorking,
     overtime_minutes: overtimeMinutes,
     std_output: finalStdOutput,
-    actual_output: Math.round(Number(uiRow.actualOutput) || 0),
-    rework: Math.round(Number(uiRow.rework) || 0),
+    actual_output: Math.max(0, Math.round(Number(uiRow.actualOutput) || 0)),
+    rework: Math.max(0, Math.round(Number(uiRow.rework) || 0)),
     bd_no_disc: Number(Math.max(0, Number(uiRow.breakdown?.noDisc) || 0).toFixed(2)),
     bd_change: Number(Math.max(0, Number(uiRow.breakdown?.change) || 0).toFixed(2)),
     bd_power: Number(Math.max(0, Number(uiRow.breakdown?.power) || 0).toFixed(2)),
