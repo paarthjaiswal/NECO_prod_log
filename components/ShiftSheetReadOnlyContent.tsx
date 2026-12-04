@@ -282,6 +282,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
             combined.operator +
             combined.machineBreakdown +
             combined.fixProgSettings +
+            combined.rework +
             combined.miscellaneous
         );
         const groupWorkingMins = group.reduce(
@@ -335,6 +336,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
       operator: 0,
       machineBreakdown: 0,
       fixProgSettings: 0,
+      rework: 0,
       miscellaneous: 0,
     };
     const totalBd = Number(row.totalBreakdownMinutes) || calculateTotalBreakdown(bd);
@@ -438,15 +440,6 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         </td>
         <td className="px-2 py-1.5 border-r border-slate-200 text-right font-mono tabular-nums font-bold text-slate-900 bg-sky-50/50">
           {(Number(row.actualOutput) || 0).toLocaleString()}
-        </td>
-        <td className="px-2 py-1.5 border-r border-slate-200 text-right font-mono tabular-nums">
-          {Number(row.rework) > 0 ? (
-            <span className="text-rose-700 font-bold">
-              {Number(row.rework).toLocaleString()}
-            </span>
-          ) : (
-            <span className="text-slate-400">0</span>
-          )}
         </td>
         {(!mergedCtx || mergedCtx.isFirst) &&
           BD_KEYS.map((bdKey) => {
@@ -559,9 +552,6 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         </td>
         <td className="px-2 py-2 border-r border-slate-300 text-right font-mono tabular-nums bg-sky-100/70 text-slate-900">
           {metrics.totalActual.toLocaleString()}
-        </td>
-        <td className="px-2 py-2 border-r border-slate-300 text-right font-mono tabular-nums text-rose-700">
-          {metrics.totalRework.toLocaleString()}
         </td>
         {BD_KEYS.map((bdKey) => {
           const val = metrics.breakdownTotals[bdKey];
@@ -786,11 +776,8 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                 >
                   Actual
                 </th>
-                <th rowSpan={2} className="px-2 py-2 border-r border-slate-800 text-right">
-                  Rework
-                </th>
                 <th
-                  colSpan={8}
+                  colSpan={9}
                   className={`px-2 py-1 border-r border-slate-800 text-center bg-slate-800 font-bold ${TOTAL_DOWNTIME_THEME.textDarkClass}`}
                 >
                   Breakdown (Minutes)

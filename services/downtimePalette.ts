@@ -16,6 +16,7 @@ export type BreakdownKey =
   | "operator"
   | "machineBreakdown"
   | "fixProgSettings"
+  | "rework"
   | "miscellaneous";
 
 export const BD_KEYS: BreakdownKey[] = [
@@ -26,6 +27,7 @@ export const BD_KEYS: BreakdownKey[] = [
   "operator",
   "machineBreakdown",
   "fixProgSettings",
+  "rework",
   "miscellaneous",
 ];
 
@@ -183,6 +185,25 @@ export const DOWNTIME_PALETTE: Record<BreakdownKey, DowntimeCategoryTheme> = {
     excelCellBgHex: "C7D2FE",
     excelCellTextHex: "312E81",
   },
+  rework: {
+    key: "rework",
+    shortLabel: "REWORK",
+    fullLabel: "REWORK (Minutes)",
+    sublabel: "Rework / re-machining",
+    barBgClass: "bg-pink-500",
+    dotBgClass: "bg-pink-500",
+    chipClass: "bg-pink-100/80 text-pink-900 border-pink-300",
+    pillClass: "bg-pink-100 text-pink-950 border-pink-400",
+    cardBorderClass: "border-pink-300/80 hover:border-pink-500",
+    cellBackdropClass: "bg-pink-100/70",
+    activeCellClass: "bg-pink-200/85 text-pink-950 font-bold border-pink-400",
+    readonlyCellClass: "bg-pink-200/75 text-pink-950 font-bold",
+    darkHeaderTextClass: "text-pink-300",
+    darkFooterTextClass: "text-pink-300",
+    excelHeaderHex: "BE185D",
+    excelCellBgHex: "FCE7F3",
+    excelCellTextHex: "9D174D",
+  },
   miscellaneous: {
     key: "miscellaneous",
     shortLabel: "MISC.",
@@ -243,6 +264,7 @@ export function getDowntimeCategoryByHeader(header: string): DowntimeCategoryThe
   if (norm.includes("fix/prog") || norm.includes("fix / prog")) {
     return DOWNTIME_PALETTE.fixProgSettings;
   }
+  if (norm.includes("rework")) return DOWNTIME_PALETTE.rework;
   if (norm.includes("misc")) return DOWNTIME_PALETTE.miscellaneous;
 
   return null;

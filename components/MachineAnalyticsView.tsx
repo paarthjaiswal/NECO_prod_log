@@ -34,7 +34,7 @@ import {
   DOWNTIME_PALETTE,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
-import { OEE_METRIC_COLORS } from "@/lib/metricColors";
+import { DT_CATEGORY_COLORS, OEE_METRIC_COLORS } from "@/lib/metricColors";
 
 interface MachineAnalyticsViewProps {
   machineId: string;
@@ -589,10 +589,6 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
               <span className="text-slate-500 font-sans">Good Pcs:</span>
               <span className="font-bold text-emerald-700">{overallMetrics.goodOutput.toLocaleString()}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Rework:</span>
-              <span className="font-bold text-amber-600">{overallMetrics.totalRework.toLocaleString()}</span>
-            </div>
           </div>
         </div>
 
@@ -626,13 +622,13 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
       </div>
 
       {/* ==================================================================== */}
-      {/* 4. 8-CATEGORY DOWNTIME BREAKDOWN BAR                                 */}
+      {/* 4. 9-CATEGORY DOWNTIME BREAKDOWN BAR                                 */}
       {/* ==================================================================== */}
       <div className="bg-white p-3.5 rounded-lg border border-slate-200 shadow-2xs space-y-2">
         <div className="flex items-center justify-between text-xs">
           <span className="font-bold text-slate-900 flex items-center gap-1.5">
             <Wrench className={`w-3.5 h-3.5 ${TOTAL_DOWNTIME_THEME.textClass}`} />
-            <span>Machine Downtime Breakdown (8 Categories)</span>
+            <span>Machine Downtime Breakdown (9 Categories)</span>
           </span>
           <span className="font-mono text-slate-600 font-bold">
             Total: <span className={TOTAL_DOWNTIME_THEME.textClass}>{overallMetrics.downtimeMinutes} mins</span>
@@ -659,7 +655,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         )}
 
         {/* Category Chips */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5 pt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-1.5 pt-1">
           {BD_KEYS.map((k) => {
             const theme = DOWNTIME_PALETTE[k];
             const val = overallMetrics.breakdownTotals[k];
@@ -769,7 +765,6 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <th className="px-3 py-2 text-center">Shifts</th>
                     <th className="px-3 py-2">Parts Run</th>
                     <th className="px-3 py-2 text-right">Actual / Std</th>
-                    <th className="px-3 py-2 text-right">Rework</th>
                     <th className="px-3 py-2 text-right">BD Mins</th>
                     <th className="px-3 py-2 text-right font-black">OEE</th>
                   </tr>
@@ -789,7 +784,6 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                         <span className="font-bold text-slate-900">{op.actualOutput}</span>
                         <span className="text-slate-400 text-[10px]"> / {op.stdOutput}</span>
                       </td>
-                      <td className="px-3 py-2 text-right text-amber-600">{op.rework}</td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{op.downtimeMinutes}m</td>
                       <td className="px-3 py-2 text-right">
                         <span
@@ -840,7 +834,6 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                   <th className="px-3 py-2 text-right">Avg CT</th>
                   <th className="px-3 py-2 text-right">Target (Std)</th>
                   <th className="px-3 py-2 text-right">Actual Output</th>
-                  <th className="px-3 py-2 text-right">Rework</th>
                   <th className="px-3 py-2 text-right">Good Output</th>
                   <th className="px-3 py-2 text-right">Downtime</th>
                   <th
@@ -876,7 +869,6 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <td className="px-3 py-2 text-right text-slate-800">{op.avgCycleTime}m</td>
                     <td className="px-3 py-2 text-right text-slate-600">{op.stdOutput}</td>
                     <td className="px-3 py-2 text-right font-bold text-slate-950">{op.actualOutput}</td>
-                    <td className="px-3 py-2 text-right text-amber-600">{op.rework}</td>
                     <td className="px-3 py-2 text-right font-bold text-emerald-700">{op.goodOutput}</td>
                     <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{op.downtimeMinutes}m</td>
                     <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
@@ -974,7 +966,6 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <th className="px-3 py-2">Item & Operation</th>
                     <th className="px-3 py-2">Shifts</th>
                     <th className="px-3 py-2 text-right">Actual / Std</th>
-                    <th className="px-3 py-2 text-right">Rework</th>
                     <th className="px-3 py-2 text-right">BD Mins</th>
                     <th
                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -1095,16 +1086,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                           )}
                         </td>
 
-                        {/* 5. Rework */}
-                        <td className="px-3 py-2 text-right">
-                          {d.rework > 0 ? (
-                            <span className="text-amber-600 font-bold">{d.rework.toLocaleString()}</span>
-                          ) : (
-                            <span className="text-slate-400">0</span>
-                          )}
-                        </td>
-
-                        {/* 6. BD Mins */}
+                        {/* 5. BD Mins */}
                         <td className="px-3 py-2 text-right">
                           {d.downtimeMinutes > 0 ? (
                             <span className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>{d.downtimeMinutes}m</span>
@@ -1186,7 +1168,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <th className="px-3 py-2 text-right">OT (m)</th>
                     <th className="px-3 py-2 text-right">Target</th>
                     <th className="px-3 py-2 text-right">Actual</th>
-                    <th className="px-3 py-2 text-right">Rework</th>
+                    <th className={`px-3 py-2 text-right ${DT_CATEGORY_COLORS.bdRework.headerClass}`}>Rework (m)</th>
                     <th className="px-3 py-2 text-right">Downtime</th>
                     <th
                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -1237,7 +1219,17 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                       </td>
                       <td className="px-3 py-2 text-right text-slate-600">{row.stdOutput}</td>
                       <td className="px-3 py-2 text-right font-bold text-slate-950">{row.actualOutput}</td>
-                      <td className="px-3 py-2 text-right text-amber-600">{row.rework}</td>
+                      <td
+                        className={`px-3 py-2 text-right tabular-nums ${
+                          (Number(row.breakdown?.rework) || 0) > 0
+                            ? DT_CATEGORY_COLORS.bdRework.cellTintClass
+                            : "text-slate-400"
+                        }`}
+                      >
+                        {(Number(row.breakdown?.rework) || 0) > 0
+                          ? `${Number(row.breakdown?.rework)}m`
+                          : "–"}
+                      </td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{row.totalBdMinutes}m</td>
                       <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                         {row.availabilityPct}%

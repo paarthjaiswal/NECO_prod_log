@@ -145,12 +145,7 @@ export function getHeaderStyleColors(header: string): { fillRgb: string; fontRgb
     return { fillRgb: EXCEL_PALETTE.deepEmerald, fontRgb: EXCEL_PALETTE.white };
   }
 
-  // 2. Rework (#BE123C)
-  if (norm.includes("rework")) {
-    return { fillRgb: EXCEL_PALETTE.deepRose, fontRgb: EXCEL_PALETTE.white };
-  }
-
-  // 3. Breakdown / Downtime (Unified Canonical Palette)
+  // 2. Breakdown / Downtime (Unified Canonical Palette)
   if (
     norm.includes("total bd") ||
     norm.includes("total downtime") ||
@@ -320,6 +315,7 @@ export function getNumberFormat(header: string, sampleValue: unknown): string | 
     norm.includes("power") ||
     norm.includes("break down") ||
     norm.includes("fix/prog") ||
+    norm.includes("rework") ||
     norm.includes("misc") ||
     norm.includes("bd") ||
     norm.includes("downtime")
@@ -335,7 +331,6 @@ export function getNumberFormat(header: string, sampleValue: unknown): string | 
     norm.includes("output") ||
     norm.includes("std") ||
     norm.includes("target") ||
-    norm.includes("rework") ||
     norm.includes("qty") ||
     norm.includes("count") ||
     norm.includes("runs") ||
@@ -395,17 +390,7 @@ export function getDataCellStyle(
     }
   }
 
-  // 2. Rework
-  if (norm.includes("rework")) {
-    const num = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal));
-    if (!isNaN(num) && num > 0) {
-      bg = EXCEL_PALETTE.roseTint;
-      fontColor = EXCEL_PALETTE.roseText;
-      bold = true;
-    }
-  }
-
-  // 2B. Overtime (subtle amber tint when > 0)
+  // 2. Overtime (subtle amber tint when > 0)
   if (norm === "ot (m)" || norm.includes("overtime")) {
     const num = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal));
     if (!isNaN(num) && num > 0) {
@@ -1059,9 +1044,10 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
   const operator = Number((Number(row.breakdown?.operator) || 0).toFixed(2));
   const machineBreakdown = Number((Number(row.breakdown?.machineBreakdown) || 0).toFixed(2));
   const fixProgSettings = Number((Number(row.breakdown?.fixProgSettings) || 0).toFixed(2));
+  const reworkBd = Number((Number(row.breakdown?.rework) || 0).toFixed(2));
   const miscellaneous = Number((Number(row.breakdown?.miscellaneous) || 0).toFixed(2));
   const totalBd = Number(
-    (noDisc + change + toolFixing + power + operator + machineBreakdown + fixProgSettings + miscellaneous).toFixed(2)
+    (noDisc + change + toolFixing + power + operator + machineBreakdown + fixProgSettings + reworkBd + miscellaneous).toFixed(2)
   );
 
   const eff =
@@ -1090,6 +1076,9 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
   const fixProgPct =
     row.breakdownPct?.fixProgSettingsPct ??
     Number(((fixProgSettings / totalWorking) * 100).toFixed(2));
+  const reworkPct =
+    row.breakdownPct?.reworkPct ??
+    Number(((reworkBd / totalWorking) * 100).toFixed(2));
   const miscPct =
     row.breakdownPct?.miscellaneousPct ??
     Number(((miscellaneous / totalWorking) * 100).toFixed(2));
@@ -1114,7 +1103,6 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
     "Total Working Mins": totalWorking,
     "Std Output": Number(row.stdOutput) || 0,
     "Actual Output": Number(row.actualOutput) || 0,
-    "Rework": Number(row.rework) || 0,
     "Efficiency %": eff,
     "NO/DISC (mins)": noDisc,
     "TOOL CHANGE (mins)": change,
@@ -1123,6 +1111,7 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
     "OPERATOR (mins)": operator,
     "BREAK DOWN (mins)": machineBreakdown,
     "FIX/PROG (mins)": fixProgSettings,
+    "REWORK (mins)": reworkBd,
     "MISCELLANEOUS (mins)": miscellaneous,
     "Total BD Mins": totalBd,
     "NO/DISC %": noDiscPct,
@@ -1132,6 +1121,7 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
     "OPERATOR %": operatorPct,
     "BREAK DOWN %": machineBdPct,
     "FIX/PROG %": fixProgPct,
+    "REWORK %": reworkPct,
     "MISCELLANEOUS %": miscPct,
     "Total BD %": totalBdPct,
     "Remarks": row.remarks || "",
@@ -1150,8 +1140,7 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
   const ot = Math.max(0, Number(r.overtimeMinutes) || 0);
   const std = Number(r.stdOutput) || 0;
   const act = Number(r.actualOutput) || 0;
-  const rew = Number(r.rework) || 0;
-  const good = Number(r.goodOutput) || Math.max(0, act - rew);
+  const good = Number(r.goodOutput) || act;
   const planned = Number((Number(r.allocatedPlannedMinutes) || 0).toFixed(1));
   const oper = Number((Number(r.operatingMinutes) || 0).toFixed(1));
   const planPct = std > 0 ? Number(((act / std) * 100).toFixed(1)) : 0;
@@ -1163,8 +1152,9 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
   const operator = Number((Number(r.breakdown?.operator) || 0).toFixed(2));
   const bd = Number((Number(r.breakdown?.machineBreakdown) || 0).toFixed(2));
   const fix = Number((Number(r.breakdown?.fixProgSettings) || 0).toFixed(2));
+  const reworkBd = Number((Number(r.breakdown?.rework) || 0).toFixed(2));
   const misc = Number((Number(r.breakdown?.miscellaneous) || 0).toFixed(2));
-  const totalBd = Number((noDisc + change + toolFixing + power + operator + bd + fix + misc).toFixed(2));
+  const totalBd = Number((noDisc + change + toolFixing + power + operator + bd + fix + reworkBd + misc).toFixed(2));
 
   const rowMetrics = calculateOeeMetrics([r]);
 
@@ -1187,7 +1177,6 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
     std,
     act,
     good,
-    rew,
     `${planPct}%`,
     noDisc,
     change,
@@ -1196,6 +1185,7 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
     operator,
     bd,
     fix,
+    reworkBd,
     misc,
     totalBd,
     `${rowMetrics.availabilityPct}%`,
@@ -1577,7 +1567,6 @@ function buildMachineEfficiencyData(
     "Best / Worst Shift",
     "Shift Spread %",
     "Downtime (mins)",
-    "Rework (pcs)",
   ];
 
   const data = combinedMachines.map((m) => {
@@ -1588,7 +1577,6 @@ function buildMachineEfficiencyData(
 
     const std = activeLogs.reduce((acc, r) => acc + (Number(r.stdOutput) || 0), 0);
     const act = activeLogs.reduce((acc, r) => acc + (Number(r.actualOutput) || 0), 0);
-    const rework = machLogs.reduce((acc, r) => acc + (Number(r.rework) || 0), 0);
     const downtime = Number(machLogs.reduce((acc, r) => acc + calculateTotalBreakdown(r.breakdown), 0).toFixed(2));
     const eff = std > 0 ? Math.round((act / std) * 100) : 0;
 
@@ -1659,7 +1647,6 @@ function buildMachineEfficiencyData(
       bestWorstText,
       shiftSpreadText,
       downtime,
-      rework,
     ];
   });
 
@@ -1791,7 +1778,6 @@ function buildItemProductionData(
     "Month-to-Date (MTD) Qty",
     "Total Till Now Qty",
     "Till Now Target (Std)",
-    "Till Now Rework (pcs)",
     "Period Efficiency %",
     "Availability %",
     "Productivity %",
@@ -1814,7 +1800,6 @@ function buildItemProductionData(
         it.mtdQty,
         it.tillNowQty,
         it.tillNowStd,
-        it.tillNowRework,
         it.periodStd > 0 ? `${Math.round((it.periodAct / it.periodStd) * 100)}%` : "—",
         itemMetrics.plannedMinutes > 0 ? `${itemMetrics.availabilityPct}%` : "—",
         itemMetrics.plannedMinutes > 0 ? formatProdExcel(itemMetrics.productivityPctDisplay) : "—",
@@ -1847,7 +1832,6 @@ export function buildProductLineMachineMatrixData(
         "Run Numbers": m.runNos.join(", "),
         "Scheduled Target (Std)": m.stdOutput,
         "Actual Output (Pcs)": m.actualOutput,
-        "Rework (Pcs)": m.rework,
         "Good Output (Pcs)": m.goodOutput,
         "Downtime (mins)": m.breakdownMinutes,
         "Availability %": `${m.metrics.availabilityPct}%`,
@@ -2116,7 +2100,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "Std Output",
       "Actual Output",
       "Good Output",
-      "Rework",
       "Plan %",
       "OT (m)",
       "NO/DISC",
@@ -2126,6 +2109,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "OPERATOR",
       "BREAK DOWN",
       "FIX/PROG",
+      "REWORK",
       "MISC.",
       "Total BD (m)",
       "Avail %",
@@ -2151,7 +2135,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.stdOutput,
         group.actualOutput,
         group.goodOutput,
-        group.rework,
         `${group.planAchievementPct}%`,
         group.overtimeMinutes,
         group.metrics.breakdownTotals.noDisc,
@@ -2161,6 +2144,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.metrics.breakdownTotals.operator,
         group.metrics.breakdownTotals.machineBreakdown,
         group.metrics.breakdownTotals.fixProgSettings,
+        group.metrics.breakdownTotals.rework,
         group.metrics.breakdownTotals.miscellaneous,
         group.downtimeMinutes,
         `${group.availabilityPct}%`,
@@ -2181,7 +2165,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.stdOutput,
           m.actualOutput,
           m.goodOutput,
-          m.rework,
           `${m.planAchievementPct}%`,
           m.overtimeMinutes,
           m.breakdownTotals?.noDisc ?? 0,
@@ -2191,6 +2174,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.breakdownTotals?.operator ?? 0,
           m.breakdownTotals?.machineBreakdown ?? 0,
           m.breakdownTotals?.fixProgSettings ?? 0,
+          m.breakdownTotals?.rework ?? 0,
           m.breakdownTotals?.miscellaneous ?? 0,
           m.downtimeMinutes,
           `${m.availabilityPct}%`,
@@ -2213,7 +2197,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.stdOutput,
         group.actualOutput,
         group.goodOutput,
-        group.rework,
         `${group.planAchievementPct}%`,
         group.overtimeMinutes,
         group.metrics.breakdownTotals.noDisc,
@@ -2223,6 +2206,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.metrics.breakdownTotals.operator,
         group.metrics.breakdownTotals.machineBreakdown,
         group.metrics.breakdownTotals.fixProgSettings,
+        group.metrics.breakdownTotals.rework,
         group.metrics.breakdownTotals.miscellaneous,
         group.downtimeMinutes,
         `${group.availabilityPct}%`,
@@ -2243,7 +2227,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.totalStd,
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.totalOvertimeMinutes,
       overallMetrics.breakdownTotals.noDisc,
@@ -2253,6 +2236,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
       overallMetrics.breakdownTotals.fixProgSettings,
+      overallMetrics.breakdownTotals.rework,
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -2275,7 +2259,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "Std Output",
       "Actual Output",
       "Good Output",
-      "Rework",
       "Plan %",
       "Op Combined Prod",
       "NO/DISC",
@@ -2285,6 +2268,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "OPERATOR",
       "BREAK DOWN",
       "FIX/PROG",
+      "REWORK",
       "MISC.",
       "Total BD (m)",
       "Avail %",
@@ -2300,7 +2284,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       const gLen = group.machines.length;
       if (gLen > 1) {
         dataMerges.push({ startRowIndex: rIdx, endRowIndex: rIdx + gLen - 1, colIndex: 0 });
-        dataMerges.push({ startRowIndex: rIdx, endRowIndex: rIdx + gLen - 1, colIndex: 11 });
+        dataMerges.push({ startRowIndex: rIdx, endRowIndex: rIdx + gLen - 1, colIndex: 10 });
       }
 
       for (const m of group.machines) {
@@ -2314,7 +2298,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.stdOutput,
           m.actualOutput,
           m.goodOutput,
-          m.rework,
           `${m.planAchievementPct}%`,
           group.combinedActualOutput,
           m.breakdownTotals?.noDisc ?? 0,
@@ -2324,6 +2307,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.breakdownTotals?.operator ?? 0,
           m.breakdownTotals?.machineBreakdown ?? 0,
           m.breakdownTotals?.fixProgSettings ?? 0,
+          m.breakdownTotals?.rework ?? 0,
           m.breakdownTotals?.miscellaneous ?? 0,
           m.downtimeMinutes,
           `${m.availabilityPct}%`,
@@ -2345,7 +2329,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.totalStd,
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.totalActual,
       overallMetrics.breakdownTotals.noDisc,
@@ -2355,6 +2338,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
       overallMetrics.breakdownTotals.fixProgSettings,
+      overallMetrics.breakdownTotals.rework,
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -2373,7 +2357,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "Std Output",
       "Actual Output",
       "Good Output",
-      "Rework",
       "Plan %",
       "NO/DISC",
       "TOOL CHANGE",
@@ -2382,6 +2365,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "OPERATOR",
       "BREAK DOWN",
       "FIX/PROG",
+      "REWORK",
       "MISC.",
       "Total BD (m)",
       "Avail %",
@@ -2400,7 +2384,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       m.stdOutput,
       m.actualOutput,
       m.goodOutput,
-      m.rework,
       `${m.metrics.planAchievementPct}%`,
       m.metrics.breakdownTotals.noDisc,
       m.metrics.breakdownTotals.change,
@@ -2409,6 +2392,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       m.metrics.breakdownTotals.operator,
       m.metrics.breakdownTotals.machineBreakdown,
       m.metrics.breakdownTotals.fixProgSettings,
+      m.metrics.breakdownTotals.rework,
       m.metrics.breakdownTotals.miscellaneous,
       m.breakdownMinutes,
       `${m.metrics.availabilityPct}%`,
@@ -2427,7 +2411,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.totalStd,
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
@@ -2436,6 +2419,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
       overallMetrics.breakdownTotals.fixProgSettings,
+      overallMetrics.breakdownTotals.rework,
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -2499,7 +2483,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
-    "Rework",
     "Plan %",
     "Total BD (m)",
     "Avail %",
@@ -2525,7 +2508,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       dMetrics.totalActual,
       dMetrics.goodOutput,
       dayPreQc,
-      dMetrics.totalRework,
       `${dMetrics.planAchievementPct}%`,
       dMetrics.downtimeMinutes,
       `${dMetrics.availabilityPct}%`,
@@ -2544,7 +2526,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
     product.preQcProduction ?? product.finishedProduction ?? 0,
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -2579,7 +2560,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     "Std Output",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Plan %",
     "NO/DISC",
     "TOOL CHANGE",
@@ -2588,6 +2568,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     "OPERATOR",
     "BREAK DOWN",
     "FIX/PROG",
+    "REWORK",
     "MISC.",
     "Total BD (m)",
     "Avail %",
@@ -2605,7 +2586,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       const dKpis = [
         { label: "Day OEE %", value: `${dMetrics.oeePct}%` },
         { label: "Daily Output", value: `${dMetrics.totalActual} / ${dMetrics.totalStd} pcs` },
-        { label: "Good / Rework", value: `${dMetrics.goodOutput} / ${dMetrics.totalRework} pcs` },
+        { label: "Good Output", value: `${dMetrics.goodOutput} pcs` },
         { label: "Total Downtime", value: `${dMetrics.downtimeMinutes} mins` },
       ];
 
@@ -2638,7 +2619,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         dMetrics.totalStd,
         dMetrics.totalActual,
         dMetrics.goodOutput,
-        dMetrics.totalRework,
         `${dMetrics.planAchievementPct}%`,
         dMetrics.breakdownTotals.noDisc,
         dMetrics.breakdownTotals.change,
@@ -2647,6 +2627,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         dMetrics.breakdownTotals.operator,
         dMetrics.breakdownTotals.machineBreakdown,
         dMetrics.breakdownTotals.fixProgSettings,
+        dMetrics.breakdownTotals.rework,
         dMetrics.breakdownTotals.miscellaneous,
         dMetrics.downtimeMinutes,
         `${dMetrics.availabilityPct}%`,
@@ -2706,7 +2687,6 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.totalStd,
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
@@ -2715,6 +2695,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
       overallMetrics.breakdownTotals.fixProgSettings,
+      overallMetrics.breakdownTotals.rework,
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -2765,7 +2746,6 @@ function appendDailyShiftItemSheet(params: {
     "Machine Ops Actual",
     "Machine Ops Std",
     "Plan %",
-    "Rework",
     "Total BD (m)",
     "Avail %",
     "Prod %",
@@ -2778,7 +2758,6 @@ function appendDailyShiftItemSheet(params: {
   let totalQcPassed = 0;
   let totalOpsActual = 0;
   let totalOpsStd = 0;
-  let totalRework = 0;
   let totalBd = 0;
 
   // Date DESC -> Item ASC -> Shift A -> B -> C
@@ -2797,7 +2776,6 @@ function appendDailyShiftItemSheet(params: {
         totalQcPassed += s.qc.qcPassed;
         totalOpsActual += s.machineOpsActual;
         totalOpsStd += s.machineOpsStd;
-        totalRework += s.rework;
         totalBd += s.downtimeMinutes;
 
         dsiRows.push([
@@ -2809,7 +2787,6 @@ function appendDailyShiftItemSheet(params: {
           s.machineOpsActual,
           s.machineOpsStd,
           s.machineRunsCount > 0 ? `${s.planAchievementPct}%` : "—",
-          s.rework,
           round2(s.downtimeMinutes),
           s.machineRunsCount > 0 ? `${s.availabilityPct}%` : "—",
           s.machineRunsCount > 0 ? formatProdExcel(s.productivityPct) : "—",
@@ -2832,7 +2809,6 @@ function appendDailyShiftItemSheet(params: {
     totalOpsActual,
     totalOpsStd,
     `${overallPlanPct}%`,
-    totalRework,
     round2(totalBd),
     `${overallMetrics.availabilityPct}%`,
     formatProdExcel(overallMetrics.productivityPctDisplay),
@@ -2938,7 +2914,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
       ["Scheduled Target (Std)", overallMetrics.totalStd, "pcs"],
       ["Actual Output", overallMetrics.totalActual, "pcs"],
       ["Good Output", overallMetrics.goodOutput, "pcs"],
-      ["Rework Output", overallMetrics.totalRework, "pcs"],
     ],
   };
 
@@ -3024,6 +2999,14 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
         : "0%",
     ],
     [
+      "REWORK",
+      "Rework / Re-Machining Time",
+      overallMetrics.breakdownTotals.rework,
+      overallMetrics.downtimeMinutes > 0
+        ? `${Math.round((overallMetrics.breakdownTotals.rework / overallMetrics.downtimeMinutes) * 100)}%`
+        : "0%",
+    ],
+    [
       "MISC.",
       "Miscellaneous / Shop Floor Unplanned",
       overallMetrics.breakdownTotals.miscellaneous,
@@ -3039,7 +3022,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     metadata: metadataList,
     kpiStrip: overviewKpis,
     extraSections: [oeeSection, volumeSection, timeSection],
-    sectionTitle: "8-CATEGORY DOWNTIME SUMMARY",
+    sectionTitle: "9-CATEGORY DOWNTIME SUMMARY",
     headers: dtHeaders,
     rows: dtRows,
     totalsRow: dtTotals,
@@ -3064,7 +3047,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Good Output",
     "Total Prod (Pre-QC)",
     "QC Pass % (Assumed)",
-    "Rework",
     "Plan %",
     "Downtime (m)",
     "Avail %",
@@ -3082,7 +3064,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     p.metrics.goodOutput,
     p.preQcProduction ?? p.finishedProduction ?? 0,
     "100.00%",
-    p.metrics.totalRework,
     `${p.metrics.planAchievementPct}%`,
     p.metrics.downtimeMinutes,
     `${p.metrics.availabilityPct}%`,
@@ -3100,7 +3081,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.goodOutput,
     products.reduce((acc, p) => acc + (p.preQcProduction ?? p.finishedProduction ?? 0), 0),
     "100.00%",
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -3132,7 +3112,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
-    "Rework",
     "Plan %",
     "Downtime (m)",
     "Avail %",
@@ -3149,7 +3128,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     l.metrics.totalActual,
     l.metrics.goodOutput,
     l.preQcProduction ?? l.finishedProduction ?? 0,
-    l.metrics.totalRework,
     `${l.metrics.planAchievementPct}%`,
     l.metrics.downtimeMinutes,
     `${l.metrics.availabilityPct}%`,
@@ -3166,7 +3144,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
     lines.reduce((acc, l) => acc + (l.preQcProduction ?? l.finishedProduction ?? 0), 0),
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -3196,7 +3173,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
-    "Rework",
     "Plan %",
     "Downtime (m)",
     "Avail %",
@@ -3211,7 +3187,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     s.metrics.totalActual,
     s.metrics.goodOutput,
     s.preQcProduction ?? s.finishedProduction ?? 0,
-    s.metrics.totalRework,
     `${s.metrics.planAchievementPct}%`,
     s.metrics.downtimeMinutes,
     `${s.metrics.availabilityPct}%`,
@@ -3226,7 +3201,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
     shifts.reduce((acc, s) => acc + (s.preQcProduction ?? s.finishedProduction ?? 0), 0),
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -3257,7 +3231,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
-    "Rework",
     "Plan %",
     "Downtime (m)",
     "Avail %",
@@ -3272,7 +3245,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     p.metrics.totalActual,
     p.metrics.goodOutput,
     p.preQcProduction ?? p.finishedProduction ?? 0,
-    p.metrics.totalRework,
     `${p.metrics.planAchievementPct}%`,
     p.metrics.downtimeMinutes,
     `${p.metrics.availabilityPct}%`,
@@ -3287,7 +3259,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
     periods.reduce((acc, p) => acc + (p.preQcProduction ?? p.finishedProduction ?? 0), 0),
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -3332,7 +3303,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Target (Std)",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Plan %",
     "Downtime (m)",
     "Avail %",
@@ -3349,7 +3319,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     m.metrics.totalStd,
     m.metrics.totalActual,
     m.metrics.goodOutput,
-    m.metrics.totalRework,
     `${m.metrics.planAchievementPct}%`,
     m.metrics.downtimeMinutes,
     `${m.metrics.availabilityPct}%`,
@@ -3366,7 +3335,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.totalStd,
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -3407,7 +3375,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Std Output",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Plan %",
     "NO/DISC",
     "TOOL CHANGE",
@@ -3416,6 +3383,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "OPERATOR",
     "BREAK DOWN",
     "FIX/PROG",
+    "REWORK",
     "MISC.",
     "Total BD (m)",
     "Avail %",
@@ -3453,7 +3421,6 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.totalStd,
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.breakdownTotals.noDisc,
     overallMetrics.breakdownTotals.change,
@@ -3462,6 +3429,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     overallMetrics.breakdownTotals.operator,
     overallMetrics.breakdownTotals.machineBreakdown,
     overallMetrics.breakdownTotals.fixProgSettings,
+    overallMetrics.breakdownTotals.rework,
     overallMetrics.breakdownTotals.miscellaneous,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -3544,7 +3512,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Std Output",
       "Actual Output",
       "Good Output",
-      "Rework",
       "Plan %",
       "NO/DISC",
       "TOOL CHANGE",
@@ -3553,6 +3520,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "OPERATOR",
       "BREAK DOWN",
       "FIX/PROG",
+      "REWORK",
       "MISC.",
       "Total BD (m)",
       "Avail %",
@@ -3579,7 +3547,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           m.stdOutput,
           m.actualOutput,
           m.goodOutput,
-          m.rework,
           `${m.metrics.planAchievementPct}%`,
           m.metrics.breakdownTotals.noDisc,
           m.metrics.breakdownTotals.change,
@@ -3588,6 +3555,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           m.metrics.breakdownTotals.operator,
           m.metrics.breakdownTotals.machineBreakdown,
           m.metrics.breakdownTotals.fixProgSettings,
+          m.metrics.breakdownTotals.rework,
           m.metrics.breakdownTotals.miscellaneous,
           m.breakdownMinutes,
           `${m.metrics.availabilityPct}%`,
@@ -3611,7 +3579,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       overallMetrics.totalStd,
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
@@ -3620,6 +3587,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
       overallMetrics.breakdownTotals.fixProgSettings,
+      overallMetrics.breakdownTotals.rework,
       overallMetrics.breakdownTotals.miscellaneous,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -3639,7 +3607,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Actual Output",
       "Good Output",
       "Total Prod (Pre-QC)",
-      "Rework",
       "Plan %",
       "Downtime (m)",
       "Avail %",
@@ -3658,7 +3625,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       l.metrics.totalActual,
       l.metrics.goodOutput,
       l.preQcProduction ?? l.finishedProduction ?? 0,
-      l.metrics.totalRework,
       `${l.metrics.planAchievementPct}%`,
       l.metrics.downtimeMinutes,
       `${l.metrics.availabilityPct}%`,
@@ -3676,7 +3642,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
       lines.reduce((acc, l) => acc + (l.preQcProduction ?? l.finishedProduction ?? 0), 0),
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -3694,7 +3659,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Actual Output",
       "Good Output",
       "Total Prod (Pre-QC)",
-      "Rework",
       "Plan %",
       "Downtime (m)",
       "Avail %",
@@ -3711,7 +3675,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       s.metrics.totalActual,
       s.metrics.goodOutput,
       s.preQcProduction ?? s.finishedProduction ?? 0,
-      s.metrics.totalRework,
       `${s.metrics.planAchievementPct}%`,
       s.metrics.downtimeMinutes,
       `${s.metrics.availabilityPct}%`,
@@ -3727,7 +3690,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
       shifts.reduce((acc, s) => acc + (s.preQcProduction ?? s.finishedProduction ?? 0), 0),
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -3746,7 +3708,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Actual Output",
       "Good Output",
       "Total Prod (Pre-QC)",
-      "Rework",
       "Plan %",
       "Downtime (m)",
       "Avail %",
@@ -3763,7 +3724,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       p.metrics.totalActual,
       p.metrics.goodOutput,
       p.preQcProduction ?? p.finishedProduction ?? 0,
-      p.metrics.totalRework,
       `${p.metrics.planAchievementPct}%`,
       p.metrics.downtimeMinutes,
       `${p.metrics.availabilityPct}%`,
@@ -3779,7 +3739,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
       periods.reduce((acc, p) => acc + (p.preQcProduction ?? p.finishedProduction ?? 0), 0),
-      overallMetrics.totalRework,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       `${overallMetrics.availabilityPct}%`,
@@ -3807,6 +3766,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
         "OPERATOR",
         "BREAK DOWN",
         "FIX/PROG",
+        "REWORK",
         "MISC.",
         "Total BD (m)",
         "BD %",
@@ -3862,6 +3822,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             group.breakdowns.bdOperator,
             group.breakdowns.bdMachine,
             group.breakdowns.bdFixProg,
+            group.breakdowns.bdRework,
             group.breakdowns.bdMisc,
             group.breakdowns.totalBdMinutes,
             `${group.breakdowns.bdPct}%`,
@@ -3882,6 +3843,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
               m.breakdowns.bdOperator,
               m.breakdowns.bdMachine,
               m.breakdowns.bdFixProg,
+              m.breakdowns.bdRework,
               m.breakdowns.bdMisc,
               m.breakdowns.totalBdMinutes,
               `${m.breakdowns.bdPct}%`,
@@ -3902,6 +3864,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             group.breakdowns.bdOperator,
             group.breakdowns.bdMachine,
             group.breakdowns.bdFixProg,
+            group.breakdowns.bdRework,
             group.breakdowns.bdMisc,
             group.breakdowns.totalBdMinutes,
             `${group.breakdowns.bdPct}%`,
@@ -3920,6 +3883,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           grandDt.bdOperator,
           grandDt.bdMachine,
           grandDt.bdFixProg,
+          grandDt.bdRework,
           grandDt.bdMisc,
           grandDt.totalBdMinutes,
           `${grandDt.bdPct}%`,
@@ -3945,6 +3909,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             m.breakdowns.bdOperator,
             m.breakdowns.bdMachine,
             m.breakdowns.bdFixProg,
+            m.breakdowns.bdRework,
             m.breakdowns.bdMisc,
             m.breakdowns.totalBdMinutes,
             `${m.breakdowns.bdPct}%`,
@@ -3963,6 +3928,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           grandDt.bdOperator,
           grandDt.bdMachine,
           grandDt.bdFixProg,
+          grandDt.bdRework,
           grandDt.bdMisc,
           grandDt.totalBdMinutes,
           `${grandDt.bdPct}%`,
@@ -4009,7 +3975,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           "Target (Std)",
           "Actual Output",
           "Good Output",
-          "Rework",
           "Plan %",
           "Downtime (m)",
           "Avail %",
@@ -4041,7 +4006,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             group.metrics.totalStd,
             group.metrics.totalActual,
             group.metrics.goodOutput,
-            group.metrics.totalRework,
             `${group.metrics.planAchievementPct}%`,
             group.metrics.downtimeMinutes,
             `${group.metrics.availabilityPct}%`,
@@ -4063,7 +4027,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
               m.metrics.totalStd,
               m.metrics.totalActual,
               m.metrics.goodOutput,
-              m.metrics.totalRework,
               `${m.metrics.planAchievementPct}%`,
               m.metrics.downtimeMinutes,
               `${m.metrics.availabilityPct}%`,
@@ -4085,7 +4048,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             group.metrics.totalStd,
             group.metrics.totalActual,
             group.metrics.goodOutput,
-            group.metrics.totalRework,
             `${group.metrics.planAchievementPct}%`,
             group.metrics.downtimeMinutes,
             `${group.metrics.availabilityPct}%`,
@@ -4105,7 +4067,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           overallMetrics.totalStd,
           overallMetrics.totalActual,
           overallMetrics.goodOutput,
-          overallMetrics.totalRework,
           `${overallMetrics.planAchievementPct}%`,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
@@ -4124,7 +4085,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           "Target (Std)",
           "Actual Output",
           "Good Output",
-          "Rework",
           "Plan %",
           "Downtime (m)",
           "Avail %",
@@ -4146,7 +4106,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           m.metrics.totalStd,
           m.metrics.totalActual,
           m.metrics.goodOutput,
-          m.metrics.totalRework,
           `${m.metrics.planAchievementPct}%`,
           m.metrics.downtimeMinutes,
           `${m.metrics.availabilityPct}%`,
@@ -4164,7 +4123,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           overallMetrics.totalStd,
           overallMetrics.totalActual,
           overallMetrics.goodOutput,
-          overallMetrics.totalRework,
           `${overallMetrics.planAchievementPct}%`,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
@@ -4220,7 +4178,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     "Std Output",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Plan %",
     "NO/DISC",
     "TOOL CHANGE",
@@ -4229,6 +4186,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     "OPERATOR",
     "BREAK DOWN",
     "FIX/PROG",
+    "REWORK",
     "MISC.",
     "Total BD (m)",
     "Avail %",
@@ -4266,7 +4224,6 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     overallMetrics.totalStd,
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
-    overallMetrics.totalRework,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.breakdownTotals.noDisc,
     overallMetrics.breakdownTotals.change,
@@ -4275,6 +4232,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     overallMetrics.breakdownTotals.operator,
     overallMetrics.breakdownTotals.machineBreakdown,
     overallMetrics.breakdownTotals.fixProgSettings,
+    overallMetrics.breakdownTotals.rework,
     overallMetrics.breakdownTotals.miscellaneous,
     overallMetrics.downtimeMinutes,
     `${overallMetrics.availabilityPct}%`,
@@ -4400,7 +4358,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
       ["Scheduled Target (Std)", overallMetrics.totalStd, "pcs"],
       ["Actual Output", overallMetrics.totalActual, "pcs"],
       ["Good Output", overallMetrics.goodOutput, "pcs"],
-      ["Rework Output", overallMetrics.totalRework, "pcs"],
     ],
   };
 
@@ -4486,6 +4443,14 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
         : "0%",
     ],
     [
+      "REWORK",
+      "Rework / Re-Machining Time",
+      overallMetrics.breakdownTotals.rework,
+      overallMetrics.downtimeMinutes > 0
+        ? `${Math.round((overallMetrics.breakdownTotals.rework / overallMetrics.downtimeMinutes) * 100)}%`
+        : "0%",
+    ],
+    [
       "MISC.",
       "Miscellaneous / Shop Floor Unplanned",
       overallMetrics.breakdownTotals.miscellaneous,
@@ -4501,7 +4466,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     metadata: commonMeta,
     kpiStrip: summaryKpis,
     extraSections: [oeeSection, volumeSection, timeSection],
-    sectionTitle: "8-CATEGORY DOWNTIME BREAKDOWN",
+    sectionTitle: "9-CATEGORY DOWNTIME BREAKDOWN",
     headers: dtHeaders,
     rows: dtRows,
     totalsRow: dtTotals,
@@ -4529,7 +4494,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Target (Std)",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Downtime (mins)",
     "Avail %",
     "Prod %",
@@ -4538,7 +4502,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
   ];
   const opsRows =
     operationsPerformed.length === 0
-      ? [["No production recorded for this machine in the selected period", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No production recorded for this machine in the selected period", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : operationsPerformed.map((op) => [
           op.itemName,
           op.itemCode || "—",
@@ -4548,7 +4512,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           op.stdOutput,
           op.actualOutput,
           op.goodOutput,
-          op.rework,
           op.downtimeMinutes,
           `${op.availabilityPct}%`,
           formatProdExcel(op.productivityPct),
@@ -4567,7 +4530,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalStd,
           overallMetrics.totalActual,
           overallMetrics.goodOutput,
-          overallMetrics.totalRework,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
           formatProdExcel(overallMetrics.productivityPctDisplay),
@@ -4597,14 +4559,13 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Target (Std)",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Downtime (mins)",
     "Plan %",
     "OEE %",
   ];
   const opRows =
     operatorBreakdown.length === 0
-      ? [["No operators recorded for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No operators recorded for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : operatorBreakdown.map((ob) => [
           ob.operatorName,
           ob.shiftsCount,
@@ -4613,7 +4574,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           ob.stdOutput,
           ob.actualOutput,
           ob.goodOutput,
-          ob.rework,
           ob.downtimeMinutes,
           `${ob.planAchievementPct}%`,
           `${ob.oeePct}%`,
@@ -4629,7 +4589,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalStd,
           overallMetrics.totalActual,
           overallMetrics.goodOutput,
-          overallMetrics.totalRework,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.planAchievementPct}%`,
           `${overallMetrics.oeePct}%`,
@@ -4660,7 +4619,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Target (Std)",
     "Actual Output",
     "Good Output",
-    "Rework",
     "Downtime (mins)",
     "Avail %",
     "Prod %",
@@ -4670,7 +4628,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
   ];
   const dailyRows =
     dailySummary.length === 0
-      ? [["No daily production records found", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No daily production records found", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : dailySummary.map((d) => [
           d.date,
           d.itemName,
@@ -4683,7 +4641,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           d.stdOutput,
           d.actualOutput,
           d.goodOutput,
-          d.rework,
           d.downtimeMinutes,
           `${d.availabilityPct}%`,
           d.isDowntimeOnly ? "—" : formatProdExcel(d.productivityPct),
@@ -4706,7 +4663,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalStd,
           overallMetrics.totalActual,
           overallMetrics.goodOutput,
-          overallMetrics.totalRework,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
           formatProdExcel(overallMetrics.productivityPctDisplay),
@@ -4742,7 +4698,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Target (Std)",
     "Actual Output",
     "Good Output",
-    "Rework",
     "NO/DISC",
     "TOOL CHANGE",
     "TOOL FIXING",
@@ -4750,6 +4705,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "OPERATOR",
     "BREAK DOWN",
     "FIX/PROG",
+    "REWORK",
     "MISC.",
     "Total BD (m)",
     "Avail %",
@@ -4762,7 +4718,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     shiftLogHistory.length === 0
       ? [["No shift logs found for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : shiftLogHistory.map((s) => {
-          const sGood = Math.max(0, (s.actualOutput || 0) - (s.rework || 0));
+          const sGood = s.actualOutput || 0;
           return [
             s.date,
             s.shift,
@@ -4777,7 +4733,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
             s.stdOutput,
             s.actualOutput,
             sGood,
-            s.rework,
             round2(s.breakdown?.noDisc || 0),
             round2(s.breakdown?.change || 0),
             round2(s.breakdown?.toolFixing || 0),
@@ -4785,6 +4740,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
             round2(s.breakdown?.operator || 0),
             round2(s.breakdown?.machineBreakdown || 0),
             round2(s.breakdown?.fixProgSettings || 0),
+            round2(s.breakdown?.rework || 0),
             round2(s.breakdown?.miscellaneous || 0),
             s.totalBdMinutes,
             `${s.availabilityPct}%`,
@@ -4811,7 +4767,6 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalStd,
           overallMetrics.totalActual,
           overallMetrics.goodOutput,
-          overallMetrics.totalRework,
           overallMetrics.breakdownTotals.noDisc,
           overallMetrics.breakdownTotals.change,
           overallMetrics.breakdownTotals.toolFixing,
@@ -4819,6 +4774,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.breakdownTotals.operator,
           overallMetrics.breakdownTotals.machineBreakdown,
           overallMetrics.breakdownTotals.fixProgSettings,
+          overallMetrics.breakdownTotals.rework,
           overallMetrics.breakdownTotals.miscellaneous,
           overallMetrics.downtimeMinutes,
           `${overallMetrics.availabilityPct}%`,
@@ -4942,7 +4898,6 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     "OT (m)",
     "Std Output",
     "Actual Output",
-    "Rework",
     "NO/DISC",
     "TOOL CHANGE",
     "TOOL FIXING",
@@ -4950,6 +4905,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     "OPERATOR",
     "BREAK DOWN",
     "FIX/PROG",
+    "REWORK",
     "MISC.",
     "Total BD (m)",
     "BD %",
@@ -4960,13 +4916,14 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
   const shiftColOffset = isAllShifts ? 1 : 0;
   const mergedColIndices = [
     7 + shiftColOffset,  // OT (m)
-    11 + shiftColOffset, // NO/DISC
-    12 + shiftColOffset, // TOOL CHANGE
-    13 + shiftColOffset, // TOOL FIXING
-    14 + shiftColOffset, // POWER
-    15 + shiftColOffset, // OPERATOR
-    16 + shiftColOffset, // BREAK DOWN
-    17 + shiftColOffset, // FIX/PROG
+    10 + shiftColOffset, // NO/DISC
+    11 + shiftColOffset, // TOOL CHANGE
+    12 + shiftColOffset, // TOOL FIXING
+    13 + shiftColOffset, // POWER
+    14 + shiftColOffset, // OPERATOR
+    15 + shiftColOffset, // BREAK DOWN
+    16 + shiftColOffset, // FIX/PROG
+    17 + shiftColOffset, // REWORK
     18 + shiftColOffset, // MISC.
     19 + shiftColOffset, // Total BD (m)
     20 + shiftColOffset, // BD %
@@ -5002,6 +4959,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           combined.operator +
           combined.machineBreakdown +
           combined.fixProgSettings +
+          combined.rework +
           combined.miscellaneous
       );
       const groupWorkingMins = group.reduce(
@@ -5032,7 +4990,6 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           isFirst ? combined.overtimeMinutes : "",
           Number(r.stdOutput) || 0,
           Number(r.actualOutput) || 0,
-          Number(r.rework) || 0,
           isFirst ? combined.noDisc : "",
           isFirst ? combined.change : "",
           isFirst ? combined.toolFixing : "",
@@ -5040,6 +4997,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           isFirst ? combined.operator : "",
           isFirst ? combined.machineBreakdown : "",
           isFirst ? combined.fixProgSettings : "",
+          isFirst ? combined.rework : "",
           isFirst ? combined.miscellaneous : "",
           isFirst ? groupTotalBd : "",
           isFirst ? `${groupBdPct}%` : "",
@@ -5057,6 +5015,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           operator: 0,
           machineBreakdown: 0,
           fixProgSettings: 0,
+          rework: 0,
           miscellaneous: 0,
         };
         const totalBd = round2(Number(r.totalBreakdownMinutes) || calculateTotalBreakdown(bd));
@@ -5078,7 +5037,6 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           Math.max(0, Number(r.overtimeMinutes) || 0),
           Number(r.stdOutput) || 0,
           Number(r.actualOutput) || 0,
-          Number(r.rework) || 0,
           round2(bd.noDisc || 0),
           round2(bd.change || 0),
           round2(bd.toolFixing || 0),
@@ -5086,6 +5044,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           round2(bd.operator || 0),
           round2(bd.machineBreakdown || 0),
           round2(bd.fixProgSettings || 0),
+          round2(bd.rework || 0),
           round2(bd.miscellaneous || 0),
           totalBd,
           `${bdPct}%`,
@@ -5112,7 +5071,6 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           overallMetrics.totalOvertimeMinutes,
           overallMetrics.totalStd,
           overallMetrics.totalActual,
-          overallMetrics.totalRework,
           overallMetrics.breakdownTotals.noDisc,
           overallMetrics.breakdownTotals.change,
           overallMetrics.breakdownTotals.toolFixing,
@@ -5120,6 +5078,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           overallMetrics.breakdownTotals.operator,
           overallMetrics.breakdownTotals.machineBreakdown,
           overallMetrics.breakdownTotals.fixProgSettings,
+          overallMetrics.breakdownTotals.rework,
           overallMetrics.breakdownTotals.miscellaneous,
           overallMetrics.downtimeMinutes,
           `${overallBdPct}%`,

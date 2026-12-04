@@ -233,6 +233,7 @@ export function ensureAllLineMachinesInRows(
           operator: 0,
           machineBreakdown: 0,
           fixProgSettings: 0,
+          rework: 0,
           miscellaneous: 0,
         },
         breakdownPct: {
@@ -243,6 +244,7 @@ export function ensureAllLineMachinesInRows(
           operatorPct: 0,
           machineBreakdownPct: 0,
           fixProgSettingsPct: 0,
+          reworkPct: 0,
           miscellaneousPct: 0,
           totalBdMinutes: 0,
           totalBdPct: 0,

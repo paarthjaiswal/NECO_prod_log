@@ -41,6 +41,7 @@ export interface BreakdownTotals {
   operator: number;
   machineBreakdown: number;
   fixProgSettings: number;
+  rework: number;
   miscellaneous: number;
   total: number;
 }
@@ -345,6 +346,7 @@ export interface BreakdownCategoryTotals {
   bdOperator: number;
   bdMachine: number;
   bdFixProg: number;
+  bdRework: number;
   bdMisc: number;
   totalBdMinutes: number;
   totalWorkingMinutes: number;
@@ -489,7 +491,6 @@ export function computeAllocatedPlannedMinutes(
           : Number(r.totalWorkingMinutes) || 465;
       const bdMins = calculateTotalBreakdown(r.breakdown);
       const actual = Number(r.actualOutput) || 0;
-      const rework = Number(r.rework) || 0;
       const ct = Number(r.cycleTime) || 0;
 
       enrichedRows.push({
@@ -502,7 +503,7 @@ export function computeAllocatedPlannedMinutes(
         totalBreakdownMinutes: bdMins,
         operatingMinutes: Math.max(0, allocatedPlanned - bdMins),
         idealRunMinutes: Number((actual * ct).toFixed(2)),
-        goodOutput: Math.max(0, actual - rework),
+        goodOutput: actual,
         inchargeName: resolveIncharge(r),
       });
     } else if (group.some((r) => Boolean(r.isMergedDt))) {
@@ -513,7 +514,6 @@ export function computeAllocatedPlannedMinutes(
         const allocated = Number(r.totalWorkingMinutes) || 0;
         const bdMins = calculateTotalBreakdown(r.breakdown);
         const actual = Number(r.actualOutput) || 0;
-        const rework = Number(r.rework) || 0;
         const ct = Number(r.cycleTime) || 0;
 
         enrichedRows.push({
@@ -526,7 +526,7 @@ export function computeAllocatedPlannedMinutes(
           totalBreakdownMinutes: bdMins,
           operatingMinutes: Math.max(0, allocated - bdMins),
           idealRunMinutes: Number((actual * ct).toFixed(2)),
-          goodOutput: Math.max(0, actual - rework),
+          goodOutput: actual,
           inchargeName: resolveIncharge(r),
         });
       });
@@ -554,7 +554,6 @@ export function computeAllocatedPlannedMinutes(
         const rOt = Math.max(0, Number(r.overtimeMinutes) || 0);
         const bdMins = calculateTotalBreakdown(r.breakdown);
         const actual = Number(r.actualOutput) || 0;
-        const rework = Number(r.rework) || 0;
         const ct = Number(r.cycleTime) || 0;
 
         enrichedRows.push({
@@ -567,7 +566,7 @@ export function computeAllocatedPlannedMinutes(
           totalBreakdownMinutes: bdMins,
           operatingMinutes: Math.max(0, allocated - bdMins),
           idealRunMinutes: Number((actual * ct).toFixed(2)),
-          goodOutput: Math.max(0, actual - rework),
+          goodOutput: actual,
           inchargeName: resolveIncharge(r),
         });
       });
@@ -607,7 +606,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
   let effectiveTargetPcs = 0;
   let totalActual = 0;
   let totalStd = 0;
-  let totalRework = 0;
+  const totalRework = 0;
   let goodOutput = 0;
 
   let noDisc = 0;
@@ -617,6 +616,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
   let operator = 0;
   let machineBreakdown = 0;
   let fixProgSettings = 0;
+  let rework = 0;
   let miscellaneous = 0;
 
   let totalOvertimeMinutes = 0;
@@ -638,15 +638,13 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     idealRunMinutes += Number(r.idealRunMinutes) || 0;
     totalActual += actual;
     totalStd += Number(r.stdOutput) || 0;
-    totalRework += Number(r.rework) || 0;
 
     const rOt = Math.max(0, Number(r.overtimeMinutes) || 0);
     if (rOt > 0) {
       totalOvertimeMinutes += rOt;
       overtimeRowsCount++;
     }
-    const rGood = Number(r.goodOutput) || 0;
-    goodOutput += rGood;
+    goodOutput += actual;
 
     const b = r.breakdown;
     const rNoDisc = Math.max(0, Number(b?.noDisc) || 0);
@@ -656,6 +654,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     const rOperator = Math.max(0, Number(b?.operator) || 0);
     const rMachineBd = Math.max(0, Number(b?.machineBreakdown) || 0);
     const rFix = Math.max(0, Number(b?.fixProgSettings) || 0);
+    const rRework = Math.max(0, Number(b?.rework) || 0);
     const rMisc = Math.max(0, Number(b?.miscellaneous) || 0);
 
     noDisc += rNoDisc;
@@ -665,6 +664,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     operator += rOperator;
     machineBreakdown += rMachineBd;
     fixProgSettings += rFix;
+    rework += rRework;
     miscellaneous += rMisc;
 
     const rowLoss = rPower + rMachineBd;
@@ -737,6 +737,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
       operator: round2(operator),
       machineBreakdown: round2(machineBreakdown),
       fixProgSettings: round2(fixProgSettings),
+      rework: round2(rework),
       miscellaneous: round2(miscellaneous),
       total: downtimeMinutes,
     },
@@ -1930,6 +1931,7 @@ export function sumBreakdownCategories(
   let bdOperator = 0;
   let bdMachine = 0;
   let bdFixProg = 0;
+  let bdRework = 0;
   let bdMisc = 0;
   let totalBdMinutes = 0;
   let totalWorkingMinutes = 0;
@@ -1946,6 +1948,7 @@ export function sumBreakdownCategories(
       bdOperator += Number(b.operator) || 0;
       bdMachine += Number(b.machineBreakdown) || 0;
       bdFixProg += Number(b.fixProgSettings) || 0;
+      bdRework += Number(b.rework) || 0;
       bdMisc += Number(b.miscellaneous) || 0;
     }
   }
@@ -1957,6 +1960,7 @@ export function sumBreakdownCategories(
   bdOperator = round2(bdOperator);
   bdMachine = round2(bdMachine);
   bdFixProg = round2(bdFixProg);
+  bdRework = round2(bdRework);
   bdMisc = round2(bdMisc);
   totalBdMinutes = round2(totalBdMinutes);
   totalWorkingMinutes = round2(totalWorkingMinutes);
@@ -1974,6 +1978,7 @@ export function sumBreakdownCategories(
     ["OPERATOR", bdOperator],
     ["BREAK DOWN", bdMachine],
     ["FIX/PROG", bdFixProg],
+    ["REWORK", bdRework],
     ["MISC.", bdMisc],
   ];
 
@@ -1994,6 +1999,7 @@ export function sumBreakdownCategories(
     bdOperator,
     bdMachine,
     bdFixProg,
+    bdRework,
     bdMisc,
     totalBdMinutes,
     totalWorkingMinutes,
@@ -2722,6 +2728,7 @@ export function buildMachineDetailAnalytics(params: {
       operator: 0,
       machineBreakdown: 0,
       fixProgSettings: 0,
+      rework: 0,
       miscellaneous: 0,
     };
 

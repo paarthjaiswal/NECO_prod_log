@@ -104,6 +104,7 @@ type MachineSortKey =
   | "bdOperator"
   | "bdMachine"
   | "bdFixProg"
+  | "bdRework"
   | "bdMisc";
 
 const MACHINE_DT_CATEGORIES: ReadonlyArray<{
@@ -117,6 +118,7 @@ const MACHINE_DT_CATEGORIES: ReadonlyArray<{
   { key: "bdOperator", label: DT_CATEGORY_COLORS.bdOperator.shortLabel },
   { key: "bdMachine", label: DT_CATEGORY_COLORS.bdMachine.shortLabel },
   { key: "bdFixProg", label: DT_CATEGORY_COLORS.bdFixProg.shortLabel },
+  { key: "bdRework", label: DT_CATEGORY_COLORS.bdRework.shortLabel },
   { key: "bdMisc", label: DT_CATEGORY_COLORS.bdMisc.shortLabel },
 ];
 
@@ -827,6 +829,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       else if (machineSortKey === "bdOperator") diff = a.breakdowns.bdOperator - b.breakdowns.bdOperator;
       else if (machineSortKey === "bdMachine") diff = a.breakdowns.bdMachine - b.breakdowns.bdMachine;
       else if (machineSortKey === "bdFixProg") diff = a.breakdowns.bdFixProg - b.breakdowns.bdFixProg;
+      else if (machineSortKey === "bdRework") diff = a.breakdowns.bdRework - b.breakdowns.bdRework;
       else if (machineSortKey === "bdMisc") diff = a.breakdowns.bdMisc - b.breakdowns.bdMisc;
       else diff = a.machineName.localeCompare(b.machineName);
 
@@ -1931,12 +1934,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 {overallMetrics.goodOutput.toLocaleString()} pcs
               </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Rework Quantity:</span>
-              <span className="font-mono font-bold text-amber-600">
-                {overallMetrics.totalRework.toLocaleString()} pcs
-              </span>
-            </div>
           </div>
         </div>
 
@@ -1977,13 +1974,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         </div>
       </div>
 
-      {/* 8-CATEGORY DOWNTIME STRIP */}
+      {/* 9-CATEGORY DOWNTIME STRIP */}
       <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
               <span className={`w-2 h-2 rounded-full ${TOTAL_DOWNTIME_THEME.dotBgClass}`} />
-              <span>8 Breakdown Categories:</span>
+              <span>9 Breakdown Categories:</span>
             </span>
             <span className="text-slate-500 text-[11px]">
               Total Downtime: <strong className={`font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>{overallMetrics.downtimeMinutes} mins</strong>
@@ -2031,7 +2028,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         )}
 
         {/* Breakdown category chips */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 pt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-2 pt-1">
           {BD_KEYS.map((k) => {
             const theme = DOWNTIME_PALETTE[k];
             const val = overallMetrics.breakdownTotals[k];
@@ -2229,12 +2226,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               {prod.metrics.goodOutput.toLocaleString()} ops
                             </span>
                           </div>
-                          <div className="text-right">
-                            <span className="text-[10px] text-slate-500 uppercase block">In-Proc Rework</span>
-                            <span className="font-mono font-bold text-amber-600">
-                              {prod.metrics.totalRework.toLocaleString()} ops
-                            </span>
-                          </div>
                           <div className="text-right pl-2 border-l border-slate-200">
                             <span className="text-[10px] text-slate-500 uppercase block">
                               Avail · Prod · Qual
@@ -2321,7 +2312,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2">Operation</th>
                                     <th className="px-3 py-2 text-center">Runs</th>
                                     <th className="px-3 py-2 text-right">Actual / Target</th>
-                                    <th className="px-3 py-2 text-right">Rework</th>
                                     <th className="px-3 py-2 text-right">Good</th>
                                     <th className="px-3 py-2 text-right">OT (m)</th>
                                     <th className="px-3 py-2 text-right">BD (m)</th>
@@ -2348,7 +2338,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                 <tbody>
                                   {prod.categoryGroups.length === 0 ? (
                                     <tr>
-                                      <td colSpan={14} className="px-3 py-4 text-center text-slate-400 italic font-sans">
+                                      <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic font-sans">
                                         No machine runs recorded for this item.
                                       </td>
                                     </tr>
@@ -2388,9 +2378,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             <div className="text-[10px] text-slate-600 font-sans">
                                               {group.planAchievementPct}% Plan
                                             </div>
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono text-amber-700">
-                                            {group.rework.toLocaleString()}
                                           </td>
                                           <td className="px-3 py-2 text-right font-mono text-emerald-700">
                                             {group.goodOutput.toLocaleString()}
@@ -2485,9 +2472,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                 {m.planAchievementPct}% Plan
                                               </div>
                                             </td>
-                                            <td className="px-3 py-2 text-right font-mono text-amber-600">
-                                              {m.rework.toLocaleString()}
-                                            </td>
                                             <td className="px-3 py-2 text-right font-mono text-emerald-700 font-bold">
                                               {m.goodOutput.toLocaleString()}
                                             </td>
@@ -2548,7 +2532,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2">Line</th>
                                     <th className="px-3 py-2 text-center">Runs</th>
                                     <th className="px-3 py-2 text-right">Actual / Target</th>
-                                    <th className="px-3 py-2 text-right">Rework</th>
                                     <th className="px-3 py-2 text-right">BD (m)</th>
                                     <th
                                       className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -2574,7 +2557,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                 <tbody>
                                   {prod.operationGroups.length === 0 ? (
                                     <tr>
-                                      <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic font-sans">
+                                      <td colSpan={12} className="px-3 py-4 text-center text-slate-400 italic font-sans">
                                         No machine operations recorded for this item.
                                       </td>
                                     </tr>
@@ -2664,11 +2647,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             <div className="text-[10px] text-slate-500 font-sans">
                                               {m.planAchievementPct}% Plan
                                             </div>
-                                          </td>
-
-                                          {/* Rework */}
-                                          <td className="px-3 py-2 text-right font-mono text-amber-600">
-                                            {m.rework.toLocaleString()}
                                           </td>
 
                                           {/* Downtime (m) */}
@@ -2764,7 +2742,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <th className="px-3 py-2 text-center">Runs</th>
                                     <th className="px-3 py-2 text-right">Target</th>
                                     <th className="px-3 py-2 text-right">Actual</th>
-                                    <th className="px-3 py-2 text-right">Rework</th>
                                     <th className="px-3 py-2 text-right">Good</th>
                                     <th className="px-3 py-2 text-right">Downtime</th>
                                     <th
@@ -2832,7 +2809,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       </td>
                                       <td className="px-3 py-2 text-right text-slate-600">{m.stdOutput}</td>
                                       <td className="px-3 py-2 text-right font-bold text-slate-900">{m.actualOutput}</td>
-                                      <td className="px-3 py-2 text-right text-amber-600">{m.rework}</td>
                                       <td className="px-3 py-2 text-right text-emerald-700 font-bold">{m.goodOutput}</td>
                                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{m.breakdownMinutes}m</td>
                                       <td
@@ -2920,7 +2896,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Actual Output</th>
                     <th className="px-3 py-2.5 text-right">Good Output</th>
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
-                    <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -2967,7 +2942,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <td className="px-3 py-2 text-right text-emerald-700 font-black bg-emerald-50/50">
                         {(l.preQcProduction ?? l.finishedProduction ?? 0).toLocaleString()}
                       </td>
-                      <td className="px-3 py-2 text-right text-amber-600">{l.metrics.totalRework.toLocaleString()}</td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{l.metrics.downtimeMinutes}m</td>
                       <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                         {l.metrics.availabilityPct}%
@@ -3053,7 +3027,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Actual Output</th>
                     <th className="px-3 py-2.5 text-right">Good Output</th>
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
-                    <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -3114,7 +3087,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           <td className="px-3 py-2 text-right text-emerald-700 font-black bg-emerald-50/50">
                             {(s.preQcProduction ?? s.finishedProduction ?? 0).toLocaleString()}
                           </td>
-                          <td className="px-3 py-2 text-right text-amber-600">{s.metrics.totalRework.toLocaleString()}</td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{s.metrics.downtimeMinutes}m</td>
                           <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                             {s.metrics.availabilityPct}%
@@ -3141,7 +3113,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={12} className="p-0 border-b border-slate-200 font-sans">
+                            <td colSpan={11} className="p-0 border-b border-slate-200 font-sans">
                               <div className="p-3 space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-800">
@@ -3164,7 +3136,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2 text-right text-emerald-300">Total Prod (Pre-QC)</th>
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
                                         <th className="px-3 py-2 text-right">Plan %</th>
-                                        <th className="px-3 py-2 text-right">Rework</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
                                         <th
                                           className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -3189,7 +3160,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <tbody className="divide-y divide-slate-200">
                                       {s.dailyEntries.length === 0 ? (
                                         <tr>
-                                          <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic">
+                                          <td colSpan={12} className="px-3 py-4 text-center text-slate-400 italic">
                                             No daily shift records found for this shift.
                                           </td>
                                         </tr>
@@ -3229,15 +3200,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             </td>
                                             <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
                                               {entry.planAchievementPct}%
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                              {entry.rework > 0 ? (
-                                                <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
-                                                  {entry.rework.toLocaleString()}
-                                                </span>
-                                              ) : (
-                                                <span className="text-slate-400">0</span>
-                                              )}
                                             </td>
                                             <td className={`px-3 py-2 text-right font-mono tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                               {entry.downtimeMinutes}m
@@ -3403,7 +3365,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Actual Output</th>
                     <th className="px-3 py-2.5 text-right">Good Output</th>
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
-                    <th className="px-3 py-2.5 text-right">Rework</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -3488,7 +3449,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           <td className="px-3 py-2 text-right text-emerald-700 font-black bg-emerald-50/50">
                             {(p.preQcProduction ?? p.finishedProduction ?? 0).toLocaleString()}
                           </td>
-                          <td className="px-3 py-2 text-right text-amber-600">{p.metrics.totalRework.toLocaleString()}</td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{p.metrics.downtimeMinutes}m</td>
                           <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                             {p.metrics.availabilityPct}%
@@ -3515,7 +3475,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={12} className="p-0 border-b border-slate-200 font-sans">
+                            <td colSpan={11} className="p-0 border-b border-slate-200 font-sans">
                               <div className="p-3 space-y-2.5">
                                 {/* Mini Header Strip */}
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3573,7 +3533,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                           QC Passed (100%*)
                                         </th>
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
-                                        <th className="px-3 py-2 text-right">Rework</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
                                         <th
                                           className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -3599,7 +3558,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       {p.itemShiftBreakdown.length === 0 ? (
                                         <tr>
                                           <td
-                                            colSpan={12}
+                                            colSpan={11}
                                             className="px-3 py-4 text-center text-slate-400 italic"
                                           >
                                             No item-level production or machine logs recorded for this date.
@@ -3699,16 +3658,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                   <span className="text-[11px] text-slate-400 font-sans">
                                                     No machine logs
                                                   </span>
-                                                )}
-                                              </td>
-
-                                              <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                                {shiftRow.rework > 0 ? (
-                                                  <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
-                                                    {shiftRow.rework.toLocaleString()}
-                                                  </span>
-                                                ) : (
-                                                  <span className="text-slate-400">0</span>
                                                 )}
                                               </td>
 
@@ -4003,7 +3952,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {groupedMachineMatrix.length === 0 ? (
                       <tr>
-                        <td colSpan={14} className="px-3 py-8 text-center text-slate-500 font-sans italic">
+                        <td colSpan={15} className="px-3 py-8 text-center text-slate-500 font-sans italic">
                           No machine logs found for current filters.
                         </td>
                       </tr>
@@ -4277,7 +4226,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th className="px-3 py-2.5 text-right">Target (Std)</th>
                       <th className="px-3 py-2.5 text-right">Actual Output</th>
                       <th className="px-3 py-2.5 text-right">Good Output</th>
-                      <th className="px-3 py-2.5 text-right">Rework</th>
                       <th className="px-3 py-2.5 text-right">Downtime</th>
                       <th
                         className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -4308,7 +4256,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {groupedMachineMatrix.length === 0 ? (
                       <tr>
-                        <td colSpan={13} className="px-3 py-8 text-center text-slate-500 font-sans italic">
+                        <td colSpan={12} className="px-3 py-8 text-center text-slate-500 font-sans italic">
                           No machine logs found for current filters.
                         </td>
                       </tr>
@@ -4348,15 +4296,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               <td className="px-3 py-2 text-right font-bold text-emerald-700">
                                 {group.metrics.goodOutput.toLocaleString()}
                               </td>
-                              <td className="px-3 py-2 text-right text-amber-700">
-                                {group.metrics.totalRework.toLocaleString()}
-                              </td>
                               <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                 <button
                                   type="button"
                                   onClick={() => setMachineMatrixView("dt")}
                                   className="inline-flex items-center justify-end font-semibold underline decoration-dotted underline-offset-2 hover:decoration-solid hover:text-rose-800 transition-colors cursor-pointer"
-                                  title="Switch to View DT (7 breakdown categories)"
+                                  title="Switch to View DT (9 breakdown categories)"
                                 >
                                   {group.metrics.downtimeMinutes}m
                                 </button>
@@ -4440,15 +4385,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               <td className="px-3 py-2 text-right text-emerald-700 font-bold">
                                 {m.metrics.goodOutput.toLocaleString()}
                               </td>
-                              <td className="px-3 py-2 text-right text-amber-600">
-                                {m.metrics.totalRework.toLocaleString()}
-                              </td>
                               <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                 <button
                                   type="button"
                                   onClick={() => setMachineMatrixView("dt")}
                                   className="inline-flex items-center justify-end font-semibold underline decoration-dotted underline-offset-2 hover:decoration-solid hover:text-rose-800 transition-colors cursor-pointer"
-                                  title="Switch to View DT (7 breakdown categories)"
+                                  title="Switch to View DT (9 breakdown categories)"
                                 >
                                   {m.metrics.downtimeMinutes}m
                                 </button>
@@ -4514,15 +4456,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
                           {overallMetrics.goodOutput.toLocaleString()}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-amber-700 tabular-nums">
-                          {overallMetrics.totalRework.toLocaleString()}
-                        </td>
                         <td className={`px-3 py-2.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
                           <button
                             type="button"
                             onClick={() => setMachineMatrixView("dt")}
                             className="inline-flex items-center justify-end font-bold underline decoration-dotted underline-offset-2 hover:decoration-solid hover:text-rose-800 transition-colors cursor-pointer"
-                            title="Switch to View DT (7 breakdown categories)"
+                            title="Switch to View DT (9 breakdown categories)"
                           >
                             {overallMetrics.downtimeMinutes}m
                           </button>

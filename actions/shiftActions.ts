@@ -67,6 +67,7 @@ export interface DbShiftLogRow {
   bd_operator: number | null;
   bd_machine?: number | null;
   bd_fix_prog?: number | null;
+  bd_rework?: number | null;
   bd_misc?: number | null;
   is_temp_machine?: boolean | null;
   is_merged_dt?: boolean | null;
@@ -80,6 +81,7 @@ export interface DbShiftLogRow {
   bd_operator_pct?: number | null;
   bd_machine_pct?: number | null;
   bd_fix_prog_pct?: number | null;
+  bd_rework_pct?: number | null;
   bd_misc_pct?: number | null;
   total_bd_pct?: number | null;
   remarks: string | null;
@@ -272,11 +274,12 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
   const operator = Number(Number(dbRow.bd_operator ?? 0).toFixed(2));
   const machineBreakdown = Number(Number(dbRow.bd_machine ?? 0).toFixed(2));
   const fixProgSettings = Number(Number(dbRow.bd_fix_prog ?? 0).toFixed(2));
+  const rework = Number(Number(dbRow.bd_rework ?? 0).toFixed(2));
   const miscellaneous = Number(Number(dbRow.bd_misc ?? 0).toFixed(2));
   const totalBd = Number(
     (
       Number(dbRow.total_bd_minutes) ||
-      (noDisc + change + toolFixing + power + operator + machineBreakdown + fixProgSettings + miscellaneous)
+      (noDisc + change + toolFixing + power + operator + machineBreakdown + fixProgSettings + rework + miscellaneous)
     ).toFixed(2)
   );
   const rawShift = dbRow.shift ?? "Shift A";
@@ -304,7 +307,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
     overtimeMinutes,
     stdOutput: Number(dbRow.std_output ?? 0),
     actualOutput: Number(dbRow.actual_output ?? 0),
-    rework: Number(dbRow.rework ?? 0),
+    rework: 0,
     breakdown: {
       noDisc,
       change,
@@ -313,6 +316,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
       operator,
       machineBreakdown,
       fixProgSettings,
+      rework,
       miscellaneous,
     },
     breakdownPct: {
@@ -323,6 +327,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
       operatorPct: Number(dbRow.bd_operator_pct ?? 0),
       machineBreakdownPct: Number(dbRow.bd_machine_pct ?? 0),
       fixProgSettingsPct: Number(dbRow.bd_fix_prog_pct ?? 0),
+      reworkPct: Number(dbRow.bd_rework_pct ?? 0),
       miscellaneousPct: Number(dbRow.bd_misc_pct ?? 0),
       totalBdMinutes: totalBd,
       totalBdPct: Number(dbRow.total_bd_pct ?? 0),
@@ -389,7 +394,7 @@ function mapUiRowToDbRow(uiRow: MachineShiftRow, validItemIdSet?: Set<string>) {
     overtime_minutes: overtimeMinutes,
     std_output: finalStdOutput,
     actual_output: Math.max(0, Math.round(Number(uiRow.actualOutput) || 0)),
-    rework: Math.max(0, Math.round(Number(uiRow.rework) || 0)),
+    rework: 0,
     bd_no_disc: Number(Math.max(0, Number(uiRow.breakdown?.noDisc) || 0).toFixed(2)),
     bd_change: Number(Math.max(0, Number(uiRow.breakdown?.change) || 0).toFixed(2)),
     bd_tool_fixing: Number(Math.max(0, Number(uiRow.breakdown?.toolFixing) || 0).toFixed(2)),
@@ -397,6 +402,7 @@ function mapUiRowToDbRow(uiRow: MachineShiftRow, validItemIdSet?: Set<string>) {
     bd_operator: Number(Math.max(0, Number(uiRow.breakdown?.operator) || 0).toFixed(2)),
     bd_machine: Number(Math.max(0, Number(uiRow.breakdown?.machineBreakdown) || 0).toFixed(2)),
     bd_fix_prog: Number(Math.max(0, Number(uiRow.breakdown?.fixProgSettings) || 0).toFixed(2)),
+    bd_rework: Number(Math.max(0, Number(uiRow.breakdown?.rework) || 0).toFixed(2)),
     bd_misc: Number(Math.max(0, Number(uiRow.breakdown?.miscellaneous) || 0).toFixed(2)),
     remarks: uiRow.remarks?.trim() ?? "",
     updated_at: new Date().toISOString(),
@@ -537,11 +543,11 @@ function isPopulatedDbLogRow(log: DbShiftLogRow): boolean {
     (Number(log.bd_operator) || 0) +
     (Number(log.bd_machine) || 0) +
     (Number(log.bd_fix_prog) || 0) +
+    (Number(log.bd_rework) || 0) +
     (Number(log.bd_misc) || 0);
 
   return (
     (Number(log.actual_output) || 0) > 0 ||
-    (Number(log.rework) || 0) > 0 ||
     bdTotal > 0 ||
     (Number(log.overtime_minutes) || 0) > 0 ||
     Boolean(log.remarks && log.remarks.trim()) ||
@@ -694,6 +700,7 @@ function hydrateShiftSheetRows(
           operator: 0,
           machineBreakdown: 0,
           fixProgSettings: 0,
+          rework: 0,
           miscellaneous: 0,
         },
         breakdownPct: {
@@ -704,6 +711,7 @@ function hydrateShiftSheetRows(
           operatorPct: 0,
           machineBreakdownPct: 0,
           fixProgSettingsPct: 0,
+          reworkPct: 0,
           miscellaneousPct: 0,
           totalBdMinutes: 0,
           totalBdPct: 0,

@@ -81,6 +81,7 @@ export interface BreakdownMinutes {
   operator: number;
   machineBreakdown: number;
   fixProgSettings: number;
+  rework?: number;
   miscellaneous: number;
 }
 
@@ -92,6 +93,7 @@ export interface BreakdownPercentages {
   operatorPct: number;
   machineBreakdownPct?: number;
   fixProgSettingsPct?: number;
+  reworkPct?: number;
   miscellaneousPct?: number;
   totalBdMinutes: number;
   totalBdPct: number;

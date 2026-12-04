@@ -21,6 +21,7 @@ export const BD_FIELD_KEYS = [
   "bdOperator",
   "bdMachine",
   "bdFixProg",
+  "bdRework",
   "bdMisc",
 ] as const;
 
@@ -34,6 +35,7 @@ export const BD_UI_TO_BUFFER_KEY: Record<BreakdownKey, BdFieldKey> = {
   operator: "bdOperator",
   machineBreakdown: "bdMachine",
   fixProgSettings: "bdFixProg",
+  rework: "bdRework",
   miscellaneous: "bdMisc",
 };
 
@@ -45,6 +47,7 @@ export const BD_BUFFER_TO_UI_KEY: Record<BdFieldKey, BreakdownKey> = {
   bdOperator: "operator",
   bdMachine: "machineBreakdown",
   bdFixProg: "fixProgSettings",
+  bdRework: "rework",
   bdMisc: "miscellaneous",
 };
 
@@ -56,6 +59,7 @@ export const BD_FIELD_LABELS: Record<BdFieldKey, string> = {
   bdOperator: "OPERATOR",
   bdMachine: "BREAK DOWN",
   bdFixProg: "FIX/PROG",
+  bdRework: "REWORK",
   bdMisc: "MISC.",
 };
 
@@ -85,6 +89,7 @@ export function toBufferBreakdowns(
     bdOperator: Math.max(0, round2(Number(bd?.operator) || 0)),
     bdMachine: Math.max(0, round2(Number(bd?.machineBreakdown) || 0)),
     bdFixProg: Math.max(0, round2(Number(bd?.fixProgSettings) || 0)),
+    bdRework: Math.max(0, round2(Number(bd?.rework) || 0)),
     bdMisc: Math.max(0, round2(Number(bd?.miscellaneous) || 0)),
   };
 }
@@ -100,6 +105,7 @@ export function fromBufferBreakdowns(
     operator: Math.max(0, round2(buf.bdOperator)),
     machineBreakdown: Math.max(0, round2(buf.bdMachine)),
     fixProgSettings: Math.max(0, round2(buf.bdFixProg)),
+    rework: Math.max(0, round2(buf.bdRework)),
     miscellaneous: Math.max(0, round2(buf.bdMisc)),
   };
 }
@@ -115,6 +121,7 @@ function normalizeBufferBreakdowns(
     bdOperator: Math.max(0, round2(Number(breakdowns.bdOperator) || 0)),
     bdMachine: Math.max(0, round2(Number(breakdowns.bdMachine) || 0)),
     bdFixProg: Math.max(0, round2(Number(breakdowns.bdFixProg) || 0)),
+    bdRework: Math.max(0, round2(Number(breakdowns.bdRework) || 0)),
     bdMisc: Math.max(0, round2(Number(breakdowns.bdMisc) || 0)),
   };
 }
@@ -305,6 +312,7 @@ export function resolveMachineGroupTwoMinuteBuffer(
         operator: combined.operator,
         machineBreakdown: combined.machineBreakdown,
         fixProgSettings: combined.fixProgSettings,
+        rework: combined.rework,
         miscellaneous: combined.miscellaneous,
       }),
       lastEditedBdField: lastEditedBdByKey?.[trackKey] ?? null,
@@ -333,6 +341,7 @@ export function resolveMachineGroupTwoMinuteBuffer(
         operator: updatedBd.operator,
         machineBreakdown: updatedBd.machineBreakdown,
         fixProgSettings: updatedBd.fixProgSettings,
+        rework: updatedBd.rework,
         miscellaneous: updatedBd.miscellaneous,
       },
       effectiveBaseMins

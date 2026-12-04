@@ -14,6 +14,7 @@ export interface CombinedSplitTotals {
   operator: number;
   machineBreakdown: number;
   fixProgSettings: number;
+  rework: number;
   miscellaneous: number;
 }
 
@@ -26,6 +27,7 @@ export interface CombinedSplitInput {
   operator: number;
   machineBreakdown: number;
   fixProgSettings: number;
+  rework?: number;
   miscellaneous: number;
   // Optional DB-style aliases for convenience
   bdNoDisc?: number;
@@ -35,6 +37,7 @@ export interface CombinedSplitInput {
   bdOperator?: number;
   bdMachine?: number;
   bdFixProg?: number;
+  bdRework?: number;
   bdMisc?: number;
 }
 
@@ -94,6 +97,7 @@ function normalizeCombinedInput(input: CombinedSplitInput): {
   operator: number;
   machineBreakdown: number;
   fixProgSettings: number;
+  rework: number;
   miscellaneous: number;
 } {
   return {
@@ -105,12 +109,13 @@ function normalizeCombinedInput(input: CombinedSplitInput): {
     operator: Math.max(0, round2(input.operator ?? input.bdOperator ?? 0)),
     machineBreakdown: Math.max(0, round2(input.machineBreakdown ?? input.bdMachine ?? 0)),
     fixProgSettings: Math.max(0, round2(input.fixProgSettings ?? input.bdFixProg ?? 0)),
+    rework: Math.max(0, round2(input.rework ?? input.bdRework ?? 0)),
     miscellaneous: Math.max(0, round2(input.miscellaneous ?? input.bdMisc ?? 0)),
   };
 }
 
 /**
- * Extracts combined shift OT and 8-category breakdown totals across a split group.
+ * Extracts combined shift OT and 9-category breakdown totals across a split group.
  */
 export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSplitTotals {
   let overtimeMinutes = 0;
@@ -121,6 +126,7 @@ export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSpl
   let operator = 0;
   let machineBreakdown = 0;
   let fixProgSettings = 0;
+  let rework = 0;
   let miscellaneous = 0;
 
   for (const r of rows) {
@@ -134,6 +140,7 @@ export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSpl
       operator += Math.max(0, Number(bd.operator) || 0);
       machineBreakdown += Math.max(0, Number(bd.machineBreakdown) || 0);
       fixProgSettings += Math.max(0, Number(bd.fixProgSettings) || 0);
+      rework += Math.max(0, Number(bd.rework) || 0);
       miscellaneous += Math.max(0, Number(bd.miscellaneous) || 0);
     }
   }
@@ -147,6 +154,7 @@ export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSpl
     operator: round2(operator),
     machineBreakdown: round2(machineBreakdown),
     fixProgSettings: round2(fixProgSettings),
+    rework: round2(rework),
     miscellaneous: round2(miscellaneous),
   };
 }
@@ -156,7 +164,7 @@ export function isMergedSplitGroup(rows: Pick<MachineShiftRow, "isMergedDt">[]):
 }
 
 /**
- * Allocates single-shift working budget, overtime, Std Output, and all 8 breakdown categories
+ * Allocates single-shift working budget, overtime, Std Output, and all 9 breakdown categories
  * across a machine's merged split rows (`isMergedDt = true`).
  *
  * Guarantees:
@@ -255,6 +263,7 @@ export function allocateMergedSplitGroup(
   const operatorAlloc = allocateExact(combined.operator, bdWeights);
   const machineBdAlloc = allocateExact(combined.machineBreakdown, bdWeights);
   const fixProgAlloc = allocateExact(combined.fixProgSettings, bdWeights);
+  const reworkAlloc = allocateExact(combined.rework, bdWeights);
   const miscAlloc = allocateExact(combined.miscellaneous, bdWeights);
 
   const out: MachineShiftRow[] = new Array<MachineShiftRow>(n);
@@ -268,6 +277,7 @@ export function allocateMergedSplitGroup(
       operator: operatorAlloc[i],
       machineBreakdown: machineBdAlloc[i],
       fixProgSettings: fixProgAlloc[i],
+      rework: reworkAlloc[i],
       miscellaneous: miscAlloc[i],
     };
     out[i] = {

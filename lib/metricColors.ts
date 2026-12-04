@@ -12,6 +12,7 @@ export type DtCategoryKey =
   | "bdOperator"
   | "bdMachine"
   | "bdFixProg"
+  | "bdRework"
   | "bdMisc";
 
 export type OeeMetricKey = "availability" | "productivity" | "quality";
@@ -138,6 +139,21 @@ export const DT_CATEGORY_COLORS: Record<DtCategoryKey, DtCategoryColorToken> = {
     excelFillHex: DOWNTIME_PALETTE.fixProgSettings.excelCellBgHex,
     excelTextHex: DOWNTIME_PALETTE.fixProgSettings.excelCellTextHex,
   },
+  bdRework: {
+    key: "bdRework",
+    breakdownKey: "rework",
+    label: DOWNTIME_PALETTE.rework.shortLabel,
+    shortLabel: DOWNTIME_PALETTE.rework.shortLabel,
+    headerClass: "bg-pink-700 text-white",
+    cellTintClass: "bg-pink-200/65 text-pink-950 font-semibold",
+    ringClass: "ring-1 ring-inset ring-pink-400 font-bold",
+    badgeClass: DOWNTIME_PALETTE.rework.pillClass,
+    barClass: DOWNTIME_PALETTE.rework.barBgClass,
+    dotClass: DOWNTIME_PALETTE.rework.dotBgClass,
+    excelHeaderHex: DOWNTIME_PALETTE.rework.excelHeaderHex,
+    excelFillHex: DOWNTIME_PALETTE.rework.excelCellBgHex,
+    excelTextHex: DOWNTIME_PALETTE.rework.excelCellTextHex,
+  },
   bdMisc: {
     key: "bdMisc",
     breakdownKey: "miscellaneous",
@@ -163,6 +179,7 @@ export const DT_CATEGORY_LIST: ReadonlyArray<DtCategoryColorToken> = [
   DT_CATEGORY_COLORS.bdOperator,
   DT_CATEGORY_COLORS.bdMachine,
   DT_CATEGORY_COLORS.bdFixProg,
+  DT_CATEGORY_COLORS.bdRework,
   DT_CATEGORY_COLORS.bdMisc,
 ];
 
@@ -174,6 +191,7 @@ const BD_TO_DT_KEY: Record<BreakdownKey, DtCategoryKey> = {
   operator: "bdOperator",
   machineBreakdown: "bdMachine",
   fixProgSettings: "bdFixProg",
+  rework: "bdRework",
   miscellaneous: "bdMisc",
 };
 

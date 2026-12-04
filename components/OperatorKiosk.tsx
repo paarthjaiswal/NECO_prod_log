@@ -185,6 +185,16 @@ const BD_CONFIG: BreakdownMeta[] = [
     dotBg: DOWNTIME_PALETTE.fixProgSettings.dotBgClass,
   },
   {
+    key: "rework",
+    label: DOWNTIME_PALETTE.rework.shortLabel,
+    sublabel: DOWNTIME_PALETTE.rework.sublabel,
+    step1: 5,
+    step2: 15,
+    badgeBg: DOWNTIME_PALETTE.rework.pillClass,
+    cardBorder: DOWNTIME_PALETTE.rework.cardBorderClass,
+    dotBg: DOWNTIME_PALETTE.rework.dotBgClass,
+  },
+  {
     key: "miscellaneous",
     label: DOWNTIME_PALETTE.miscellaneous.shortLabel,
     sublabel: DOWNTIME_PALETTE.miscellaneous.sublabel,
@@ -255,6 +265,7 @@ function isFullShiftDowntime(
         Math.max(0, combined.operator) +
         Math.max(0, combined.machineBreakdown) +
         Math.max(0, combined.fixProgSettings) +
+        Math.max(0, combined.rework) +
         Math.max(0, combined.miscellaneous)
     );
     const groupBaseSum = runsToSave.reduce(
@@ -316,7 +327,6 @@ function isRunActive(r: MachineShiftRow): boolean {
     Boolean((r.operatorName || "").trim()) ||
     Boolean((r.operation || "").trim()) ||
     (Number(r.actualOutput) || 0) > 0 ||
-    (Number(r.rework) || 0) > 0 ||
     (Number(r.overtimeMinutes) || 0) > 0 ||
     calculateTotalBreakdown(r.breakdown) > 0 ||
     (Number(r.cycleTime) || 0) > 0 ||
@@ -337,7 +347,7 @@ function sanitizeRunForSave(run: MachineShiftRow): MachineShiftRow {
       : 0,
     stdOutput: Math.max(0, Math.round(Number(run.stdOutput) || 0)),
     actualOutput: Math.max(0, Math.round(Number(run.actualOutput) || 0)),
-    rework: Math.max(0, Math.round(Number(run.rework) || 0)),
+    rework: 0,
     overtimeMinutes: Math.max(0, Number(run.overtimeMinutes) || 0),
   };
 }
@@ -351,7 +361,6 @@ interface MachineBlockSummary {
   operations: string[];
   actualOutput: number;
   stdOutput: number;
-  rework: number;
   totalBd: number;
   overtimeMinutes: number;
   topBdKey: BreakdownKey | null;
@@ -389,7 +398,6 @@ function getMachineBlockSummary(
       operations: [],
       actualOutput: 0,
       stdOutput: 0,
-      rework: 0,
       totalBd: 0,
       overtimeMinutes: 0,
       topBdKey: null,
@@ -410,7 +418,6 @@ function getMachineBlockSummary(
 
   let actualOutput = 0;
   let stdOutput = 0;
-  let rework = 0;
   let hasRemarks = false;
 
   for (const r of machRuns) {
@@ -423,7 +430,6 @@ function getMachineBlockSummary(
 
     actualOutput += Math.round(Math.max(0, Number(r.actualOutput) || 0));
     stdOutput += Math.round(Math.max(0, Number(r.stdOutput) || 0));
-    rework += Math.round(Math.max(0, Number(r.rework) || 0));
     if ((r.remarks || "").trim()) hasRemarks = true;
   }
 
@@ -436,6 +442,7 @@ function getMachineBlockSummary(
     operator: 0,
     machineBreakdown: 0,
     fixProgSettings: 0,
+    rework: 0,
     miscellaneous: 0,
   };
 
@@ -483,7 +490,6 @@ function getMachineBlockSummary(
     operations.length > 0 ||
     actualOutput > 0 ||
     totalBd > 0 ||
-    rework > 0 ||
     overtimeMinutes > 0 ||
     hasRemarks;
 
@@ -504,7 +510,6 @@ function getMachineBlockSummary(
     operations,
     actualOutput,
     stdOutput,
-    rework,
     totalBd,
     overtimeMinutes: round2(overtimeMinutes),
     topBdKey,
@@ -1012,6 +1017,7 @@ export function OperatorKiosk({
             operator: 0,
             machineBreakdown: 0,
             fixProgSettings: 0,
+            rework: 0,
             miscellaneous: 0,
           },
           remarks: "",
@@ -1346,6 +1352,7 @@ export function OperatorKiosk({
         operator: 0,
         machineBreakdown: 0,
         fixProgSettings: 0,
+        rework: 0,
         miscellaneous: 0,
       },
       remarks: "",
@@ -1448,6 +1455,7 @@ export function OperatorKiosk({
           operator: existingCombined.operator,
           machineBreakdown: existingCombined.machineBreakdown,
           fixProgSettings: existingCombined.fixProgSettings,
+          rework: existingCombined.rework,
           miscellaneous: existingCombined.miscellaneous,
         },
       };
@@ -1658,12 +1666,6 @@ export function OperatorKiosk({
     updateDraft({ actualOutput: newVal });
   };
 
-  const handleAdjustRework = (delta: number) => {
-    if (isShiftLocked || !draft) return;
-    const newVal = Math.max(0, (draft.rework || 0) + delta);
-    updateDraft({ rework: newVal });
-  };
-
   const recordLastEditedBdField = useCallback(
     (field: BreakdownKey, isCombinedGroup: boolean, targetRow?: MachineShiftRow | null) => {
       const sample = targetRow || (isCombinedGroup ? currentMachineRuns[0] : draft) || draft;
@@ -1780,6 +1782,7 @@ export function OperatorKiosk({
         operator: 0,
         machineBreakdown: 0,
         fixProgSettings: 0,
+        rework: 0,
         miscellaneous: 0,
       },
       breakdownPct: {
@@ -1790,6 +1793,7 @@ export function OperatorKiosk({
         operatorPct: 0,
         machineBreakdownPct: 0,
         fixProgSettingsPct: 0,
+        reworkPct: 0,
         miscellaneousPct: 0,
         totalBdMinutes: 0,
         totalBdPct: 0,
@@ -2075,6 +2079,7 @@ export function OperatorKiosk({
                 operator: 0,
                 machineBreakdown: 0,
                 fixProgSettings: 0,
+                rework: 0,
                 miscellaneous: 0,
               },
               remarks: "",
@@ -3594,6 +3599,7 @@ export function OperatorKiosk({
       combinedTotals.operator +
       combinedTotals.machineBreakdown +
       combinedTotals.fixProgSettings +
+      combinedTotals.rework +
       combinedTotals.miscellaneous
   );
 
@@ -3616,7 +3622,7 @@ export function OperatorKiosk({
       ? Math.min(100 - prodPct, Math.round((timeBalance.loggedBreakdownMinutes / effectiveShiftMins) * 100))
       : 0;
 
-  // Shared 7-category Breakdown & Downtime section for both Single/Separate and Unified Combined-DT views
+  // Shared 9-category Breakdown & Downtime section for both Single/Separate and Unified Combined-DT views
   const renderBreakdownCardGrid = (opts: {
     isCombined: boolean;
     bdValues: Record<BreakdownKey, number>;
@@ -3688,8 +3694,8 @@ export function OperatorKiosk({
         </div>
       </div>
 
-      {/* 8 Breakdown Cards in tight responsive grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2">
+      {/* 9 Breakdown Cards in tight responsive grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
         {BD_CONFIG.map((cfg) => {
           const val = Number(opts.bdValues[cfg.key]) || 0;
           const catDowntimePct = calculateDowntimePct(val, opts.pctDenominator);
@@ -4806,7 +4812,7 @@ export function OperatorKiosk({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="grid grid-cols-2 gap-2 text-xs">
                           {/* Std Output */}
                           <div>
                             <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
@@ -4857,27 +4863,6 @@ export function OperatorKiosk({
                               }`}
                             />
                           </div>
-
-                          {/* Rework */}
-                          <div>
-                            <label className="block text-[11px] font-semibold text-rose-700 mb-0.5">
-                              Rework (pcs)
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              inputMode="numeric"
-                              disabled={isShiftLocked}
-                              value={run.rework > 0 ? run.rework : ""}
-                              onChange={(e) =>
-                                updateSplitRun(runNum, {
-                                  rework: Math.max(0, parseInt(e.target.value, 10) || 0),
-                                })
-                              }
-                              placeholder="0"
-                              className="w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs text-center font-mono font-semibold text-rose-700 bg-white border border-slate-300 rounded-md focus:border-rose-600 focus:outline-none"
-                            />
-                          </div>
                         </div>
 
                         {/* Remarks */}
@@ -4916,6 +4901,7 @@ export function OperatorKiosk({
                 operator: combinedTotals.operator,
                 machineBreakdown: combinedTotals.machineBreakdown,
                 fixProgSettings: combinedTotals.fixProgSettings,
+                rework: combinedTotals.rework,
                 miscellaneous: combinedTotals.miscellaneous,
               },
               totalBdMins: combinedTotalBd,
@@ -5215,8 +5201,8 @@ export function OperatorKiosk({
               </div>
             </div>
 
-            {/* 3-Column Input Grid */}
-            <div className="grid grid-cols-3 gap-2 text-xs">
+            {/* 2-Column Input Grid */}
+            <div className="grid grid-cols-2 gap-2 text-xs">
               {/* Std Output */}
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
@@ -5291,45 +5277,6 @@ export function OperatorKiosk({
                   </button>
                 </div>
               </div>
-
-              {/* Rework */}
-              <div>
-                <label className="block text-[11px] font-semibold text-rose-700 mb-0.5">
-                  Rework (pcs)
-                </label>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={isShiftLocked || (draft.rework || 0) <= 0}
-                    onClick={() => handleAdjustRework(-1)}
-                    className="lg:hidden min-h-[44px] px-2 bg-slate-100 active:bg-slate-200 rounded text-slate-700 font-bold"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    disabled={isShiftLocked}
-                    value={draft.rework > 0 ? draft.rework : ""}
-                    onChange={(e) =>
-                      updateDraft({
-                        rework: Math.max(0, parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    placeholder="0"
-                    className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs text-center font-mono font-semibold text-rose-700 bg-white border border-slate-300 rounded-md focus:border-rose-600 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={isShiftLocked}
-                    onClick={() => handleAdjustRework(1)}
-                    className="lg:hidden min-h-[44px] px-2 bg-slate-100 active:bg-slate-200 rounded text-slate-700 font-bold"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
             </div>
 
             {/* Inline Metrics Strip */}
@@ -5378,7 +5325,7 @@ export function OperatorKiosk({
         </div>
 
         {/* ==================================================================== */}
-        {/* RIGHT COLUMN (8-Category Breakdown Matrix) */}
+        {/* RIGHT COLUMN (9-Category Breakdown Matrix) */}
         {/* ==================================================================== */}
         <div className="lg:col-span-7 flex flex-col gap-2 border-t-2 border-slate-300 pt-2.5 lg:border-t-0 lg:pt-0 lg:border-l-2 lg:border-slate-300 lg:pl-3">
           {renderBreakdownCardGrid({
@@ -5391,6 +5338,7 @@ export function OperatorKiosk({
               operator: Number(draft.breakdown?.operator) || 0,
               machineBreakdown: Number(draft.breakdown?.machineBreakdown) || 0,
               fixProgSettings: Number(draft.breakdown?.fixProgSettings) || 0,
+              rework: Number(draft.breakdown?.rework) || 0,
               miscellaneous: Number(draft.breakdown?.miscellaneous) || 0,
             },
             totalBdMins: totalBreakdown,

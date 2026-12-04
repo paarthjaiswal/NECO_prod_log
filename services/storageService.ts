@@ -31,6 +31,7 @@ export function calculateTotalBreakdown(
     (Number(b.operator) || 0) +
     (Number(b.machineBreakdown) || 0) +
     (Number(b.fixProgSettings) || 0) +
+    (Number(b.rework) || 0) +
     (Number(b.miscellaneous) || 0);
 
   return Number(total.toFixed(2));
@@ -47,7 +48,6 @@ export function isShiftRowEmpty(row: MachineShiftRow | null | undefined): boolea
   const totalBd = calculateTotalBreakdown(row.breakdown);
   return (
     (Number(row.actualOutput) || 0) <= 0 &&
-    (Number(row.rework) || 0) <= 0 &&
     totalBd <= 0 &&
     (Number(row.overtimeMinutes) || 0) <= 0 &&
     !(row.remarks || "").trim() &&
