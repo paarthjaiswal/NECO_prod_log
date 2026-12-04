@@ -36,6 +36,7 @@ export interface EnrichedAnalyticsRow extends MachineShiftRow {
 export interface BreakdownTotals {
   noDisc: number;
   change: number;
+  toolFixing: number;
   power: number;
   operator: number;
   machineBreakdown: number;
@@ -339,6 +340,7 @@ export interface PeriodRollupItem {
 export interface BreakdownCategoryTotals {
   bdNoDisc: number;
   bdChange: number;
+  bdToolFixing: number;
   bdPower: number;
   bdOperator: number;
   bdMachine: number;
@@ -610,6 +612,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
 
   let noDisc = 0;
   let change = 0;
+  let toolFixing = 0;
   let power = 0;
   let operator = 0;
   let machineBreakdown = 0;
@@ -648,6 +651,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     const b = r.breakdown;
     const rNoDisc = Math.max(0, Number(b?.noDisc) || 0);
     const rChange = Math.max(0, Number(b?.change) || 0);
+    const rToolFixing = Math.max(0, Number(b?.toolFixing) || 0);
     const rPower = Math.max(0, Number(b?.power) || 0);
     const rOperator = Math.max(0, Number(b?.operator) || 0);
     const rMachineBd = Math.max(0, Number(b?.machineBreakdown) || 0);
@@ -656,6 +660,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
 
     noDisc += rNoDisc;
     change += rChange;
+    toolFixing += rToolFixing;
     power += rPower;
     operator += rOperator;
     machineBreakdown += rMachineBd;
@@ -727,6 +732,7 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     breakdownTotals: {
       noDisc: round2(noDisc),
       change: round2(change),
+      toolFixing: round2(toolFixing),
       power: round2(power),
       operator: round2(operator),
       machineBreakdown: round2(machineBreakdown),
@@ -1919,6 +1925,7 @@ export function sumBreakdownCategories(
 ): BreakdownCategoryTotals {
   let bdNoDisc = 0;
   let bdChange = 0;
+  let bdToolFixing = 0;
   let bdPower = 0;
   let bdOperator = 0;
   let bdMachine = 0;
@@ -1934,6 +1941,7 @@ export function sumBreakdownCategories(
     if (b) {
       bdNoDisc += Number(b.noDisc) || 0;
       bdChange += Number(b.change) || 0;
+      bdToolFixing += Number(b.toolFixing) || 0;
       bdPower += Number(b.power) || 0;
       bdOperator += Number(b.operator) || 0;
       bdMachine += Number(b.machineBreakdown) || 0;
@@ -1944,6 +1952,7 @@ export function sumBreakdownCategories(
 
   bdNoDisc = round2(bdNoDisc);
   bdChange = round2(bdChange);
+  bdToolFixing = round2(bdToolFixing);
   bdPower = round2(bdPower);
   bdOperator = round2(bdOperator);
   bdMachine = round2(bdMachine);
@@ -1959,7 +1968,8 @@ export function sumBreakdownCategories(
 
   const categories: Array<[string, number]> = [
     ["NO/DISC", bdNoDisc],
-    ["CHANGE", bdChange],
+    ["TOOL CHANGE", bdChange],
+    ["TOOL FIXING", bdToolFixing],
     ["POWER", bdPower],
     ["OPERATOR", bdOperator],
     ["BREAK DOWN", bdMachine],
@@ -1979,6 +1989,7 @@ export function sumBreakdownCategories(
   return {
     bdNoDisc,
     bdChange,
+    bdToolFixing,
     bdPower,
     bdOperator,
     bdMachine,
@@ -2706,6 +2717,7 @@ export function buildMachineDetailAnalytics(params: {
     const bd = r.breakdown || {
       noDisc: 0,
       change: 0,
+      toolFixing: 0,
       power: 0,
       operator: 0,
       machineBreakdown: 0,

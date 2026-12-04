@@ -62,6 +62,7 @@ export interface DbShiftLogRow {
   rework: number | null;
   bd_no_disc: number | null;
   bd_change: number | null;
+  bd_tool_fixing?: number | null;
   bd_power: number | null;
   bd_operator: number | null;
   bd_machine?: number | null;
@@ -74,6 +75,7 @@ export interface DbShiftLogRow {
   total_bd_minutes?: number | null;
   bd_no_disc_pct?: number | null;
   bd_change_pct?: number | null;
+  bd_tool_fixing_pct?: number | null;
   bd_power_pct?: number | null;
   bd_operator_pct?: number | null;
   bd_machine_pct?: number | null;
@@ -265,6 +267,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
   const overtimeMinutes = Number(Math.max(0, Number(dbRow.overtime_minutes ?? 0)).toFixed(2));
   const noDisc = Number(Number(dbRow.bd_no_disc ?? 0).toFixed(2));
   const change = Number(Number(dbRow.bd_change ?? 0).toFixed(2));
+  const toolFixing = Number(Number(dbRow.bd_tool_fixing ?? 0).toFixed(2));
   const power = Number(Number(dbRow.bd_power ?? 0).toFixed(2));
   const operator = Number(Number(dbRow.bd_operator ?? 0).toFixed(2));
   const machineBreakdown = Number(Number(dbRow.bd_machine ?? 0).toFixed(2));
@@ -273,7 +276,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
   const totalBd = Number(
     (
       Number(dbRow.total_bd_minutes) ||
-      (noDisc + change + power + operator + machineBreakdown + fixProgSettings + miscellaneous)
+      (noDisc + change + toolFixing + power + operator + machineBreakdown + fixProgSettings + miscellaneous)
     ).toFixed(2)
   );
   const rawShift = dbRow.shift ?? "Shift A";
@@ -305,6 +308,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
     breakdown: {
       noDisc,
       change,
+      toolFixing,
       power,
       operator,
       machineBreakdown,
@@ -314,6 +318,7 @@ function mapDbRowToUiRow(dbRow: DbShiftLogRow): MachineShiftRow {
     breakdownPct: {
       noDiscPct: Number(dbRow.bd_no_disc_pct ?? 0),
       changePct: Number(dbRow.bd_change_pct ?? 0),
+      toolFixingPct: Number(dbRow.bd_tool_fixing_pct ?? 0),
       powerPct: Number(dbRow.bd_power_pct ?? 0),
       operatorPct: Number(dbRow.bd_operator_pct ?? 0),
       machineBreakdownPct: Number(dbRow.bd_machine_pct ?? 0),
@@ -387,6 +392,7 @@ function mapUiRowToDbRow(uiRow: MachineShiftRow, validItemIdSet?: Set<string>) {
     rework: Math.max(0, Math.round(Number(uiRow.rework) || 0)),
     bd_no_disc: Number(Math.max(0, Number(uiRow.breakdown?.noDisc) || 0).toFixed(2)),
     bd_change: Number(Math.max(0, Number(uiRow.breakdown?.change) || 0).toFixed(2)),
+    bd_tool_fixing: Number(Math.max(0, Number(uiRow.breakdown?.toolFixing) || 0).toFixed(2)),
     bd_power: Number(Math.max(0, Number(uiRow.breakdown?.power) || 0).toFixed(2)),
     bd_operator: Number(Math.max(0, Number(uiRow.breakdown?.operator) || 0).toFixed(2)),
     bd_machine: Number(Math.max(0, Number(uiRow.breakdown?.machineBreakdown) || 0).toFixed(2)),
@@ -526,6 +532,7 @@ function isPopulatedDbLogRow(log: DbShiftLogRow): boolean {
   const bdTotal =
     (Number(log.bd_no_disc) || 0) +
     (Number(log.bd_change) || 0) +
+    (Number(log.bd_tool_fixing) || 0) +
     (Number(log.bd_power) || 0) +
     (Number(log.bd_operator) || 0) +
     (Number(log.bd_machine) || 0) +
@@ -537,7 +544,10 @@ function isPopulatedDbLogRow(log: DbShiftLogRow): boolean {
     (Number(log.rework) || 0) > 0 ||
     bdTotal > 0 ||
     (Number(log.overtime_minutes) || 0) > 0 ||
-    Boolean(log.remarks && log.remarks.trim())
+    Boolean(log.remarks && log.remarks.trim()) ||
+    Boolean(log.operator_name && log.operator_name.trim()) ||
+    Boolean(log.item_name && log.item_name.trim()) ||
+    Boolean(log.operation && log.operation.trim())
   );
 }
 
@@ -679,6 +689,7 @@ function hydrateShiftSheetRows(
         breakdown: {
           noDisc: 0,
           change: 0,
+          toolFixing: 0,
           power: 0,
           operator: 0,
           machineBreakdown: 0,
@@ -688,6 +699,7 @@ function hydrateShiftSheetRows(
         breakdownPct: {
           noDiscPct: 0,
           changePct: 0,
+          toolFixingPct: 0,
           powerPct: 0,
           operatorPct: 0,
           machineBreakdownPct: 0,

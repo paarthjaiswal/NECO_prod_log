@@ -277,6 +277,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         const groupTotalBd = round2(
           combined.noDisc +
             combined.change +
+            combined.toolFixing +
             combined.power +
             combined.operator +
             combined.machineBreakdown +
@@ -329,6 +330,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
     const bd = row.breakdown || {
       noDisc: 0,
       change: 0,
+      toolFixing: 0,
       power: 0,
       operator: 0,
       machineBreakdown: 0,
@@ -788,7 +790,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                   Rework
                 </th>
                 <th
-                  colSpan={7}
+                  colSpan={8}
                   className={`px-2 py-1 border-r border-slate-800 text-center bg-slate-800 font-bold ${TOTAL_DOWNTIME_THEME.textDarkClass}`}
                 >
                   Breakdown (Minutes)
@@ -828,7 +830,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
             <tbody className="divide-y divide-slate-200">
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={21} className="px-4 py-8 text-center text-slate-500 italic">
+                  <td colSpan={22} className="px-4 py-8 text-center text-slate-500 italic">
                     {emptyMessage || "No machine log rows recorded for this selection."}
                   </td>
                 </tr>
@@ -836,7 +838,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                 shiftSections.map((sec) => (
                   <React.Fragment key={sec.shift}>
                     <tr className="bg-sky-50/90 border-t-2 border-slate-300">
-                      <td colSpan={21} className="px-3 py-2 font-sans">
+                      <td colSpan={22} className="px-3 py-2 font-sans">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <Clock className="w-3.5 h-3.5 text-blue-700" />

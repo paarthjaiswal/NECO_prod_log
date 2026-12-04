@@ -103,7 +103,7 @@ const thickBorder = (rgb: string = EXCEL_PALETTE.navySlate) => ({
 /**
  * Returns semantic header fill & font hex colors for column headers:
  * - Availability % / Productivity % / Quality %: distinct OEE_METRIC_COLORS tokens
- * - 7 Breakdown Categories: canonical DT_CATEGORY_COLORS header hex + white text
+ * - 8 Breakdown Categories: canonical DT_CATEGORY_COLORS header hex + white text
  * - Total BD / Downtime: TOTAL_DOWNTIME_THEME crimson + white text
  * - OEE & Finished QC KPIs: #047857 + white text
  */
@@ -315,6 +315,8 @@ export function getNumberFormat(header: string, sampleValue: unknown): string | 
     norm.includes("ct") ||
     norm.includes("no/disc") ||
     norm.includes("change") ||
+    norm.includes("tool fixing") ||
+    norm.includes("fixing") ||
     norm.includes("power") ||
     norm.includes("break down") ||
     norm.includes("fix/prog") ||
@@ -1052,13 +1054,14 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
   const totalWorking = Number(row.totalWorkingMinutes) || 1305;
   const noDisc = Number((Number(row.breakdown?.noDisc) || 0).toFixed(2));
   const change = Number((Number(row.breakdown?.change) || 0).toFixed(2));
+  const toolFixing = Number((Number(row.breakdown?.toolFixing) || 0).toFixed(2));
   const power = Number((Number(row.breakdown?.power) || 0).toFixed(2));
   const operator = Number((Number(row.breakdown?.operator) || 0).toFixed(2));
   const machineBreakdown = Number((Number(row.breakdown?.machineBreakdown) || 0).toFixed(2));
   const fixProgSettings = Number((Number(row.breakdown?.fixProgSettings) || 0).toFixed(2));
   const miscellaneous = Number((Number(row.breakdown?.miscellaneous) || 0).toFixed(2));
   const totalBd = Number(
-    (noDisc + change + power + operator + machineBreakdown + fixProgSettings + miscellaneous).toFixed(2)
+    (noDisc + change + toolFixing + power + operator + machineBreakdown + fixProgSettings + miscellaneous).toFixed(2)
   );
 
   const eff =
@@ -1072,6 +1075,9 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
   const changePct =
     row.breakdownPct?.changePct ??
     Number(((change / totalWorking) * 100).toFixed(2));
+  const toolFixingPct =
+    row.breakdownPct?.toolFixingPct ??
+    Number(((toolFixing / totalWorking) * 100).toFixed(2));
   const powerPct =
     row.breakdownPct?.powerPct ??
     Number(((power / totalWorking) * 100).toFixed(2));
@@ -1111,7 +1117,8 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
     "Rework": Number(row.rework) || 0,
     "Efficiency %": eff,
     "NO/DISC (mins)": noDisc,
-    "CHANGE (mins)": change,
+    "TOOL CHANGE (mins)": change,
+    "TOOL FIXING (mins)": toolFixing,
     "POWER (mins)": power,
     "OPERATOR (mins)": operator,
     "BREAK DOWN (mins)": machineBreakdown,
@@ -1119,7 +1126,8 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
     "MISCELLANEOUS (mins)": miscellaneous,
     "Total BD Mins": totalBd,
     "NO/DISC %": noDiscPct,
-    "CHANGE %": changePct,
+    "TOOL CHANGE %": changePct,
+    "TOOL FIXING %": toolFixingPct,
     "POWER %": powerPct,
     "OPERATOR %": operatorPct,
     "BREAK DOWN %": machineBdPct,
@@ -1150,12 +1158,13 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
 
   const noDisc = Number((Number(r.breakdown?.noDisc) || 0).toFixed(2));
   const change = Number((Number(r.breakdown?.change) || 0).toFixed(2));
+  const toolFixing = Number((Number(r.breakdown?.toolFixing) || 0).toFixed(2));
   const power = Number((Number(r.breakdown?.power) || 0).toFixed(2));
   const operator = Number((Number(r.breakdown?.operator) || 0).toFixed(2));
   const bd = Number((Number(r.breakdown?.machineBreakdown) || 0).toFixed(2));
   const fix = Number((Number(r.breakdown?.fixProgSettings) || 0).toFixed(2));
   const misc = Number((Number(r.breakdown?.miscellaneous) || 0).toFixed(2));
-  const totalBd = Number((noDisc + change + power + operator + bd + fix + misc).toFixed(2));
+  const totalBd = Number((noDisc + change + toolFixing + power + operator + bd + fix + misc).toFixed(2));
 
   const rowMetrics = calculateOeeMetrics([r]);
 
@@ -1182,6 +1191,7 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
     `${planPct}%`,
     noDisc,
     change,
+    toolFixing,
     power,
     operator,
     bd,
@@ -2110,7 +2120,8 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "Plan %",
       "OT (m)",
       "NO/DISC",
-      "CHANGE",
+      "TOOL CHANGE",
+      "TOOL FIXING",
       "POWER",
       "OPERATOR",
       "BREAK DOWN",
@@ -2145,6 +2156,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.overtimeMinutes,
         group.metrics.breakdownTotals.noDisc,
         group.metrics.breakdownTotals.change,
+        group.metrics.breakdownTotals.toolFixing,
         group.metrics.breakdownTotals.power,
         group.metrics.breakdownTotals.operator,
         group.metrics.breakdownTotals.machineBreakdown,
@@ -2174,6 +2186,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           m.overtimeMinutes,
           m.breakdownTotals?.noDisc ?? 0,
           m.breakdownTotals?.change ?? 0,
+          m.breakdownTotals?.toolFixing ?? 0,
           m.breakdownTotals?.power ?? 0,
           m.breakdownTotals?.operator ?? 0,
           m.breakdownTotals?.machineBreakdown ?? 0,
@@ -2205,6 +2218,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         group.overtimeMinutes,
         group.metrics.breakdownTotals.noDisc,
         group.metrics.breakdownTotals.change,
+        group.metrics.breakdownTotals.toolFixing,
         group.metrics.breakdownTotals.power,
         group.metrics.breakdownTotals.operator,
         group.metrics.breakdownTotals.machineBreakdown,
@@ -2234,6 +2248,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.totalOvertimeMinutes,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
+      overallMetrics.breakdownTotals.toolFixing,
       overallMetrics.breakdownTotals.power,
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
@@ -2264,7 +2279,8 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "Plan %",
       "Op Combined Prod",
       "NO/DISC",
-      "CHANGE",
+      "TOOL CHANGE",
+      "TOOL FIXING",
       "POWER",
       "OPERATOR",
       "BREAK DOWN",
@@ -2303,6 +2319,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
           group.combinedActualOutput,
           m.breakdownTotals?.noDisc ?? 0,
           m.breakdownTotals?.change ?? 0,
+          m.breakdownTotals?.toolFixing ?? 0,
           m.breakdownTotals?.power ?? 0,
           m.breakdownTotals?.operator ?? 0,
           m.breakdownTotals?.machineBreakdown ?? 0,
@@ -2333,6 +2350,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       overallMetrics.totalActual,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
+      overallMetrics.breakdownTotals.toolFixing,
       overallMetrics.breakdownTotals.power,
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
@@ -2358,7 +2376,8 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       "Rework",
       "Plan %",
       "NO/DISC",
-      "CHANGE",
+      "TOOL CHANGE",
+      "TOOL FIXING",
       "POWER",
       "OPERATOR",
       "BREAK DOWN",
@@ -2385,6 +2404,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       `${m.metrics.planAchievementPct}%`,
       m.metrics.breakdownTotals.noDisc,
       m.metrics.breakdownTotals.change,
+      m.metrics.breakdownTotals.toolFixing,
       m.metrics.breakdownTotals.power,
       m.metrics.breakdownTotals.operator,
       m.metrics.breakdownTotals.machineBreakdown,
@@ -2411,6 +2431,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
+      overallMetrics.breakdownTotals.toolFixing,
       overallMetrics.breakdownTotals.power,
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
@@ -2561,7 +2582,8 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     "Rework",
     "Plan %",
     "NO/DISC",
-    "CHANGE",
+    "TOOL CHANGE",
+    "TOOL FIXING",
     "POWER",
     "OPERATOR",
     "BREAK DOWN",
@@ -2599,7 +2621,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         const f = formatEnrichedLogRow(r);
         return [
           f[1], f[2], f[3], f[5], f[6], f[7], f[10], f[11], f[12], f[15], f[16], f[17], f[18],
-          f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32],
+          f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32], f[33],
         ];
       });
 
@@ -2620,6 +2642,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         `${dMetrics.planAchievementPct}%`,
         dMetrics.breakdownTotals.noDisc,
         dMetrics.breakdownTotals.change,
+        dMetrics.breakdownTotals.toolFixing,
         dMetrics.breakdownTotals.power,
         dMetrics.breakdownTotals.operator,
         dMetrics.breakdownTotals.machineBreakdown,
@@ -2665,7 +2688,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       const f = formatEnrichedLogRow(r);
       return [
         f[0], f[1], f[2], f[3], f[5], f[6], f[7], f[10], f[11], f[12], f[15], f[16], f[17], f[18],
-        f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32],
+        f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32], f[33],
       ];
     });
 
@@ -2687,6 +2710,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
+      overallMetrics.breakdownTotals.toolFixing,
       overallMetrics.breakdownTotals.power,
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
@@ -2952,11 +2976,19 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
         : "0%",
     ],
     [
-      "CHANGE",
+      "TOOL CHANGE",
       "Tool / Insert / Setup Change",
       overallMetrics.breakdownTotals.change,
       overallMetrics.downtimeMinutes > 0
         ? `${Math.round((overallMetrics.breakdownTotals.change / overallMetrics.downtimeMinutes) * 100)}%`
+        : "0%",
+    ],
+    [
+      "TOOL FIXING",
+      "Tool Fixing / Adjustment",
+      overallMetrics.breakdownTotals.toolFixing,
+      overallMetrics.downtimeMinutes > 0
+        ? `${Math.round((overallMetrics.breakdownTotals.toolFixing / overallMetrics.downtimeMinutes) * 100)}%`
         : "0%",
     ],
     [
@@ -3007,7 +3039,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     metadata: metadataList,
     kpiStrip: overviewKpis,
     extraSections: [oeeSection, volumeSection, timeSection],
-    sectionTitle: "7-CATEGORY DOWNTIME SUMMARY",
+    sectionTitle: "8-CATEGORY DOWNTIME SUMMARY",
     headers: dtHeaders,
     rows: dtRows,
     totalsRow: dtTotals,
@@ -3378,7 +3410,8 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Rework",
     "Plan %",
     "NO/DISC",
-    "CHANGE",
+    "TOOL CHANGE",
+    "TOOL FIXING",
     "POWER",
     "OPERATOR",
     "BREAK DOWN",
@@ -3424,6 +3457,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.breakdownTotals.noDisc,
     overallMetrics.breakdownTotals.change,
+    overallMetrics.breakdownTotals.toolFixing,
     overallMetrics.breakdownTotals.power,
     overallMetrics.breakdownTotals.operator,
     overallMetrics.breakdownTotals.machineBreakdown,
@@ -3513,7 +3547,8 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       "Rework",
       "Plan %",
       "NO/DISC",
-      "CHANGE",
+      "TOOL CHANGE",
+      "TOOL FIXING",
       "POWER",
       "OPERATOR",
       "BREAK DOWN",
@@ -3548,6 +3583,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           `${m.metrics.planAchievementPct}%`,
           m.metrics.breakdownTotals.noDisc,
           m.metrics.breakdownTotals.change,
+          m.metrics.breakdownTotals.toolFixing,
           m.metrics.breakdownTotals.power,
           m.metrics.breakdownTotals.operator,
           m.metrics.breakdownTotals.machineBreakdown,
@@ -3579,6 +3615,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.breakdownTotals.noDisc,
       overallMetrics.breakdownTotals.change,
+      overallMetrics.breakdownTotals.toolFixing,
       overallMetrics.breakdownTotals.power,
       overallMetrics.breakdownTotals.operator,
       overallMetrics.breakdownTotals.machineBreakdown,
@@ -3764,7 +3801,8 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
         "Line",
         "Runs",
         "NO/DISC",
-        "CHANGE",
+        "TOOL CHANGE",
+        "TOOL FIXING",
         "POWER",
         "OPERATOR",
         "BREAK DOWN",
@@ -3819,6 +3857,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             group.metrics.rowCount,
             group.breakdowns.bdNoDisc,
             group.breakdowns.bdChange,
+            group.breakdowns.bdToolFixing,
             group.breakdowns.bdPower,
             group.breakdowns.bdOperator,
             group.breakdowns.bdMachine,
@@ -3838,6 +3877,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
               m.metrics.rowCount,
               m.breakdowns.bdNoDisc,
               m.breakdowns.bdChange,
+              m.breakdowns.bdToolFixing,
               m.breakdowns.bdPower,
               m.breakdowns.bdOperator,
               m.breakdowns.bdMachine,
@@ -3857,6 +3897,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             group.metrics.rowCount,
             group.breakdowns.bdNoDisc,
             group.breakdowns.bdChange,
+            group.breakdowns.bdToolFixing,
             group.breakdowns.bdPower,
             group.breakdowns.bdOperator,
             group.breakdowns.bdMachine,
@@ -3874,6 +3915,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           totalRuns || filteredRows.length,
           grandDt.bdNoDisc,
           grandDt.bdChange,
+          grandDt.bdToolFixing,
           grandDt.bdPower,
           grandDt.bdOperator,
           grandDt.bdMachine,
@@ -3898,6 +3940,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
             m.metrics.rowCount,
             m.breakdowns.bdNoDisc,
             m.breakdowns.bdChange,
+            m.breakdowns.bdToolFixing,
             m.breakdowns.bdPower,
             m.breakdowns.bdOperator,
             m.breakdowns.bdMachine,
@@ -3915,6 +3958,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
           totalRuns || filteredRows.length,
           grandDt.bdNoDisc,
           grandDt.bdChange,
+          grandDt.bdToolFixing,
           grandDt.bdPower,
           grandDt.bdOperator,
           grandDt.bdMachine,
@@ -4179,7 +4223,8 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     "Rework",
     "Plan %",
     "NO/DISC",
-    "CHANGE",
+    "TOOL CHANGE",
+    "TOOL FIXING",
     "POWER",
     "OPERATOR",
     "BREAK DOWN",
@@ -4225,6 +4270,7 @@ export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabPa
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.breakdownTotals.noDisc,
     overallMetrics.breakdownTotals.change,
+    overallMetrics.breakdownTotals.toolFixing,
     overallMetrics.breakdownTotals.power,
     overallMetrics.breakdownTotals.operator,
     overallMetrics.breakdownTotals.machineBreakdown,
@@ -4392,11 +4438,19 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
         : "0%",
     ],
     [
-      "CHANGE",
+      "TOOL CHANGE",
       "Tool / Insert / Setup Change",
       overallMetrics.breakdownTotals.change,
       overallMetrics.downtimeMinutes > 0
         ? `${Math.round((overallMetrics.breakdownTotals.change / overallMetrics.downtimeMinutes) * 100)}%`
+        : "0%",
+    ],
+    [
+      "TOOL FIXING",
+      "Tool Fixing / Adjustment",
+      overallMetrics.breakdownTotals.toolFixing,
+      overallMetrics.downtimeMinutes > 0
+        ? `${Math.round((overallMetrics.breakdownTotals.toolFixing / overallMetrics.downtimeMinutes) * 100)}%`
         : "0%",
     ],
     [
@@ -4447,7 +4501,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     metadata: commonMeta,
     kpiStrip: summaryKpis,
     extraSections: [oeeSection, volumeSection, timeSection],
-    sectionTitle: "7-CATEGORY DOWNTIME BREAKDOWN",
+    sectionTitle: "8-CATEGORY DOWNTIME BREAKDOWN",
     headers: dtHeaders,
     rows: dtRows,
     totalsRow: dtTotals,
@@ -4690,7 +4744,8 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     "Good Output",
     "Rework",
     "NO/DISC",
-    "CHANGE",
+    "TOOL CHANGE",
+    "TOOL FIXING",
     "POWER",
     "OPERATOR",
     "BREAK DOWN",
@@ -4705,7 +4760,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
   ];
   const shiftLogRows =
     shiftLogHistory.length === 0
-      ? [["No shift logs found for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
+      ? [["No shift logs found for this machine", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : shiftLogHistory.map((s) => {
           const sGood = Math.max(0, (s.actualOutput || 0) - (s.rework || 0));
           return [
@@ -4725,6 +4780,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
             s.rework,
             round2(s.breakdown?.noDisc || 0),
             round2(s.breakdown?.change || 0),
+            round2(s.breakdown?.toolFixing || 0),
             round2(s.breakdown?.power || 0),
             round2(s.breakdown?.operator || 0),
             round2(s.breakdown?.machineBreakdown || 0),
@@ -4758,6 +4814,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
           overallMetrics.totalRework,
           overallMetrics.breakdownTotals.noDisc,
           overallMetrics.breakdownTotals.change,
+          overallMetrics.breakdownTotals.toolFixing,
           overallMetrics.breakdownTotals.power,
           overallMetrics.breakdownTotals.operator,
           overallMetrics.breakdownTotals.machineBreakdown,
@@ -4887,7 +4944,8 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     "Actual Output",
     "Rework",
     "NO/DISC",
-    "CHANGE",
+    "TOOL CHANGE",
+    "TOOL FIXING",
     "POWER",
     "OPERATOR",
     "BREAK DOWN",
@@ -4903,15 +4961,16 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
   const mergedColIndices = [
     7 + shiftColOffset,  // OT (m)
     11 + shiftColOffset, // NO/DISC
-    12 + shiftColOffset, // CHANGE
-    13 + shiftColOffset, // POWER
-    14 + shiftColOffset, // OPERATOR
-    15 + shiftColOffset, // BREAK DOWN
-    16 + shiftColOffset, // FIX/PROG
-    17 + shiftColOffset, // MISC.
-    18 + shiftColOffset, // Total BD (m)
-    19 + shiftColOffset, // BD %
-    20 + shiftColOffset, // OEE %
+    12 + shiftColOffset, // TOOL CHANGE
+    13 + shiftColOffset, // TOOL FIXING
+    14 + shiftColOffset, // POWER
+    15 + shiftColOffset, // OPERATOR
+    16 + shiftColOffset, // BREAK DOWN
+    17 + shiftColOffset, // FIX/PROG
+    18 + shiftColOffset, // MISC.
+    19 + shiftColOffset, // Total BD (m)
+    20 + shiftColOffset, // BD %
+    21 + shiftColOffset, // OEE %
   ];
   const sheetDataMerges: Array<{ startRowIndex: number; endRowIndex: number; colIndex: number }> = [];
   const sheetRows: (string | number)[][] = [];
@@ -4938,6 +4997,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
       const groupTotalBd = round2(
         combined.noDisc +
           combined.change +
+          combined.toolFixing +
           combined.power +
           combined.operator +
           combined.machineBreakdown +
@@ -4975,6 +5035,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           Number(r.rework) || 0,
           isFirst ? combined.noDisc : "",
           isFirst ? combined.change : "",
+          isFirst ? combined.toolFixing : "",
           isFirst ? combined.power : "",
           isFirst ? combined.operator : "",
           isFirst ? combined.machineBreakdown : "",
@@ -4991,6 +5052,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
         const bd = r.breakdown || {
           noDisc: 0,
           change: 0,
+          toolFixing: 0,
           power: 0,
           operator: 0,
           machineBreakdown: 0,
@@ -5019,6 +5081,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           Number(r.rework) || 0,
           round2(bd.noDisc || 0),
           round2(bd.change || 0),
+          round2(bd.toolFixing || 0),
           round2(bd.power || 0),
           round2(bd.operator || 0),
           round2(bd.machineBreakdown || 0),
@@ -5052,6 +5115,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
           overallMetrics.totalRework,
           overallMetrics.breakdownTotals.noDisc,
           overallMetrics.breakdownTotals.change,
+          overallMetrics.breakdownTotals.toolFixing,
           overallMetrics.breakdownTotals.power,
           overallMetrics.breakdownTotals.operator,
           overallMetrics.breakdownTotals.machineBreakdown,

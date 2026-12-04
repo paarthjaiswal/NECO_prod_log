@@ -5,10 +5,23 @@ export const round2 = (val: number): number => {
   return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
 };
 
+export interface CombinedSplitTotals {
+  overtimeMinutes: number;
+  noDisc: number;
+  change: number;
+  toolFixing: number;
+  power: number;
+  operator: number;
+  machineBreakdown: number;
+  fixProgSettings: number;
+  miscellaneous: number;
+}
+
 export interface CombinedSplitInput {
   overtimeMinutes: number;
   noDisc: number;
   change: number;
+  toolFixing?: number;
   power: number;
   operator: number;
   machineBreakdown: number;
@@ -17,6 +30,7 @@ export interface CombinedSplitInput {
   // Optional DB-style aliases for convenience
   bdNoDisc?: number;
   bdChange?: number;
+  bdToolFixing?: number;
   bdPower?: number;
   bdOperator?: number;
   bdMachine?: number;
@@ -75,6 +89,7 @@ function normalizeCombinedInput(input: CombinedSplitInput): {
   overtimeMinutes: number;
   noDisc: number;
   change: number;
+  toolFixing: number;
   power: number;
   operator: number;
   machineBreakdown: number;
@@ -85,6 +100,7 @@ function normalizeCombinedInput(input: CombinedSplitInput): {
     overtimeMinutes: Math.max(0, round2(input.overtimeMinutes ?? 0)),
     noDisc: Math.max(0, round2(input.noDisc ?? input.bdNoDisc ?? 0)),
     change: Math.max(0, round2(input.change ?? input.bdChange ?? 0)),
+    toolFixing: Math.max(0, round2(input.toolFixing ?? input.bdToolFixing ?? 0)),
     power: Math.max(0, round2(input.power ?? input.bdPower ?? 0)),
     operator: Math.max(0, round2(input.operator ?? input.bdOperator ?? 0)),
     machineBreakdown: Math.max(0, round2(input.machineBreakdown ?? input.bdMachine ?? 0)),
@@ -94,12 +110,13 @@ function normalizeCombinedInput(input: CombinedSplitInput): {
 }
 
 /**
- * Extracts combined shift OT and 7-category breakdown totals across a split group.
+ * Extracts combined shift OT and 8-category breakdown totals across a split group.
  */
-export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSplitInput {
+export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSplitTotals {
   let overtimeMinutes = 0;
   let noDisc = 0;
   let change = 0;
+  let toolFixing = 0;
   let power = 0;
   let operator = 0;
   let machineBreakdown = 0;
@@ -112,6 +129,7 @@ export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSpl
     if (bd) {
       noDisc += Math.max(0, Number(bd.noDisc) || 0);
       change += Math.max(0, Number(bd.change) || 0);
+      toolFixing += Math.max(0, Number(bd.toolFixing) || 0);
       power += Math.max(0, Number(bd.power) || 0);
       operator += Math.max(0, Number(bd.operator) || 0);
       machineBreakdown += Math.max(0, Number(bd.machineBreakdown) || 0);
@@ -124,6 +142,7 @@ export function extractCombinedSplitTotals(rows: MachineShiftRow[]): CombinedSpl
     overtimeMinutes: round2(overtimeMinutes),
     noDisc: round2(noDisc),
     change: round2(change),
+    toolFixing: round2(toolFixing),
     power: round2(power),
     operator: round2(operator),
     machineBreakdown: round2(machineBreakdown),
@@ -137,7 +156,7 @@ export function isMergedSplitGroup(rows: Pick<MachineShiftRow, "isMergedDt">[]):
 }
 
 /**
- * Allocates single-shift working budget, overtime, Std Output, and all 7 breakdown categories
+ * Allocates single-shift working budget, overtime, Std Output, and all 8 breakdown categories
  * across a machine's merged split rows (`isMergedDt = true`).
  *
  * Guarantees:
@@ -231,6 +250,7 @@ export function allocateMergedSplitGroup(
   const otAlloc = allocateExact(combined.overtimeMinutes, otWeights);
   const noDiscAlloc = allocateExact(combined.noDisc, bdWeights);
   const changeAlloc = allocateExact(combined.change, bdWeights);
+  const toolFixingAlloc = allocateExact(combined.toolFixing, bdWeights);
   const powerAlloc = allocateExact(combined.power, bdWeights);
   const operatorAlloc = allocateExact(combined.operator, bdWeights);
   const machineBdAlloc = allocateExact(combined.machineBreakdown, bdWeights);
@@ -243,6 +263,7 @@ export function allocateMergedSplitGroup(
     const nextBd: BreakdownMinutes = {
       noDisc: noDiscAlloc[i],
       change: changeAlloc[i],
+      toolFixing: toolFixingAlloc[i],
       power: powerAlloc[i],
       operator: operatorAlloc[i],
       machineBreakdown: machineBdAlloc[i],

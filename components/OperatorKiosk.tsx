@@ -135,6 +135,16 @@ const BD_CONFIG: BreakdownMeta[] = [
     dotBg: DOWNTIME_PALETTE.change.dotBgClass,
   },
   {
+    key: "toolFixing",
+    label: DOWNTIME_PALETTE.toolFixing.shortLabel,
+    sublabel: DOWNTIME_PALETTE.toolFixing.sublabel,
+    step1: 10,
+    step2: 20,
+    badgeBg: DOWNTIME_PALETTE.toolFixing.pillClass,
+    cardBorder: DOWNTIME_PALETTE.toolFixing.cardBorderClass,
+    dotBg: DOWNTIME_PALETTE.toolFixing.dotBgClass,
+  },
+  {
     key: "power",
     label: DOWNTIME_PALETTE.power.shortLabel,
     sublabel: DOWNTIME_PALETTE.power.sublabel,
@@ -240,6 +250,7 @@ function isFullShiftDowntime(
     const totalBd = round2(
       Math.max(0, combined.noDisc) +
         Math.max(0, combined.change) +
+        Math.max(0, combined.toolFixing) +
         Math.max(0, combined.power) +
         Math.max(0, combined.operator) +
         Math.max(0, combined.machineBreakdown) +
@@ -420,6 +431,7 @@ function getMachineBlockSummary(
   const bdTotals: Record<BreakdownKey, number> = {
     noDisc: 0,
     change: 0,
+    toolFixing: 0,
     power: 0,
     operator: 0,
     machineBreakdown: 0,
@@ -995,6 +1007,7 @@ export function OperatorKiosk({
           breakdown: {
             noDisc: 0,
             change: 0,
+            toolFixing: 0,
             power: 0,
             operator: 0,
             machineBreakdown: 0,
@@ -1328,6 +1341,7 @@ export function OperatorKiosk({
       breakdown: {
         noDisc: 0,
         change: 0,
+        toolFixing: 0,
         power: 0,
         operator: 0,
         machineBreakdown: 0,
@@ -1429,6 +1443,7 @@ export function OperatorKiosk({
         breakdown: {
           noDisc: existingCombined.noDisc,
           change: existingCombined.change,
+          toolFixing: existingCombined.toolFixing,
           power: existingCombined.power,
           operator: existingCombined.operator,
           machineBreakdown: existingCombined.machineBreakdown,
@@ -1760,6 +1775,7 @@ export function OperatorKiosk({
       breakdown: {
         noDisc: 0,
         change: 0,
+        toolFixing: 0,
         power: 0,
         operator: 0,
         machineBreakdown: 0,
@@ -1769,6 +1785,7 @@ export function OperatorKiosk({
       breakdownPct: {
         noDiscPct: 0,
         changePct: 0,
+        toolFixingPct: 0,
         powerPct: 0,
         operatorPct: 0,
         machineBreakdownPct: 0,
@@ -2053,6 +2070,7 @@ export function OperatorKiosk({
               breakdown: {
                 noDisc: 0,
                 change: 0,
+                toolFixing: 0,
                 power: 0,
                 operator: 0,
                 machineBreakdown: 0,
@@ -3571,6 +3589,7 @@ export function OperatorKiosk({
   const combinedTotalBd = round2(
     combinedTotals.noDisc +
       combinedTotals.change +
+      combinedTotals.toolFixing +
       combinedTotals.power +
       combinedTotals.operator +
       combinedTotals.machineBreakdown +
@@ -3669,7 +3688,7 @@ export function OperatorKiosk({
         </div>
       </div>
 
-      {/* 7 Breakdown Cards in tight responsive grid */}
+      {/* 8 Breakdown Cards in tight responsive grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2">
         {BD_CONFIG.map((cfg) => {
           const val = Number(opts.bdValues[cfg.key]) || 0;
@@ -4892,6 +4911,7 @@ export function OperatorKiosk({
               bdValues: {
                 noDisc: combinedTotals.noDisc,
                 change: combinedTotals.change,
+                toolFixing: combinedTotals.toolFixing,
                 power: combinedTotals.power,
                 operator: combinedTotals.operator,
                 machineBreakdown: combinedTotals.machineBreakdown,
@@ -5358,7 +5378,7 @@ export function OperatorKiosk({
         </div>
 
         {/* ==================================================================== */}
-        {/* RIGHT COLUMN (7-Category Breakdown Matrix) */}
+        {/* RIGHT COLUMN (8-Category Breakdown Matrix) */}
         {/* ==================================================================== */}
         <div className="lg:col-span-7 flex flex-col gap-2 border-t-2 border-slate-300 pt-2.5 lg:border-t-0 lg:pt-0 lg:border-l-2 lg:border-slate-300 lg:pl-3">
           {renderBreakdownCardGrid({
@@ -5366,6 +5386,7 @@ export function OperatorKiosk({
             bdValues: {
               noDisc: Number(draft.breakdown?.noDisc) || 0,
               change: Number(draft.breakdown?.change) || 0,
+              toolFixing: Number(draft.breakdown?.toolFixing) || 0,
               power: Number(draft.breakdown?.power) || 0,
               operator: Number(draft.breakdown?.operator) || 0,
               machineBreakdown: Number(draft.breakdown?.machineBreakdown) || 0,

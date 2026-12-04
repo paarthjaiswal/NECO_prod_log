@@ -228,6 +228,7 @@ export function ensureAllLineMachinesInRows(
         breakdown: {
           noDisc: 0,
           change: 0,
+          toolFixing: 0,
           power: 0,
           operator: 0,
           machineBreakdown: 0,
@@ -237,6 +238,7 @@ export function ensureAllLineMachinesInRows(
         breakdownPct: {
           noDiscPct: 0,
           changePct: 0,
+          toolFixingPct: 0,
           powerPct: 0,
           operatorPct: 0,
           machineBreakdownPct: 0,

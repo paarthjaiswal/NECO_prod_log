@@ -16,6 +16,7 @@ export const BALANCE_BUFFER_MINUTES = 2.0;
 export const BD_FIELD_KEYS = [
   "bdNoDisc",
   "bdChange",
+  "bdToolFixing",
   "bdPower",
   "bdOperator",
   "bdMachine",
@@ -28,6 +29,7 @@ export type BdFieldKey = (typeof BD_FIELD_KEYS)[number];
 export const BD_UI_TO_BUFFER_KEY: Record<BreakdownKey, BdFieldKey> = {
   noDisc: "bdNoDisc",
   change: "bdChange",
+  toolFixing: "bdToolFixing",
   power: "bdPower",
   operator: "bdOperator",
   machineBreakdown: "bdMachine",
@@ -38,6 +40,7 @@ export const BD_UI_TO_BUFFER_KEY: Record<BreakdownKey, BdFieldKey> = {
 export const BD_BUFFER_TO_UI_KEY: Record<BdFieldKey, BreakdownKey> = {
   bdNoDisc: "noDisc",
   bdChange: "change",
+  bdToolFixing: "toolFixing",
   bdPower: "power",
   bdOperator: "operator",
   bdMachine: "machineBreakdown",
@@ -47,7 +50,8 @@ export const BD_BUFFER_TO_UI_KEY: Record<BdFieldKey, BreakdownKey> = {
 
 export const BD_FIELD_LABELS: Record<BdFieldKey, string> = {
   bdNoDisc: "NO/DISC",
-  bdChange: "CHANGE",
+  bdChange: "TOOL CHANGE",
+  bdToolFixing: "TOOL FIXING",
   bdPower: "POWER",
   bdOperator: "OPERATOR",
   bdMachine: "BREAK DOWN",
@@ -76,6 +80,7 @@ export function toBufferBreakdowns(
   return {
     bdNoDisc: Math.max(0, round2(Number(bd?.noDisc) || 0)),
     bdChange: Math.max(0, round2(Number(bd?.change) || 0)),
+    bdToolFixing: Math.max(0, round2(Number(bd?.toolFixing) || 0)),
     bdPower: Math.max(0, round2(Number(bd?.power) || 0)),
     bdOperator: Math.max(0, round2(Number(bd?.operator) || 0)),
     bdMachine: Math.max(0, round2(Number(bd?.machineBreakdown) || 0)),
@@ -90,6 +95,7 @@ export function fromBufferBreakdowns(
   return {
     noDisc: Math.max(0, round2(buf.bdNoDisc)),
     change: Math.max(0, round2(buf.bdChange)),
+    toolFixing: Math.max(0, round2(buf.bdToolFixing)),
     power: Math.max(0, round2(buf.bdPower)),
     operator: Math.max(0, round2(buf.bdOperator)),
     machineBreakdown: Math.max(0, round2(buf.bdMachine)),
@@ -104,6 +110,7 @@ function normalizeBufferBreakdowns(
   return {
     bdNoDisc: Math.max(0, round2(Number(breakdowns.bdNoDisc) || 0)),
     bdChange: Math.max(0, round2(Number(breakdowns.bdChange) || 0)),
+    bdToolFixing: Math.max(0, round2(Number(breakdowns.bdToolFixing) || 0)),
     bdPower: Math.max(0, round2(Number(breakdowns.bdPower) || 0)),
     bdOperator: Math.max(0, round2(Number(breakdowns.bdOperator) || 0)),
     bdMachine: Math.max(0, round2(Number(breakdowns.bdMachine) || 0)),
@@ -293,6 +300,7 @@ export function resolveMachineGroupTwoMinuteBuffer(
       breakdowns: toBufferBreakdowns({
         noDisc: combined.noDisc,
         change: combined.change,
+        toolFixing: combined.toolFixing,
         power: combined.power,
         operator: combined.operator,
         machineBreakdown: combined.machineBreakdown,
@@ -320,6 +328,7 @@ export function resolveMachineGroupTwoMinuteBuffer(
         ...combined,
         noDisc: updatedBd.noDisc,
         change: updatedBd.change,
+        toolFixing: updatedBd.toolFixing,
         power: updatedBd.power,
         operator: updatedBd.operator,
         machineBreakdown: updatedBd.machineBreakdown,

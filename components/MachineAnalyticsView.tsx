@@ -626,13 +626,13 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
       </div>
 
       {/* ==================================================================== */}
-      {/* 4. 7-CATEGORY DOWNTIME BREAKDOWN BAR                                 */}
+      {/* 4. 8-CATEGORY DOWNTIME BREAKDOWN BAR                                 */}
       {/* ==================================================================== */}
       <div className="bg-white p-3.5 rounded-lg border border-slate-200 shadow-2xs space-y-2">
         <div className="flex items-center justify-between text-xs">
           <span className="font-bold text-slate-900 flex items-center gap-1.5">
             <Wrench className={`w-3.5 h-3.5 ${TOTAL_DOWNTIME_THEME.textClass}`} />
-            <span>Machine Downtime Breakdown (7 Categories)</span>
+            <span>Machine Downtime Breakdown (8 Categories)</span>
           </span>
           <span className="font-mono text-slate-600 font-bold">
             Total: <span className={TOTAL_DOWNTIME_THEME.textClass}>{overallMetrics.downtimeMinutes} mins</span>
@@ -659,7 +659,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         )}
 
         {/* Category Chips */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5 pt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5 pt-1">
           {BD_KEYS.map((k) => {
             const theme = DOWNTIME_PALETTE[k];
             const val = overallMetrics.breakdownTotals[k];

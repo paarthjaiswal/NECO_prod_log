@@ -11,6 +11,7 @@
 export type BreakdownKey =
   | "noDisc"
   | "change"
+  | "toolFixing"
   | "power"
   | "operator"
   | "machineBreakdown"
@@ -20,6 +21,7 @@ export type BreakdownKey =
 export const BD_KEYS: BreakdownKey[] = [
   "noDisc",
   "change",
+  "toolFixing",
   "power",
   "operator",
   "machineBreakdown",
@@ -69,8 +71,8 @@ export const DOWNTIME_PALETTE: Record<BreakdownKey, DowntimeCategoryTheme> = {
   },
   change: {
     key: "change",
-    shortLabel: "CHANGE",
-    fullLabel: "CHANGE (Tool/Setup)",
+    shortLabel: "TOOL CHANGE",
+    fullLabel: "TOOL CHANGE (Tool/Setup)",
     sublabel: "Tool insert/Job setup",
     barBgClass: "bg-sky-500",
     dotBgClass: "bg-sky-500",
@@ -85,6 +87,25 @@ export const DOWNTIME_PALETTE: Record<BreakdownKey, DowntimeCategoryTheme> = {
     excelHeaderHex: "0369A1",
     excelCellBgHex: "BAE6FD",
     excelCellTextHex: "0C4A6E",
+  },
+  toolFixing: {
+    key: "toolFixing",
+    shortLabel: "TOOL FIXING",
+    fullLabel: "TOOL FIXING (Setting/Fixture)",
+    sublabel: "Tool fixing/alignment",
+    barBgClass: "bg-fuchsia-500",
+    dotBgClass: "bg-fuchsia-500",
+    chipClass: "bg-fuchsia-100/80 text-fuchsia-900 border-fuchsia-300",
+    pillClass: "bg-fuchsia-100 text-fuchsia-950 border-fuchsia-400",
+    cardBorderClass: "border-fuchsia-300/80 hover:border-fuchsia-500",
+    cellBackdropClass: "bg-fuchsia-100/70",
+    activeCellClass: "bg-fuchsia-200/85 text-fuchsia-950 font-bold border-fuchsia-400",
+    readonlyCellClass: "bg-fuchsia-200/75 text-fuchsia-950 font-bold",
+    darkHeaderTextClass: "text-fuchsia-300",
+    darkFooterTextClass: "text-fuchsia-300",
+    excelHeaderHex: "A21CAF",
+    excelCellBgHex: "FAE8FF",
+    excelCellTextHex: "86198F",
   },
   power: {
     key: "power",
@@ -203,6 +224,9 @@ export function getDowntimeCategoryByHeader(header: string): DowntimeCategoryThe
   const norm = raw.toLowerCase();
 
   if (norm.includes("no/disc") || norm.includes("no disc")) return DOWNTIME_PALETTE.noDisc;
+  if (norm.includes("tool fixing") || norm.includes("tool_fixing") || norm.includes("toolfixing")) {
+    return DOWNTIME_PALETTE.toolFixing;
+  }
   if (norm.includes("change")) return DOWNTIME_PALETTE.change;
   if (norm.includes("power")) return DOWNTIME_PALETTE.power;
   if (

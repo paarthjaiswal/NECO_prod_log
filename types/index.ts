@@ -76,6 +76,7 @@ export interface ItemProductionRollup {
 export interface BreakdownMinutes {
   noDisc: number;
   change: number;
+  toolFixing?: number;
   power: number;
   operator: number;
   machineBreakdown: number;
@@ -86,6 +87,7 @@ export interface BreakdownMinutes {
 export interface BreakdownPercentages {
   noDiscPct: number;
   changePct: number;
+  toolFixingPct?: number;
   powerPct: number;
   operatorPct: number;
   machineBreakdownPct?: number;

@@ -78,6 +78,7 @@ const NAV_COLS = [
   'rework',
   'noDisc',
   'change',
+  'toolFixing',
   'power',
   'operator',
   'machineBreakdown',
@@ -700,6 +701,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         breakdown: {
           noDisc: 0,
           change: 0,
+          toolFixing: 0,
           power: 0,
           operator: 0,
           machineBreakdown: 0,
@@ -709,6 +711,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         breakdownPct: {
           noDiscPct: 0,
           changePct: 0,
+          toolFixingPct: 0,
           powerPct: 0,
           operatorPct: 0,
           machineBreakdownPct: 0,
@@ -815,6 +818,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             breakdown: {
               noDisc: existingCombined.noDisc,
               change: existingCombined.change,
+              toolFixing: existingCombined.toolFixing,
               power: existingCombined.power,
               operator: existingCombined.operator,
               machineBreakdown: existingCombined.machineBreakdown,
@@ -1365,7 +1369,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             stdOutput: 0,
             actualOutput: 0,
             rework: 0,
-            breakdown: { noDisc: 0, change: 0, power: 0, operator: 0, machineBreakdown: 0, fixProgSettings: 0, miscellaneous: 0 },
+            breakdown: { noDisc: 0, change: 0, toolFixing: 0, power: 0, operator: 0, machineBreakdown: 0, fixProgSettings: 0, miscellaneous: 0 },
             remarks: "",
             shiftWorkingMinutes: shiftWorkingMinutesVal,
             totalWorkingMinutes,
@@ -1484,6 +1488,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       breakdown: {
         noDisc: 0,
         change: 0,
+        toolFixing: 0,
         power: 0,
         operator: 0,
         machineBreakdown: 0,
@@ -1493,6 +1498,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       breakdownPct: {
         noDiscPct: 0,
         changePct: 0,
+        toolFixingPct: 0,
         powerPct: 0,
         operatorPct: 0,
         machineBreakdownPct: 0,
@@ -1689,6 +1695,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
       const current = targetRow.breakdown || {
         noDisc: 0,
         change: 0,
+        toolFixing: 0,
         power: 0,
         operator: 0,
         machineBreakdown: 0,
@@ -1802,6 +1809,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         const currentBd = row.breakdown || {
           noDisc: 0,
           change: 0,
+          toolFixing: 0,
           power: 0,
           operator: 0,
           machineBreakdown: 0,
@@ -1959,7 +1967,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
         stdOutput: 0,
         actualOutput: 0,
         rework: 0,
-        breakdown: { noDisc: 0, change: 0, power: 0, operator: 0, machineBreakdown: 0, fixProgSettings: 0, miscellaneous: 0 },
+        breakdown: { noDisc: 0, change: 0, toolFixing: 0, power: 0, operator: 0, machineBreakdown: 0, fixProgSettings: 0, miscellaneous: 0 },
         remarks: '',
       }));
     }
@@ -2169,13 +2177,14 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   const totalRework = cleanRows.reduce((acc, r) => acc + (Number(r.rework) || 0), 0);
   const totalNoDisc = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.noDisc) || 0), 0).toFixed(2));
   const totalChange = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.change) || 0), 0).toFixed(2));
+  const totalToolFixing = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.toolFixing) || 0), 0).toFixed(2));
   const totalPower = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.power) || 0), 0).toFixed(2));
   const totalOperator = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.operator) || 0), 0).toFixed(2));
   const totalMachineBd = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.machineBreakdown) || 0), 0).toFixed(2));
   const totalFixProg = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.fixProgSettings) || 0), 0).toFixed(2));
   const totalMisc = Number(cleanRows.reduce((acc, r) => acc + (Number(r.breakdown?.miscellaneous) || 0), 0).toFixed(2));
   const grandBreakdown = Number(
-    (totalNoDisc + totalChange + totalPower + totalOperator + totalMachineBd + totalFixProg + totalMisc).toFixed(2)
+    (totalNoDisc + totalChange + totalToolFixing + totalPower + totalOperator + totalMachineBd + totalFixProg + totalMisc).toFixed(2)
   );
   const overallEfficiency = totalStd > 0 ? Math.round((totalAct / totalStd) * 100) : 0;
   const activeMachineCount = useMemo(() => {
@@ -2659,7 +2668,8 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
               >
                 <option value="power">POWER (All Machines)</option>
                 <option value="noDisc">NO/DISC (All Machines)</option>
-                <option value="change">CHANGE (All Machines)</option>
+                <option value="change">TOOL CHANGE (All Machines)</option>
+                <option value="toolFixing">TOOL FIXING (All Machines)</option>
                 <option value="operator">OPERATOR (All Machines)</option>
                 <option value="machineBreakdown">BREAK DOWN (All Machines)</option>
                 <option value="fixProgSettings">FIX/PROG SETTINGS (All Machines)</option>
@@ -2897,7 +2907,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                   RE-WORK
                 </th>
                 <th
-                  colSpan={7}
+                  colSpan={8}
                   className={`px-2 py-1.5 border-r border-rose-900 border-t-2 border-t-rose-400 text-center bg-rose-950/75 font-bold tracking-normal ${TOTAL_DOWNTIME_THEME.textDarkClass}`}
                 >
                   BREAKDOWN (MINUTES)
@@ -2920,7 +2930,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                   <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${BD_META.noDisc.dotBgClass}`} />NO/DISC</span>
                 </th>
                 <th className={`px-1.5 py-1 border-r border-slate-700 w-16 ${BD_META.change.darkHeaderTextClass}`} title="Tool change / setup time">
-                  <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${BD_META.change.dotBgClass}`} />CHANGE</span>
+                  <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${BD_META.change.dotBgClass}`} />TOOL CHANGE</span>
+                </th>
+                <th className={`px-1.5 py-1 border-r border-slate-700 w-16 ${BD_META.toolFixing.darkHeaderTextClass}`} title="Tool fixing / adjustment time">
+                  <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${BD_META.toolFixing.dotBgClass}`} />TOOL FIXING</span>
                 </th>
                 <th className={`px-1.5 py-1 border-r border-slate-700 w-16 ${BD_META.power.darkHeaderTextClass}`} title="Power interruption">
                   <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${BD_META.power.dotBgClass}`} />POWER</span>
@@ -2974,6 +2987,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                 const groupBdTotal = round2(
                   combinedTotals.noDisc +
                     combinedTotals.change +
+                    combinedTotals.toolFixing +
                     combinedTotals.power +
                     combinedTotals.operator +
                     combinedTotals.machineBreakdown +
@@ -3764,7 +3778,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                       />
                     </td>
 
-                    {/* 9. BREAKDOWN SUB-COLUMNS (NO/DISC, CHANGE, POWER, OPERATOR, BREAK DOWN, FIX/PROG, MISC) — Merged across splits when isMergedGroup */}
+                    {/* 9. BREAKDOWN SUB-COLUMNS (NO/DISC, TOOL CHANGE, TOOL FIXING, POWER, OPERATOR, BREAK DOWN, FIX/PROG, MISC) — Merged across splits when isMergedGroup */}
                     {(!isMergedGroup || splitIndex === 0) &&
                       BD_KEYS.map((bdKey) => {
                         const val = isMergedGroup
@@ -4094,6 +4108,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                 <td className={`px-1 py-3 border-r border-slate-800 text-center font-mono ${BD_META.change.darkFooterTextClass}`}>
                   {totalChange}m
                   {renderFooterPct(totalChange)}
+                </td>
+                <td className={`px-1 py-3 border-r border-slate-800 text-center font-mono ${BD_META.toolFixing.darkFooterTextClass}`}>
+                  {totalToolFixing}m
+                  {renderFooterPct(totalToolFixing)}
                 </td>
                 <td className={`px-1 py-3 border-r border-slate-800 text-center font-mono ${BD_META.power.darkFooterTextClass}`}>
                   {totalPower}m

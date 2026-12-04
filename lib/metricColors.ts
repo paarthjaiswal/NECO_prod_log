@@ -7,6 +7,7 @@ import {
 export type DtCategoryKey =
   | "bdNoDisc"
   | "bdChange"
+  | "bdToolFixing"
   | "bdPower"
   | "bdOperator"
   | "bdMachine"
@@ -61,6 +62,21 @@ export const DT_CATEGORY_COLORS: Record<DtCategoryKey, DtCategoryColorToken> = {
     excelHeaderHex: DOWNTIME_PALETTE.change.excelHeaderHex,
     excelFillHex: DOWNTIME_PALETTE.change.excelCellBgHex,
     excelTextHex: DOWNTIME_PALETTE.change.excelCellTextHex,
+  },
+  bdToolFixing: {
+    key: "bdToolFixing",
+    breakdownKey: "toolFixing",
+    label: DOWNTIME_PALETTE.toolFixing.shortLabel,
+    shortLabel: DOWNTIME_PALETTE.toolFixing.shortLabel,
+    headerClass: "bg-fuchsia-700 text-white",
+    cellTintClass: "bg-fuchsia-200/65 text-fuchsia-950 font-semibold",
+    ringClass: "ring-1 ring-inset ring-fuchsia-400 font-bold",
+    badgeClass: DOWNTIME_PALETTE.toolFixing.pillClass,
+    barClass: DOWNTIME_PALETTE.toolFixing.barBgClass,
+    dotClass: DOWNTIME_PALETTE.toolFixing.dotBgClass,
+    excelHeaderHex: DOWNTIME_PALETTE.toolFixing.excelHeaderHex,
+    excelFillHex: DOWNTIME_PALETTE.toolFixing.excelCellBgHex,
+    excelTextHex: DOWNTIME_PALETTE.toolFixing.excelCellTextHex,
   },
   bdPower: {
     key: "bdPower",
@@ -142,6 +158,7 @@ export const DT_CATEGORY_COLORS: Record<DtCategoryKey, DtCategoryColorToken> = {
 export const DT_CATEGORY_LIST: ReadonlyArray<DtCategoryColorToken> = [
   DT_CATEGORY_COLORS.bdNoDisc,
   DT_CATEGORY_COLORS.bdChange,
+  DT_CATEGORY_COLORS.bdToolFixing,
   DT_CATEGORY_COLORS.bdPower,
   DT_CATEGORY_COLORS.bdOperator,
   DT_CATEGORY_COLORS.bdMachine,
@@ -152,6 +169,7 @@ export const DT_CATEGORY_LIST: ReadonlyArray<DtCategoryColorToken> = [
 const BD_TO_DT_KEY: Record<BreakdownKey, DtCategoryKey> = {
   noDisc: "bdNoDisc",
   change: "bdChange",
+  toolFixing: "bdToolFixing",
   power: "bdPower",
   operator: "bdOperator",
   machineBreakdown: "bdMachine",
@@ -176,6 +194,8 @@ export function getDtCategoryColor(
   }
   return null;
 }
+
+export const getDtColorByLabel = getDtCategoryColor;
 
 export interface OeeMetricColorToken {
   key: OeeMetricKey;

@@ -99,6 +99,7 @@ type MachineSortKey =
   | "bdPct"
   | "bdNoDisc"
   | "bdChange"
+  | "bdToolFixing"
   | "bdPower"
   | "bdOperator"
   | "bdMachine"
@@ -111,6 +112,7 @@ const MACHINE_DT_CATEGORIES: ReadonlyArray<{
 }> = [
   { key: "bdNoDisc", label: DT_CATEGORY_COLORS.bdNoDisc.shortLabel },
   { key: "bdChange", label: DT_CATEGORY_COLORS.bdChange.shortLabel },
+  { key: "bdToolFixing", label: DT_CATEGORY_COLORS.bdToolFixing.shortLabel },
   { key: "bdPower", label: DT_CATEGORY_COLORS.bdPower.shortLabel },
   { key: "bdOperator", label: DT_CATEGORY_COLORS.bdOperator.shortLabel },
   { key: "bdMachine", label: DT_CATEGORY_COLORS.bdMachine.shortLabel },
@@ -820,6 +822,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       } else if (machineSortKey === "bdPct") diff = a.breakdowns.bdPct - b.breakdowns.bdPct;
       else if (machineSortKey === "bdNoDisc") diff = a.breakdowns.bdNoDisc - b.breakdowns.bdNoDisc;
       else if (machineSortKey === "bdChange") diff = a.breakdowns.bdChange - b.breakdowns.bdChange;
+      else if (machineSortKey === "bdToolFixing") diff = a.breakdowns.bdToolFixing - b.breakdowns.bdToolFixing;
       else if (machineSortKey === "bdPower") diff = a.breakdowns.bdPower - b.breakdowns.bdPower;
       else if (machineSortKey === "bdOperator") diff = a.breakdowns.bdOperator - b.breakdowns.bdOperator;
       else if (machineSortKey === "bdMachine") diff = a.breakdowns.bdMachine - b.breakdowns.bdMachine;
@@ -1974,13 +1977,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         </div>
       </div>
 
-      {/* 7-CATEGORY DOWNTIME STRIP */}
+      {/* 8-CATEGORY DOWNTIME STRIP */}
       <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
               <span className={`w-2 h-2 rounded-full ${TOTAL_DOWNTIME_THEME.dotBgClass}`} />
-              <span>7 Breakdown Categories:</span>
+              <span>8 Breakdown Categories:</span>
             </span>
             <span className="text-slate-500 text-[11px]">
               Total Downtime: <strong className={`font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>{overallMetrics.downtimeMinutes} mins</strong>
@@ -2028,7 +2031,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         )}
 
         {/* Breakdown category chips */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2 pt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 pt-1">
           {BD_KEYS.map((k) => {
             const theme = DOWNTIME_PALETTE[k];
             const val = overallMetrics.breakdownTotals[k];
@@ -4000,7 +4003,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {groupedMachineMatrix.length === 0 ? (
                       <tr>
-                        <td colSpan={13} className="px-3 py-8 text-center text-slate-500 font-sans italic">
+                        <td colSpan={14} className="px-3 py-8 text-center text-slate-500 font-sans italic">
                           No machine logs found for current filters.
                         </td>
                       </tr>
