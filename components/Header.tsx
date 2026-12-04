@@ -1,5 +1,7 @@
 "use client";
 import React, { useState, useRef } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   TableProperties,
   Monitor,
@@ -18,10 +20,11 @@ import { ActiveTab, ShiftType, ShiftLockInfo } from '@/types';
 import { SHIFTS } from '@/data/initialData';
 import { logoutUnitHead } from '@/actions/authActions';
 import { useFeedback } from '@/context/FeedbackContext';
+import { ROUTES, withShiftParams } from '@/lib/routes';
 
 interface HeaderProps {
-  activeTab: ActiveTab;
-  setActiveTab: (tab: ActiveTab) => void;
+  activeTab?: ActiveTab;
+  setActiveTab?: (tab: ActiveTab) => void;
   selectedDate: string;
   setSelectedDate: (date: string) => void;
   selectedShift: ShiftType;
@@ -42,7 +45,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
-  setActiveTab,
+  setActiveTab: _setActiveTab,
   selectedDate,
   setSelectedDate,
   selectedShift,
@@ -60,6 +63,22 @@ export const Header: React.FC<HeaderProps> = ({
   isShiftLocked = false,
   shiftLock,
 }) => {
+  void _setActiveTab;
+  const pathname = usePathname();
+  const resolvedActiveTab: ActiveTab = pathname?.startsWith('/machines')
+    ? 'kiosk'
+    : pathname?.startsWith('/analytics')
+      ? 'analytics'
+      : pathname?.startsWith('/master-data')
+        ? 'settings'
+        : pathname?.startsWith('/daily-sheet')
+          ? 'sheet'
+          : activeTab || 'sheet';
+  const shiftQueryParams = {
+    date: selectedDate,
+    shift: selectedShift,
+    line: selectedLine,
+  };
   const availableShifts = shifts && shifts.length > 0 ? shifts : (SHIFTS as ShiftType[]);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const { runWithFeedback } = useFeedback();
@@ -140,54 +159,58 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Zone 2: Navigation Tabs (Centered on mobile row 2 with tight pill sizing matching PC) */}
           <div className="order-3 lg:order-2 w-full lg:w-auto flex justify-center">
             <nav className="w-fit max-w-full flex flex-wrap items-center justify-center gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
-              <button
-                onClick={() => setActiveTab('sheet')}
+              <Link
+                href={withShiftParams(ROUTES.DAILY_SHEET, shiftQueryParams)}
+                prefetch={true}
                 className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  activeTab === 'sheet'
+                  resolvedActiveTab === 'sheet'
                     ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
                     : 'text-slate-300 hover:text-white hover:bg-slate-900'
                 }`}
               >
                 <TableProperties className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Daily Shift Sheet</span>
-              </button>
+              </Link>
 
-              <button
-                onClick={() => setActiveTab('kiosk')}
+              <Link
+                href={withShiftParams(ROUTES.MACHINES, shiftQueryParams)}
+                prefetch={true}
                 className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  activeTab === 'kiosk'
+                  resolvedActiveTab === 'kiosk'
                     ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
                     : 'text-slate-300 hover:text-white hover:bg-slate-900'
                 }`}
               >
                 <Monitor className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Machines</span>
-              </button>
+              </Link>
 
-              <button
-                onClick={() => setActiveTab('analytics')}
+              <Link
+                href={ROUTES.ANALYTICS_TAB('product')}
+                prefetch={true}
                 className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  activeTab === 'analytics'
+                  resolvedActiveTab === 'analytics'
                     ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
                     : 'text-slate-300 hover:text-white hover:bg-slate-900'
                 }`}
               >
                 <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Analytics & Power BI</span>
-              </button>
+              </Link>
 
               {/* Master Data Tab: Open for all users (destructive actions restricted inside) */}
-              <button
-                onClick={() => setActiveTab('settings')}
+              <Link
+                href={ROUTES.MASTER_DATA_TAB('machines')}
+                prefetch={true}
                 className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  activeTab === 'settings'
+                  resolvedActiveTab === 'settings'
                     ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
                     : 'text-slate-300 hover:text-white hover:bg-slate-900'
                 }`}
               >
                 <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Master Data</span>
-              </button>
+              </Link>
             </nav>
           </div>
 
@@ -235,7 +258,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Secondary Context Control Bar (Shown on Sheet & Kiosk views) */}
-      {(activeTab === 'sheet' || activeTab === 'kiosk') && (
+      {(resolvedActiveTab === 'sheet' || resolvedActiveTab === 'kiosk') && (
         <div className="bg-slate-950 border-t border-slate-800/80 py-2 w-full px-2 sm:px-3">
           <div className="w-full flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs">
             <div className="flex items-center gap-2 sm:gap-3 lg:gap-4 flex-wrap w-full lg:w-auto">

@@ -1,5 +1,7 @@
 "use client";
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Clock,
   Download,
@@ -25,8 +27,6 @@ import {
   MasterDataState,
   ShiftType,
   OpenMachineParams,
-  ShiftItemProductionRow,
-  ShiftLineInchargeRecord,
 } from "@/types";
 import {
   exportHistoricalToCSV,
@@ -36,16 +36,8 @@ import {
   exportDailySheetViewExcel,
 } from "@/services/excelExport";
 import { buildCanonicalItemKey } from "@/services/storageService";
-import {
-  getAnalyticsLogs,
-  getAnalyticsItemProduction,
-  getAnalyticsShiftLineIncharges,
-} from "@/actions/shiftActions";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
-  enrichShiftLogs,
-  buildShiftLineInchargeKey,
-  buildShiftLineInchargeLookup,
   calculateOeeMetrics,
   buildProductLineMachineMatrix,
   groupByLine,
@@ -59,12 +51,20 @@ import {
   EnrichedAnalyticsRow,
   OeeMetrics,
   ProductMatrixItem,
-  MachineGroupByMode,
   MachineRollupItem,
 } from "@/services/analyticsEngine";
-import { MachineAnalyticsView } from "./MachineAnalyticsView";
+import { buildShiftLineInchargeKey } from "@/services/analyticsEngine";
 import { ShiftSheetPreviewModal } from "./ShiftSheetPreviewModal";
 import { ShiftSheetReadOnlyContent } from "./ShiftSheetReadOnlyContent";
+import {
+  AnalyticsTabKey,
+  ROUTES,
+  withAnalyticsParams,
+} from "@/lib/routes";
+import {
+  useAnalyticsState,
+  MachineSortKey,
+} from "./AnalyticsStateContext";
 import {
   BD_KEYS,
   DOWNTIME_PALETTE,
@@ -78,34 +78,17 @@ import {
 } from "@/lib/metricColors";
 
 interface AnalyticsPreviewProps {
-  rows: MachineShiftRow[];
-  selectedDate: string;
-  selectedShift: ShiftType;
-  selectedLine: string;
+  rows?: MachineShiftRow[];
+  selectedDate?: string;
+  selectedShift?: ShiftType;
+  selectedLine?: string;
   masterData?: MasterDataState;
+  activeTab?: AnalyticsTabKey;
   onOpenMachine?: (params: OpenMachineParams) => void;
   onOpenShiftSheet?: (date: string, shift: string, line?: string) => void;
 }
 
 type TabType = "product" | "line" | "shift" | "period" | "machine" | "daily_sheet";
-type PresetKey = "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "single" | "custom";
-type MachineSortKey =
-  | "oee"
-  | "productivity"
-  | "actual"
-  | "downtime"
-  | "name"
-  | "totalBd"
-  | "bdPct"
-  | "bdNoDisc"
-  | "bdChange"
-  | "bdToolFixing"
-  | "bdPower"
-  | "bdOperator"
-  | "bdMachine"
-  | "bdFixProg"
-  | "bdRework"
-  | "bdMisc";
 
 const MACHINE_DT_CATEGORIES: ReadonlyArray<{
   key: DtCategoryKey;
@@ -212,316 +195,113 @@ function compareShiftsCanonicallyLocal(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-function getLocalDateString(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function computePresetDates(refDate?: string): Record<
-  "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth",
-  { from: string; to: string }
-> {
-  const now = refDate ? new Date(refDate + "T00:00:00") : new Date();
-  const todayStr = getLocalDateString(now);
-
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = getLocalDateString(yesterday);
-
-  // This Week (Monday to today)
-  const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0
-  const thisWeekMon = new Date(now);
-  thisWeekMon.setDate(now.getDate() - dayOfWeek);
-  const thisWeekStr = getLocalDateString(thisWeekMon);
-
-  // Last Week (Monday to Sunday of last week)
-  const lastWeekMon = new Date(thisWeekMon);
-  lastWeekMon.setDate(thisWeekMon.getDate() - 7);
-  const lastWeekSun = new Date(thisWeekMon);
-  lastWeekSun.setDate(thisWeekMon.getDate() - 1);
-
-  // This Month (1st of month to today)
-  const thisMonth1st = new Date(now.getFullYear(), now.getMonth(), 1);
-  const thisMonthStr = getLocalDateString(thisMonth1st);
-
-  return {
-    today: { from: todayStr, to: todayStr },
-    yesterday: { from: yesterdayStr, to: yesterdayStr },
-    thisWeek: { from: thisWeekStr, to: todayStr },
-    lastWeek: { from: getLocalDateString(lastWeekMon), to: getLocalDateString(lastWeekSun) },
-    thisMonth: { from: thisMonthStr, to: todayStr },
-  };
-}
-
 export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
-  rows,
-  selectedDate,
   masterData,
-  onOpenMachine,
+  activeTab: activeTabProp = "product",
   onOpenShiftSheet,
 }) => {
-  const { runWithFeedback, cancelLoadingKey, notifySuccess, notifyError } = useFeedback();
+  const router = useRouter();
+  const { notifySuccess, notifyError } = useFeedback();
+  const {
+    activePreset,
+    setActivePreset,
+    fromDate,
+    toDate,
+    customFromInput,
+    setCustomFromInput,
+    customToInput,
+    setCustomToInput,
+    historicalItemProduction,
+    historicalIncharges,
+    inchargeLookupMap,
+    enrichedAllRows,
+    handleSelectPreset,
+    handleSelectSingleDateMode,
+    handleSingleDateValueChange,
+    handleSelectCustomRangeMode,
+    handleApplyCustomDates,
+    filterProduct,
+    setFilterProduct,
+    filterLine,
+    setFilterLine,
+    filterShift,
+    setFilterShift,
+    filterMachine,
+    setFilterMachine,
+    filterOperator,
+    setFilterOperator,
+    filterIncharge,
+    setFilterIncharge,
+    includeTempMachines,
+    setIncludeTempMachines,
+    tempOnly,
+    setTempOnly,
+    splitRunsOnly,
+    setSplitRunsOnly,
+    otOnly,
+    setOtOnly,
+    handleResetFilters,
+    periodGranularity,
+    setPeriodGranularity,
+    productSearch,
+    setProductSearch,
+    productMatrixView,
+    setProductMatrixView,
+    machineMatrixView,
+    setMachineMatrixView,
+    machineSortKey,
+    setMachineSortKey,
+    machineSortOrder,
+    setMachineSortOrder,
+    machineGroupBy,
+    setMachineGroupBy,
+    expandedProducts,
+    setExpandedProducts,
+    expandedTrendDates,
+    setExpandedTrendDates,
+    expandedShiftKeys,
+    setExpandedShiftKeys,
+  } = useAnalyticsState();
 
-  // --------------------------------------------------------------------------
-  // DATE RANGE CONTROLS & STATE
-  // --------------------------------------------------------------------------
-  const initialPresets = useMemo(() => computePresetDates(selectedDate), [selectedDate]);
-  const [activePreset, setActivePreset] = useState<PresetKey>("thisWeek");
-  const [fromDate, setFromDate] = useState<string>(initialPresets.thisWeek.from);
-  const [toDate, setToDate] = useState<string>(initialPresets.thisWeek.to);
-  const [customFromInput, setCustomFromInput] = useState<string>(initialPresets.thisWeek.from);
-  const [customToInput, setCustomToInput] = useState<string>(initialPresets.thisWeek.to);
-
-  // Data loaded from Supabase
-  const [historicalLogs, setHistoricalLogs] = useState<MachineShiftRow[]>([]);
-  const [historicalItemProduction, setHistoricalItemProduction] = useState<ShiftItemProductionRow[]>([]);
-  const [historicalIncharges, setHistoricalIncharges] = useState<ShiftLineInchargeRecord[]>([]);
-
-  // --------------------------------------------------------------------------
-  // MACHINE DRILLDOWN STATE & URL SYNC
-  // --------------------------------------------------------------------------
-  const [selectedAnalyticsMachineId, setSelectedAnalyticsMachineId] = useState<string | null>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        return new URLSearchParams(window.location.search).get("analyticsMachineId") || null;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  });
-
-  const updateAnalyticsMachineUrl = useCallback((machineId: string | null) => {
-    if (typeof window === "undefined") return;
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      if (machineId) {
-        searchParams.set("analyticsMachineId", machineId);
-      } else {
-        searchParams.delete("analyticsMachineId");
-      }
-      const queryStr = searchParams.toString();
-      const newUrl = queryStr ? `${window.location.pathname}?${queryStr}` : window.location.pathname;
-      window.history.replaceState(null, "", newUrl);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const activeTab: TabType =
+    activeTabProp === "daily-sheet" ? "daily_sheet" : activeTabProp;
 
   const handleSelectAnalyticsMachine = useCallback(
     (machineId: string | null) => {
-      setSelectedAnalyticsMachineId(machineId);
-      updateAnalyticsMachineUrl(machineId);
+      if (machineId) {
+        router.push(
+          withAnalyticsParams(ROUTES.ANALYTICS_MACHINE_DETAIL(machineId), {
+            preset: activePreset,
+            from: fromDate,
+            to: toDate,
+            productView: productMatrixView,
+            machineView: machineMatrixView,
+            groupBy: machineGroupBy,
+          })
+        );
+      } else {
+        router.push(
+          withAnalyticsParams(ROUTES.ANALYTICS_TAB("machine"), {
+            preset: activePreset,
+            from: fromDate,
+            to: toDate,
+            productView: productMatrixView,
+            machineView: machineMatrixView,
+            groupBy: machineGroupBy,
+          })
+        );
+      }
     },
-    [updateAnalyticsMachineUrl]
+    [
+      router,
+      activePreset,
+      fromDate,
+      toDate,
+      productMatrixView,
+      machineMatrixView,
+      machineGroupBy,
+    ]
   );
-
-  // Sync state if URL changes externally (e.g. browser back/forward, tab click reset)
-  useEffect(() => {
-    const handlePopState = () => {
-      try {
-        const id = new URLSearchParams(window.location.search).get("analyticsMachineId");
-        setSelectedAnalyticsMachineId(id);
-      } catch {
-        // ignore
-      }
-    };
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
-
-  const handleDateRangeChange = useCallback(
-    (from: string, to: string, preset?: string) => {
-      const presetKey =
-        preset &&
-        (["today", "yesterday", "thisWeek", "lastWeek", "thisMonth", "single", "custom"] as const).includes(
-          preset as PresetKey
-        )
-          ? (preset as PresetKey)
-          : "custom";
-
-      let resolvedFrom = from;
-      let resolvedTo = to;
-      if (
-        (!resolvedFrom || !resolvedTo) &&
-        (presetKey === "today" ||
-          presetKey === "yesterday" ||
-          presetKey === "thisWeek" ||
-          presetKey === "lastWeek" ||
-          presetKey === "thisMonth")
-      ) {
-        resolvedFrom = initialPresets[presetKey].from;
-        resolvedTo = initialPresets[presetKey].to;
-      }
-
-      if (!resolvedFrom || !resolvedTo) {
-        return;
-      }
-
-      setFromDate(resolvedFrom);
-      setToDate(resolvedTo);
-      setCustomFromInput(resolvedFrom);
-      setCustomToInput(resolvedTo);
-      setActivePreset(presetKey);
-    },
-    [initialPresets]
-  );
-
-  const lastFetchedRangeRef = useRef<string>("");
-  const fetchIdRef = useRef<number>(0);
-  const isMountedRef = useRef<boolean>(true);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      fetchIdRef.current += 1;
-      lastFetchedRangeRef.current = "";
-      cancelLoadingKey("analytics-fetch");
-    };
-  }, [cancelLoadingKey]);
-
-  const fetchRange = useCallback(
-    async (from: string, to: string) => {
-      if (!from || !to) {
-        return;
-      }
-      const rangeKey = `${from}_to_${to}`;
-      if (lastFetchedRangeRef.current === rangeKey) {
-        return;
-      }
-      lastFetchedRangeRef.current = rangeKey;
-      const currentFetchId = ++fetchIdRef.current;
-
-      await runWithFeedback(
-        async () => {
-          try {
-            const [logsData, itemProdData, inchargeData] = await Promise.all([
-              getAnalyticsLogs(from, to),
-              getAnalyticsItemProduction(from, to),
-              getAnalyticsShiftLineIncharges(from, to),
-            ]);
-            if (!isMountedRef.current || currentFetchId !== fetchIdRef.current) {
-              return logsData;
-            }
-            setHistoricalLogs(logsData || []);
-            setHistoricalItemProduction(itemProdData || []);
-            setHistoricalIncharges(inchargeData || []);
-            return logsData;
-          } catch (err) {
-            if (currentFetchId === fetchIdRef.current) {
-              lastFetchedRangeRef.current = "";
-            }
-            throw err;
-          }
-        },
-        {
-          loadingMessage: "Loading analytics data...",
-          errorTitle: "Analytics Fetch Failed",
-          taskKey: "analytics-fetch",
-        }
-      );
-    },
-    [runWithFeedback]
-  );
-
-  // Fetch on mount or when fromDate/toDate changes through preset or explicit Apply
-  useEffect(() => {
-    fetchRange(fromDate, toDate);
-  }, [fetchRange, fromDate, toDate]);
-
-  const handleSelectPreset = (key: "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth") => {
-    const dates = initialPresets[key];
-    setActivePreset(key);
-    setFromDate(dates.from);
-    setToDate(dates.to);
-    setCustomFromInput(dates.from);
-    setCustomToInput(dates.to);
-  };
-
-  const handleSelectSingleDateMode = () => {
-    const targetDate = toDate || fromDate || initialPresets.today.from;
-    setActivePreset("single");
-    setFromDate(targetDate);
-    setToDate(targetDate);
-    setCustomFromInput(targetDate);
-    setCustomToInput(targetDate);
-  };
-
-  const handleSingleDateValueChange = (nextDate: string) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
-    setActivePreset("single");
-    setFromDate(nextDate);
-    setToDate(nextDate);
-    setCustomFromInput(nextDate);
-    setCustomToInput(nextDate);
-  };
-
-  const handleSelectCustomRangeMode = () => {
-    const fallback = fromDate || toDate || initialPresets.today.from;
-    const nextFrom = fromDate || fallback;
-    const nextTo = toDate || fallback;
-    setCustomFromInput(nextFrom);
-    setCustomToInput(nextTo);
-    setActivePreset("custom");
-  };
-
-  const handleApplyCustomDates = () => {
-    const nextFrom = customFromInput || fromDate || initialPresets.today.from;
-    const nextTo = customToInput || toDate || nextFrom;
-    setActivePreset("custom");
-    if (nextFrom === fromDate && nextTo === toDate) {
-      lastFetchedRangeRef.current = "";
-      fetchRange(nextFrom, nextTo);
-    } else {
-      setFromDate(nextFrom);
-      setToDate(nextTo);
-    }
-  };
-
-  // --------------------------------------------------------------------------
-  // MERGE HISTORICAL LOGS WITH LIVE SHIFT ROWS
-  // --------------------------------------------------------------------------
-  const mergedLogs = useMemo(() => {
-    const map = new Map<string, MachineShiftRow>();
-    historicalLogs.forEach((log) => {
-      const key = log.id || `${log.date}_${log.shift}_${log.line}_${log.machineId}_${log.runNo || 1}`;
-      map.set(key, log);
-    });
-    // Live current shift sheet rows take precedence
-    rows.forEach((row) => {
-      const key = row.id || `${row.date}_${row.shift}_${row.line}_${row.machineId}_${row.runNo || 1}`;
-      map.set(key, row);
-    });
-    return Array.from(map.values());
-  }, [historicalLogs, rows]);
-
-  const inchargeLookupMap = useMemo(
-    () => buildShiftLineInchargeLookup(historicalIncharges),
-    [historicalIncharges]
-  );
-
-  // Feed through pure calculation engine to allocate planned minutes without double counting
-  const enrichedAllRows = useMemo(() => {
-    return enrichShiftLogs(mergedLogs, inchargeLookupMap);
-  }, [mergedLogs, inchargeLookupMap]);
-
-  // --------------------------------------------------------------------------
-  // INSTANT CLIENT-SIDE FACET FILTERS (Zero DB refetch)
-  // --------------------------------------------------------------------------
-  const [filterProduct, setFilterProduct] = useState<string>("all");
-  const [filterLine, setFilterLine] = useState<string>("all");
-  const [filterShift, setFilterShift] = useState<string>("all");
-  const [filterMachine, setFilterMachine] = useState<string>("all");
-  const [filterOperator, setFilterOperator] = useState<string>("all");
-  const [filterIncharge, setFilterIncharge] = useState<string>("all");
-
-  const [includeTempMachines, setIncludeTempMachines] = useState<boolean>(true);
-  const [tempOnly, setTempOnly] = useState<boolean>(false);
-  const [splitRunsOnly, setSplitRunsOnly] = useState<boolean>(false);
-  const [otOnly, setOtOnly] = useState<boolean>(false);
 
   // Available facet options derived from data
   const availableFacets = useMemo(() => {
@@ -591,19 +371,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     tempOnly ||
     splitRunsOnly ||
     otOnly;
-
-  const handleResetFilters = () => {
-    setFilterProduct("all");
-    setFilterLine("all");
-    setFilterShift("all");
-    setFilterMachine("all");
-    setFilterOperator("all");
-    setFilterIncharge("all");
-    setIncludeTempMachines(true);
-    setTempOnly(false);
-    setSplitRunsOnly(false);
-    setOtOnly(false);
-  };
 
   // Filtered rows for analytics calculations
   const filteredRows: EnrichedAnalyticsRow[] = useMemo(() => {
@@ -698,17 +465,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   }, [filteredRows]);
 
   // --------------------------------------------------------------------------
-  // WORKSPACE TABS & ROLLUPS
+  // WORKSPACE TABS & ROLLUPS (State hosted in AnalyticsStateContext)
   // --------------------------------------------------------------------------
-  const [activeTab, setActiveTab] = useState<TabType>("product");
-  const [periodGranularity, setPeriodGranularity] = useState<"day" | "week">("day");
-  const [productSearch, setProductSearch] = useState<string>("");
-  const [productMatrixView, setProductMatrixView] = useState<"category" | "line_machine" | "operation">("category");
-  const [expandedProducts, setExpandedProducts] = useState<Set<string>>(new Set());
-
-  const [machineMatrixView, setMachineMatrixView] = useState<"oee" | "dt">("oee");
-  const [machineSortKey, setMachineSortKey] = useState<MachineSortKey>("oee");
-  const [machineSortOrder, setMachineSortOrder] = useState<"asc" | "desc">("desc");
 
   // Tab 1: Product Matrix
   const productMatrix = useMemo(() => {
@@ -737,9 +495,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     return groupByShift(filteredRows, filteredShiftItemTotals);
   }, [filteredRows, filteredShiftItemTotals]);
 
-  const [expandedTrendDates, setExpandedTrendDates] = useState<Set<string>>(new Set());
-  const [expandedShiftKeys, setExpandedShiftKeys] = useState<Set<string>>(new Set());
-  const [machineGroupBy, setMachineGroupBy] = useState<MachineGroupByMode>("none");
   const [shiftSheetModal, setShiftSheetModal] = useState<{
     date: string;
     shift: string;
@@ -776,7 +531,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       const onlyKey = periodRollups[0].periodKey;
       setExpandedTrendDates((prev) => (prev.has(onlyKey) ? prev : new Set([onlyKey])));
     }
-  }, [activePreset, periodGranularity, periodRollups]);
+  }, [activePreset, periodGranularity, periodRollups, setExpandedTrendDates]);
 
   const toggleExpandTrendDate = (dateKey: string) => {
     setExpandedTrendDates((prev) => {
@@ -848,7 +603,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         setMachineSortOrder(key === "name" ? "asc" : "desc");
       }
     },
-    [machineSortKey]
+    [machineSortKey, setMachineSortKey, setMachineSortOrder]
   );
 
   // Tab 5: Machine Rollups (Flat + Grouped)
@@ -1415,33 +1170,6 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     if (oee >= 65) return "bg-amber-100 text-amber-800 border-amber-300";
     return "bg-rose-100 text-rose-800 border-rose-300";
   };
-
-  if (selectedAnalyticsMachineId) {
-    return (
-      <div className="w-full space-y-4 pb-12">
-        <MachineAnalyticsView
-          machineId={selectedAnalyticsMachineId}
-          onSelectMachine={handleSelectAnalyticsMachine}
-          onBackToAnalytics={() => handleSelectAnalyticsMachine(null)}
-          onOpenShiftEntry={onOpenMachine}
-          enrichedRows={enrichedAllRows}
-          masterData={
-            masterData || {
-              lines: [],
-              machines: [],
-              items: [],
-              operators: [],
-              cycleTimes: [],
-            }
-          }
-          fromDate={fromDate}
-          toDate={toDate}
-          activePreset={activePreset}
-          onDateRangeChange={handleDateRangeChange}
-        />
-      </div>
-    );
-  }
 
   return (
     <div className="w-full space-y-4 pb-12">
@@ -2057,20 +1785,27 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         {/* Tab Navigation Header */}
         <div className="flex border-b border-slate-200 bg-slate-50 overflow-x-auto">
           {[
-            { id: "product", label: "By Product (Lines & Machines)", icon: Package },
-            { id: "line", label: "By Line", icon: Layers },
-            { id: "shift", label: "By Shift", icon: Clock },
-            { id: "period", label: "By Day / Week", icon: Calendar },
-            { id: "machine", label: "By Machine", icon: Cpu },
-            { id: "daily_sheet", label: "Daily Sheet", icon: FileText },
+            { id: "product", slug: "product" as AnalyticsTabKey, label: "By Product (Lines & Machines)", icon: Package },
+            { id: "line", slug: "line" as AnalyticsTabKey, label: "By Line", icon: Layers },
+            { id: "shift", slug: "shift" as AnalyticsTabKey, label: "By Shift", icon: Clock },
+            { id: "period", slug: "period" as AnalyticsTabKey, label: "By Day / Week", icon: Calendar },
+            { id: "machine", slug: "machine" as AnalyticsTabKey, label: "By Machine", icon: Cpu },
+            { id: "daily_sheet", slug: "daily-sheet" as AnalyticsTabKey, label: "Daily Sheet", icon: FileText },
           ].map((t) => {
             const Icon = t.icon;
             const isActive = activeTab === t.id;
             return (
-              <button
+              <Link
                 key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id as TabType)}
+                href={withAnalyticsParams(ROUTES.ANALYTICS_TAB(t.slug), {
+                  preset: activePreset,
+                  from: fromDate,
+                  to: toDate,
+                  productView: productMatrixView,
+                  machineView: machineMatrixView,
+                  groupBy: machineGroupBy,
+                })}
+                prefetch={true}
                 className={`px-4 py-2.5 text-xs font-bold flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer transition-colors ${
                   isActive
                     ? "border-slate-900 text-slate-900 bg-white"
@@ -2079,7 +1814,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               >
                 <Icon className={`w-3.5 h-3.5 ${isActive ? "text-blue-600" : "text-slate-400"}`} />
                 <span>{t.label}</span>
-              </button>
+              </Link>
             );
           })}
         </div>

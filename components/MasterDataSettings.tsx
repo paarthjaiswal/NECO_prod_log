@@ -1,5 +1,7 @@
 "use client";
 import React, { useState, useMemo, useEffect } from "react";
+import Link from "next/link";
+import { ROUTES, MasterDataSectionKey } from "@/lib/routes";
 import {
   Sliders,
   Plus,
@@ -56,6 +58,7 @@ import { useFeedback } from "@/context/FeedbackContext";
 
 interface MasterDataSettingsProps {
   masterData: MasterDataState;
+  activeSection?: MasterDataSectionKey;
   onRefreshMasterData: () => Promise<void> | void;
   onResetAllDemoData?: () => void;
   isAdmin?: boolean;
@@ -76,6 +79,7 @@ interface MasterDataSettingsProps {
 
 export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
   masterData,
+  activeSection,
   onRefreshMasterData,
   onResetAllDemoData,
   isAdmin = false,
@@ -99,9 +103,18 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
           { id: "line_3", name: "Line 3", description: "Heavy SPM" },
         ];
 
-  const [subTab, setSubTab] = useState<
-    "machines" | "operators" | "incharges" | "items" | "cycle_times" | "lines_shifts"
-  >("machines");
+  const subTab:
+    | "machines"
+    | "operators"
+    | "incharges"
+    | "items"
+    | "cycle_times"
+    | "lines_shifts" =
+    activeSection === "cycle-times"
+      ? "cycle_times"
+      : activeSection === "lines-shifts"
+        ? "lines_shifts"
+        : activeSection || "machines";
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { runWithFeedback } = useFeedback();
@@ -1026,8 +1039,9 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
 
       {/* Sub Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
-        <button
-          onClick={() => setSubTab("machines")}
+        <Link
+          href={ROUTES.MASTER_DATA_TAB("machines")}
+          prefetch={true}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "machines"
               ? "bg-slate-900 text-white"
@@ -1036,10 +1050,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         >
           <Factory className="w-3.5 h-3.5" />
           <span>Machines Directory ({machines.length})</span>
-        </button>
+        </Link>
 
-        <button
-          onClick={() => setSubTab("operators")}
+        <Link
+          href={ROUTES.MASTER_DATA_TAB("operators")}
+          prefetch={true}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "operators"
               ? "bg-slate-900 text-white"
@@ -1048,10 +1063,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         >
           <User className="w-3.5 h-3.5" />
           <span>Shift Operators ({operators.length})</span>
-        </button>
+        </Link>
 
-        <button
-          onClick={() => setSubTab("incharges")}
+        <Link
+          href={ROUTES.MASTER_DATA_TAB("incharges")}
+          prefetch={true}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "incharges"
               ? "bg-slate-900 text-white"
@@ -1060,10 +1076,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         >
           <UserCheck className="w-3.5 h-3.5" />
           <span>Shift / Line Incharges ({shiftIncharges.length})</span>
-        </button>
+        </Link>
 
-        <button
-          onClick={() => setSubTab("items")}
+        <Link
+          href={ROUTES.MASTER_DATA_TAB("items")}
+          prefetch={true}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "items"
               ? "bg-slate-900 text-white"
@@ -1072,10 +1089,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         >
           <Package className="w-3.5 h-3.5" />
           <span>Components & Operations ({items.length})</span>
-        </button>
+        </Link>
 
-        <button
-          onClick={() => setSubTab("cycle_times")}
+        <Link
+          href={ROUTES.MASTER_DATA_TAB("cycle-times")}
+          prefetch={true}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "cycle_times"
               ? "bg-slate-900 text-white"
@@ -1084,10 +1102,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         >
           <Timer className="w-3.5 h-3.5" />
           <span>Machine × Item Cycle Times ({(masterData.cycleTimes ?? []).length})</span>
-        </button>
+        </Link>
 
-        <button
-          onClick={() => setSubTab("lines_shifts")}
+        <Link
+          href={ROUTES.MASTER_DATA_TAB("lines-shifts")}
+          prefetch={true}
           className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
             subTab === "lines_shifts"
               ? "bg-slate-900 text-white"
@@ -1096,7 +1115,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         >
           <Layers className="w-3.5 h-3.5" />
           <span>Lines, Shifts & Working Time</span>
-        </button>
+        </Link>
       </div>
 
       {/* SUB-TAB 1: MACHINES */}

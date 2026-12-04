@@ -92,8 +92,10 @@ export interface OperatorKioskProps {
   onRowsChange?: (rows: MachineShiftRow[]) => void;
   isSaving?: boolean;
   selectedMachineId?: string | null;
-  onSelectMachine?: (machineId: string | null) => void;
-  onSelectMachineId?: (machineId: string | null) => void;
+  onSelectMachine?: (machineId: string | null, runNo?: number) => void;
+  onSelectMachineId?: (machineId: string | null, runNo?: number) => void;
+  initialRunNo?: number;
+  keepRouteOnSupervisorBlock?: boolean;
   returnTab?: string | null;
   onReturnBack?: () => void;
   isAdmin?: boolean;
@@ -598,6 +600,8 @@ export function OperatorKiosk({
   selectedMachineId: externalMachineId,
   onSelectMachine: externalOnSelectMachine,
   onSelectMachineId: externalOnSelectMachineId,
+  initialRunNo,
+  keepRouteOnSupervisorBlock = false,
   returnTab,
   onReturnBack,
   isAdmin = false,
@@ -656,7 +660,15 @@ export function OperatorKiosk({
 
   // Controlled/uncontrolled machine selection
   const [internalMachineId, setInternalMachineId] = useState<string | null>(null);
-  const [activeRunNo, setActiveRunNo] = useState<number>(1);
+  const [activeRunNo, setActiveRunNo] = useState<number>(
+    initialRunNo && initialRunNo > 0 ? initialRunNo : 1
+  );
+
+  useEffect(() => {
+    if (initialRunNo && initialRunNo > 0) {
+      setActiveRunNo(initialRunNo);
+    }
+  }, [initialRunNo]);
 
   const selectedMachineId =
     externalMachineId !== undefined ? externalMachineId : internalMachineId;
@@ -665,10 +677,10 @@ export function OperatorKiosk({
   const onSelectMachineHandler = externalOnSelectMachine || externalOnSelectMachineId;
 
   const onSelectMachineId = useCallback(
-    (machineId: string | null) => {
-      setActiveRunNo(1);
+    (machineId: string | null, runNo?: number) => {
+      setActiveRunNo(runNo && runNo > 0 ? runNo : 1);
       if (onSelectMachineHandler) {
-        onSelectMachineHandler(machineId);
+        onSelectMachineHandler(machineId, runNo);
       } else {
         setInternalMachineId(machineId);
       }
@@ -722,10 +734,21 @@ export function OperatorKiosk({
 
   // Exit any open machine/production view immediately if supervisor is cleared or shift has no supervisor
   useEffect(() => {
-    if (isSupervisorBlocked && !isShiftLoading && selectedMachineId !== null) {
+    if (
+      isSupervisorBlocked &&
+      !isShiftLoading &&
+      selectedMachineId !== null &&
+      !keepRouteOnSupervisorBlock
+    ) {
       onSelectMachineId(null);
     }
-  }, [isSupervisorBlocked, isShiftLoading, selectedMachineId, onSelectMachineId]);
+  }, [
+    isSupervisorBlocked,
+    isShiftLoading,
+    selectedMachineId,
+    keepRouteOnSupervisorBlock,
+    onSelectMachineId,
+  ]);
 
   const attemptSelectMachine = useCallback(
     (machineId: string | null, actionLabel?: string, runNoToSelect?: number) => {
@@ -738,7 +761,7 @@ export function OperatorKiosk({
           return;
         }
       }
-      onSelectMachineId(machineId);
+      onSelectMachineId(machineId, runNoToSelect);
       if (runNoToSelect !== undefined) {
         setActiveRunNo(runNoToSelect);
       }
