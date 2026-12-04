@@ -17,6 +17,8 @@ import {
   BreakdownMinutes,
   ShiftItemProductionRow,
   ShiftLineInchargeRecord,
+  QcBatchInspection,
+  QcDefectAttribution,
 } from "@/types";
 import { calculateTotalBreakdown, isShiftRowEmpty, buildCanonicalItemKey } from "@/services/storageService";
 
@@ -30,6 +32,9 @@ export interface EnrichedAnalyticsRow extends MachineShiftRow {
   operatingMinutes: number;
   idealRunMinutes: number;
   goodOutput: number;
+  qcDefectQty: number;
+  qcReworkQty: number;
+  qcScrapQty: number;
   inchargeName: string;
 }
 
@@ -64,6 +69,9 @@ export interface OeeMetrics {
   totalStd: number;
   totalRework: number;
   goodOutput: number;
+  totalQcDefects?: number;
+  totalQcRework?: number;
+  totalQcScrap?: number;
   availabilityPct: number;
   productivityPct: number;
   productivityPctDisplay: number | null;
@@ -100,24 +108,57 @@ export interface ProductMatrixRow {
 
 export interface ProductQcMetrics {
   preQcProduction: number;      // Authoritative count from shift_item_production.total_production
-  qcPassed: number;             // Currently === preQcProduction (100% assumed pending QC module)
-  qcRejected: number;           // Currently 0
-  qcPassPct: number;            // preQcProduction > 0 ? 100 : 0
-  isQcAssumed: boolean;         // true until Quality Inspection module is connected
+  inspectedQty?: number;        // Sum of inspected qty when QC records exist
+  qcPassed: number;             // Real Post-QC passed qty when inspected, else preQcProduction
+  qcRejected: number;           // Real Rework + Scrap when inspected, else 0
+  qcPassPct: number;            // Real pass % when inspected, else preQcProduction > 0 ? 100 : 0
+  isQcAssumed: boolean;         // true when no QC inspections exist yet
   hasLoggedProduction: boolean; // true if at least one shift_item_production row exists
 }
 
 /**
- * Future-proof QC resolver:
- * Currently assumes 100% pass rate for pre-QC finished production.
- * Once a dedicated Quality Inspection module is added, this function can be easily swapped
- * to read real inspection lots/rejections without breaking existing downstream consumers.
+ * Post-QC resolver:
+ * Uses real qc_batch_inspections counts when inspectedQty > 0;
+ * falls back cleanly to 100% assumed when uninspected / Pending QC.
  */
 export function resolveProductQcMetrics(
   preQcProduction: number,
-  hasLoggedProduction: boolean = true
+  hasLoggedProduction: boolean = true,
+  matchingInspections?: QcBatchInspection[]
 ): ProductQcMetrics {
   const prod = Math.max(0, Number(preQcProduction) || 0);
+  const inspectedRows = (matchingInspections || []).filter(
+    (i) => (Number(i.inspectedQty) || 0) > 0
+  );
+  if (inspectedRows.length > 0) {
+    const inspectedQty = inspectedRows.reduce(
+      (sum, i) => sum + Math.max(0, Number(i.inspectedQty) || 0),
+      0
+    );
+    const qcPassed = inspectedRows.reduce(
+      (sum, i) => sum + Math.max(0, Number(i.passedQty) || 0),
+      0
+    );
+    const qcRejected = inspectedRows.reduce(
+      (sum, i) =>
+        sum +
+        Math.max(0, Number(i.reworkQty) || 0) +
+        Math.max(0, Number(i.scrapQty) || 0),
+      0
+    );
+    const qcPassPct =
+      inspectedQty > 0 ? Number(((qcPassed / inspectedQty) * 100).toFixed(2)) : 0;
+    return {
+      preQcProduction: prod,
+      inspectedQty,
+      qcPassed,
+      qcRejected,
+      qcPassPct,
+      isQcAssumed: false,
+      hasLoggedProduction: hasLoggedProduction || inspectedQty > 0,
+    };
+  }
+
   return {
     preQcProduction: prod,
     qcPassed: prod,
@@ -504,6 +545,9 @@ export function computeAllocatedPlannedMinutes(
         operatingMinutes: Math.max(0, allocatedPlanned - bdMins),
         idealRunMinutes: Number((actual * ct).toFixed(2)),
         goodOutput: actual,
+        qcDefectQty: 0,
+        qcReworkQty: 0,
+        qcScrapQty: 0,
         inchargeName: resolveIncharge(r),
       });
     } else if (group.some((r) => Boolean(r.isMergedDt))) {
@@ -527,6 +571,9 @@ export function computeAllocatedPlannedMinutes(
           operatingMinutes: Math.max(0, allocated - bdMins),
           idealRunMinutes: Number((actual * ct).toFixed(2)),
           goodOutput: actual,
+          qcDefectQty: 0,
+          qcReworkQty: 0,
+          qcScrapQty: 0,
           inchargeName: resolveIncharge(r),
         });
       });
@@ -567,6 +614,9 @@ export function computeAllocatedPlannedMinutes(
           operatingMinutes: Math.max(0, allocated - bdMins),
           idealRunMinutes: Number((actual * ct).toFixed(2)),
           goodOutput: actual,
+          qcDefectQty: 0,
+          qcReworkQty: 0,
+          qcScrapQty: 0,
           inchargeName: resolveIncharge(r),
         });
       });
@@ -576,11 +626,95 @@ export function computeAllocatedPlannedMinutes(
   return enrichedRows;
 }
 
+function extractAnalyticsShiftCode(raw?: string | null): string {
+  const s = (raw || "").trim();
+  const m = s.match(/^(Shift\s+[A-Za-z0-9]+)/i);
+  return (m ? m[1] : s).toLowerCase();
+}
+
 export function enrichShiftLogs(
   logs: MachineShiftRow[],
-  inchargeLookup?: Map<string, string> | ShiftLineInchargeRecord[]
+  inchargeLookup?: Map<string, string> | ShiftLineInchargeRecord[],
+  qcDefectAttributions?: QcDefectAttribution[]
 ): EnrichedAnalyticsRow[] {
-  return computeAllocatedPlannedMinutes(logs, inchargeLookup);
+  const enrichedRows = computeAllocatedPlannedMinutes(logs, inchargeLookup);
+
+  if (qcDefectAttributions && qcDefectAttributions.length > 0) {
+    const byLogId = new Map<string, EnrichedAnalyticsRow>();
+    for (const r of enrichedRows) {
+      if (r.id) byLogId.set(r.id, r);
+    }
+
+    for (const attr of qcDefectAttributions) {
+      const qty = Math.max(0, Number(attr.defectQty) || 0);
+      if (qty <= 0) continue;
+
+      let targetRow: EnrichedAnalyticsRow | undefined;
+      if (attr.shiftLogId) {
+        targetRow = byLogId.get(attr.shiftLogId);
+      }
+
+      if (!targetRow) {
+        const attrDate = (attr.logDate || "").trim();
+        const attrShift = extractAnalyticsShiftCode(attr.shift);
+        const attrLine = (attr.line || "").trim().toLowerCase();
+        const attrMachId = (attr.machineId || "").trim().toLowerCase();
+        const attrMachName = (attr.machineName || "").trim().toLowerCase();
+        const attrOp = (attr.operation || "").trim().toLowerCase();
+        const attrItem = (attr.itemName || "").trim().toLowerCase();
+
+        const sameMachineShiftRows = enrichedRows.filter((r) => {
+          if ((r.date || "").trim() !== attrDate) return false;
+          if (attrShift && extractAnalyticsShiftCode(r.shift) !== attrShift) return false;
+          if (attrLine && (r.line || "").trim().toLowerCase() !== attrLine) return false;
+          const rMachId = (r.machineId || "").trim().toLowerCase();
+          const rMachName = (r.machineName || "").trim().toLowerCase();
+          return (
+            (attrMachId && rMachId === attrMachId) ||
+            (attrMachName && rMachName === attrMachName)
+          );
+        });
+
+        const opMatches = attrOp
+          ? sameMachineShiftRows.filter(
+              (r) => (r.operation || "").trim().toLowerCase() === attrOp
+            )
+          : [];
+        const itemMatches =
+          opMatches.length === 0 && attrItem
+            ? sameMachineShiftRows.filter(
+                (r) => (r.itemName || "").trim().toLowerCase() === attrItem
+              )
+            : [];
+
+        const candidates =
+          opMatches.length > 0
+            ? opMatches
+            : itemMatches.length > 0
+              ? itemMatches
+              : sameMachineShiftRows;
+
+        if (candidates.length > 0) {
+          targetRow = [...candidates].sort(
+            (a, b) => (Number(b.actualOutput) || 0) - (Number(a.actualOutput) || 0)
+          )[0];
+        }
+      }
+
+      if (targetRow) {
+        targetRow.qcDefectQty += qty;
+        if (attr.defectType === "scrap") {
+          targetRow.qcScrapQty += qty;
+        } else {
+          targetRow.qcReworkQty += qty;
+        }
+        const act = Math.max(0, Number(targetRow.actualOutput) || 0);
+        targetRow.goodOutput = Math.max(0, act - targetRow.qcDefectQty);
+      }
+    }
+  }
+
+  return enrichedRows;
 }
 
 function round2(n: number): number {
@@ -593,7 +727,7 @@ function round2(n: number): number {
  * Available Time = Total Working Mins - (Power + Break Down)
  * Availability % = Available Time / Total Working Mins
  * Productivity % = (Actual Output × Cycle Time) / Available Time
- * Quality % = 100% (ASSUMED_QUALITY_RATE = 1)
+ * Quality % = Good Output / Actual Output (100% when 0 QC defects / Pending QC)
  * OEE % = Availability × Productivity × Quality
  */
 export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMetrics {
@@ -608,6 +742,9 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
   let totalStd = 0;
   const totalRework = 0;
   let goodOutput = 0;
+  let totalQcDefects = 0;
+  let totalQcRework = 0;
+  let totalQcScrap = 0;
 
   let noDisc = 0;
   let change = 0;
@@ -644,7 +781,12 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
       totalOvertimeMinutes += rOt;
       overtimeRowsCount++;
     }
-    goodOutput += actual;
+    const rowDefects = Math.max(0, Number(r.qcDefectQty) || 0);
+    const rowGood = Math.max(0, actual - rowDefects);
+    goodOutput += rowGood;
+    totalQcDefects += rowDefects;
+    totalQcRework += Math.max(0, Number(r.qcReworkQty) || 0);
+    totalQcScrap += Math.max(0, Number(r.qcScrapQty) || 0);
 
     const b = r.breakdown;
     const rNoDisc = Math.max(0, Number(b?.noDisc) || 0);
@@ -684,14 +826,16 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     sumWorkingMinutes > 0 ? sumAvailableMinutes / sumWorkingMinutes : 0;
   const productivityRate =
     sumAvailableMinutes > 0 ? sumProductiveMinutes / sumAvailableMinutes : 0;
+  const qualityRate =
+    totalActual > 0 ? Math.max(0, goodOutput) / totalActual : ASSUMED_QUALITY_RATE;
 
   const availabilityPct = round2(availabilityRate * 100);
   const productivityPct = round2(productivityRate * 100);
   const productivityPctDisplay =
     sumAvailableMinutes > 0 ? productivityPct : null;
-  const qualityPct = ASSUMED_QUALITY_PCT;
+  const qualityPct = round2(qualityRate * 100);
   const oeePct = round2(
-    availabilityRate * productivityRate * ASSUMED_QUALITY_RATE * 100
+    availabilityRate * productivityRate * qualityRate * 100
   );
   const planAchievementPct =
     totalStd > 0 ? round2((totalActual / totalStd) * 100) : 0;
@@ -723,6 +867,9 @@ export function calculateOeeMetrics(enrichedRows: EnrichedAnalyticsRow[]): OeeMe
     totalStd,
     totalRework,
     goodOutput,
+    totalQcDefects,
+    totalQcRework,
+    totalQcScrap,
     availabilityPct,
     productivityPct,
     productivityPctDisplay,
@@ -1067,7 +1214,8 @@ export function buildProductCategoryGroups(
 export function buildProductLineMachineMatrix(
   enrichedRows: EnrichedAnalyticsRow[],
   shiftItemTotals?: ShiftItemProductionRow[],
-  machines?: MachineMaster[]
+  machines?: MachineMaster[],
+  qcInspections?: QcBatchInspection[]
 ): ProductMatrixItem[] {
   const categoryLookup = buildMachineCategoryLookup(machines);
   const productMap = new Map<string, EnrichedAnalyticsRow[]>();
@@ -1187,7 +1335,20 @@ export function buildProductLineMachineMatrix(
       }
     }
 
-    const qcMetrics = resolveProductQcMetrics(preQcProduction, hasLoggedProduction);
+    const matchingInspections = (qcInspections || []).filter((insp) => {
+      const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
+      return (
+        iKey === key ||
+        (insp.itemCode && productCode && insp.itemCode.trim().toLowerCase() === productCode.trim().toLowerCase()) ||
+        (insp.itemName && productName && insp.itemName.trim().toLowerCase() === productName.trim().toLowerCase())
+      );
+    });
+
+    const qcMetrics = resolveProductQcMetrics(
+      preQcProduction,
+      hasLoggedProduction,
+      matchingInspections
+    );
     const operationGroups = buildProductOperationGroups(rows);
     const categoryGroups = buildProductCategoryGroupsFromLookup(
       rows,
@@ -1232,7 +1393,15 @@ export function buildProductLineMachineMatrix(
         }
       }
       const lines = Array.from(new Set(pRows.map((r) => r.line || "Line 1"))).sort();
-      const qcMetrics = resolveProductQcMetrics(preQcProduction, true);
+      const matchingInspections = (qcInspections || []).filter((insp) => {
+        const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
+        return (
+          iKey === k ||
+          (insp.itemCode && sample.itemCode && insp.itemCode.trim().toLowerCase() === sample.itemCode.trim().toLowerCase()) ||
+          (insp.itemName && sample.itemName && insp.itemName.trim().toLowerCase() === sample.itemName.trim().toLowerCase())
+        );
+      });
+      const qcMetrics = resolveProductQcMetrics(preQcProduction, true, matchingInspections);
       result.push({
         productKey: k,
         productName: sample.itemName || sample.itemCode || k,

@@ -15,6 +15,7 @@ import {
   getAnalyticsLogs,
   getAnalyticsShiftLineIncharges,
 } from "@/actions/shiftActions";
+import { getAnalyticsQcData } from "@/actions/qualityActions";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
   buildShiftLineInchargeLookup,
@@ -25,6 +26,8 @@ import {
 import {
   MachineShiftRow,
   MasterDataState,
+  QcBatchInspection,
+  QcDefectAttribution,
   ShiftItemProductionRow,
   ShiftLineInchargeRecord,
 } from "@/types";
@@ -124,6 +127,8 @@ export interface AnalyticsStateContextValue {
   historicalLogs: MachineShiftRow[];
   historicalItemProduction: ShiftItemProductionRow[];
   historicalIncharges: ShiftLineInchargeRecord[];
+  qcInspections: QcBatchInspection[];
+  qcAttributions: QcDefectAttribution[];
   mergedLogs: MachineShiftRow[];
   inchargeLookupMap: Map<string, string>;
   enrichedAllRows: EnrichedAnalyticsRow[];
@@ -224,6 +229,8 @@ export function AnalyticsStateProvider({
   const [historicalIncharges, setHistoricalIncharges] = useState<
     ShiftLineInchargeRecord[]
   >([]);
+  const [qcInspections, setQcInspections] = useState<QcBatchInspection[]>([]);
+  const [qcAttributions, setQcAttributions] = useState<QcDefectAttribution[]>([]);
 
   // Facets & sub-view state preserved across route switches
   const [filterProduct, setFilterProduct] = useState<string>("all");
@@ -401,10 +408,11 @@ export function AnalyticsStateProvider({
       await runWithFeedback(
         async () => {
           try {
-            const [logsData, itemProdData, inchargeData] = await Promise.all([
+            const [logsData, itemProdData, inchargeData, qcData] = await Promise.all([
               getAnalyticsLogs(from, to),
               getAnalyticsItemProduction(from, to),
               getAnalyticsShiftLineIncharges(from, to),
+              getAnalyticsQcData(from, to),
             ]);
             if (!isMountedRef.current || currentFetchId !== fetchIdRef.current) {
               return logsData;
@@ -412,6 +420,8 @@ export function AnalyticsStateProvider({
             setHistoricalLogs(logsData || []);
             setHistoricalItemProduction(itemProdData || []);
             setHistoricalIncharges(inchargeData || []);
+            setQcInspections(qcData?.inspections || []);
+            setQcAttributions(qcData?.attributions || []);
             return logsData;
           } catch (err) {
             if (currentFetchId === fetchIdRef.current) {
@@ -576,8 +586,8 @@ export function AnalyticsStateProvider({
   );
 
   const enrichedAllRows = useMemo(
-    () => enrichShiftLogs(mergedLogs, inchargeLookupMap),
-    [mergedLogs, inchargeLookupMap]
+    () => enrichShiftLogs(mergedLogs, inchargeLookupMap, qcAttributions),
+    [mergedLogs, inchargeLookupMap, qcAttributions]
   );
 
   const value: AnalyticsStateContextValue = {
@@ -595,6 +605,8 @@ export function AnalyticsStateProvider({
     historicalLogs,
     historicalItemProduction,
     historicalIncharges,
+    qcInspections,
+    qcAttributions,
     mergedLogs,
     inchargeLookupMap,
     enrichedAllRows,

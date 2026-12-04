@@ -19,6 +19,7 @@ import {
 import {
   MasterDataState,
   MachineMaster,
+  QcDefectAttribution,
   ShiftType,
 } from "@/types";
 import {
@@ -53,6 +54,7 @@ interface MachineAnalyticsViewProps {
   toDate: string;
   activePreset: string;
   onDateRangeChange: (fromDate: string, toDate: string, preset?: string) => void;
+  qcDefectAttributions?: QcDefectAttribution[];
 }
 
 function getOeeColorClass(oee: number): string {
@@ -95,6 +97,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
   toDate,
   activePreset,
   onDateRangeChange,
+  qcDefectAttributions = [],
 }) => {
   // Local filter states
   const [selectedShift, setSelectedShift] = useState<string>("ALL");
@@ -189,6 +192,26 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
     dailySummary,
     shiftLogHistory,
   } = analyticsData;
+
+  const machineQcDefects = useMemo(() => {
+    const machIdLower = (machineId || "").trim().toLowerCase();
+    const machNameLower = (machineMeta.name || "").trim().toLowerCase();
+    return qcDefectAttributions
+      .filter((a) => {
+        const aId = (a.machineId || "").trim().toLowerCase();
+        const aName = (a.machineName || "").trim().toLowerCase();
+        const matchesMach =
+          (machIdLower && aId === machIdLower) ||
+          (machNameLower && aName === machNameLower);
+        if (!matchesMach) return false;
+        if (selectedShift !== "ALL") {
+          const s = (a.shift || "").trim().toLowerCase();
+          if (!s.startsWith(selectedShift.trim().toLowerCase())) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.logDate || "").localeCompare(a.logDate || ""));
+  }, [qcDefectAttributions, machineId, machineMeta.name, selectedShift]);
 
   const { notifySuccess, notifyError } = useFeedback();
 
@@ -448,7 +471,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
             <span className="text-[10px] font-bold uppercase tracking-wider">Machine OEE</span>
             <span
               className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-white/70 border border-current truncate"
-              title="OEE = Availability × Productivity × Quality (100%)"
+              title="OEE = Availability × Productivity × Quality (Post-QC, 100% if Pending QC)"
             >
               Avail × Prod × Qual
             </span>
@@ -563,6 +586,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         {/* Quality % */}
         <div
           className={`bg-white p-3 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
+          title={`Good: ${overallMetrics.goodOutput.toLocaleString()} / ${overallMetrics.totalActual.toLocaleString()} pcs (${overallMetrics.totalQcDefects ?? 0} QC defects: ${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Scrap)`}
         >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
@@ -575,7 +599,9 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
               </span>
             </div>
             <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
-              100% — Pre-QC Assumed
+              {(overallMetrics.totalQcDefects ?? 0) > 0
+                ? `${overallMetrics.totalQcDefects} QC defects (${overallMetrics.totalQcRework ?? 0}R, ${overallMetrics.totalQcScrap ?? 0}S)`
+                : "Post-QC Quality (100% if Pending QC)"}
             </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
               <div
@@ -1292,6 +1318,72 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Compact QC Defect History (Shown when defects were traced to this machine) */}
+      {machineQcDefects.length > 0 && (
+        <div className="bg-white rounded-lg border border-teal-200 shadow-2xs overflow-hidden">
+          <div className={`px-3.5 py-2 flex items-center justify-between ${OEE_METRIC_COLORS.quality.headerClass}`}>
+            <h3 className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5">
+              <Package className="w-3.5 h-3.5" />
+              <span>QC Defect History ({machineQcDefects.length})</span>
+            </h3>
+            <span className="text-[11px] font-mono font-bold">
+              Total Attributed:{" "}
+              {machineQcDefects.reduce((s, d) => s + d.defectQty, 0)} pcs
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
+                <tr>
+                  <th className="px-3 py-2">Date</th>
+                  <th className="px-3 py-2">Shift</th>
+                  <th className="px-3 py-2">Item</th>
+                  <th className="px-3 py-2">Operation</th>
+                  <th className="px-3 py-2 text-right">Defect Qty</th>
+                  <th className="px-3 py-2">Type</th>
+                  <th className="px-3 py-2">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {machineQcDefects.map((d) => (
+                  <tr key={d.id} className="hover:bg-slate-50/70">
+                    <td className="px-3 py-1.5 font-mono text-slate-700 whitespace-nowrap">
+                      {d.logDate}
+                    </td>
+                    <td className="px-3 py-1.5 text-slate-700 whitespace-nowrap">
+                      {d.shift}
+                    </td>
+                    <td className="px-3 py-1.5 font-semibold text-slate-900">
+                      {d.itemName}
+                    </td>
+                    <td className="px-3 py-1.5 text-slate-700">
+                      {d.operation || "—"}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-mono font-bold text-rose-700">
+                      -{d.defectQty}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                          d.defectType === "scrap"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {d.defectType}
+                      </span>
+                    </td>
+                    <td className="px-3 py-1.5 text-slate-600">
+                      {d.defectReason || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

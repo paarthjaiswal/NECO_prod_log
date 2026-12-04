@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Layers,
   LogOut,
+  ShieldCheck,
 } from 'lucide-react';
 import { ActiveTab, ShiftType, ShiftLockInfo } from '@/types';
 import { SHIFTS } from '@/data/initialData';
@@ -65,15 +66,17 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   void _setActiveTab;
   const pathname = usePathname();
-  const resolvedActiveTab: ActiveTab = pathname?.startsWith('/machines')
-    ? 'kiosk'
-    : pathname?.startsWith('/analytics')
-      ? 'analytics'
-      : pathname?.startsWith('/master-data')
-        ? 'settings'
-        : pathname?.startsWith('/daily-sheet')
-          ? 'sheet'
-          : activeTab || 'sheet';
+  const resolvedActiveTab: ActiveTab = pathname?.startsWith('/quality')
+    ? 'quality'
+    : pathname?.startsWith('/machines')
+      ? 'kiosk'
+      : pathname?.startsWith('/analytics')
+        ? 'analytics'
+        : pathname?.startsWith('/master-data')
+          ? 'settings'
+          : pathname?.startsWith('/daily-sheet')
+            ? 'sheet'
+            : activeTab || 'sheet';
   const shiftQueryParams = {
     date: selectedDate,
     shift: selectedShift,
@@ -210,6 +213,19 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Master Data</span>
+              </Link>
+
+              <Link
+                href={ROUTES.QUALITY}
+                prefetch={true}
+                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                  resolvedActiveTab === 'quality'
+                    ? 'bg-teal-950 text-teal-300 shadow-xs border border-teal-500/50'
+                    : 'text-teal-300/90 hover:text-teal-200 bg-teal-950/35 hover:bg-teal-950/70 border border-teal-700/40'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-teal-400" />
+                <span>Quality QC</span>
               </Link>
             </nav>
           </div>

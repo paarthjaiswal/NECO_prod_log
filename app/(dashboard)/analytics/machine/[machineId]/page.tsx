@@ -18,6 +18,7 @@ export default function AnalyticsMachineDetailPage() {
   const { masterData, handleOpenMachinePage } = useDashboardShell();
   const {
     enrichedAllRows,
+    qcAttributions,
     fromDate,
     toDate,
     activePreset,
@@ -85,6 +86,7 @@ export default function AnalyticsMachineDetailPage() {
         toDate={toDate}
         activePreset={activePreset}
         onDateRangeChange={handleDateRangeChange}
+        qcDefectAttributions={qcAttributions}
       />
     </div>
   );

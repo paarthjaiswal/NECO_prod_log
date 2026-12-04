@@ -88,6 +88,7 @@ export const ROUTES = {
   MASTER_DATA: "/master-data",
   MASTER_DATA_TAB: (section: MasterDataSectionKey) =>
     `/master-data/${section}`,
+  QUALITY: "/quality",
   UNIT_HEAD: "/unit-head",
 } as const;
 

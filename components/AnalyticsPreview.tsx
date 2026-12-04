@@ -213,6 +213,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     setCustomToInput,
     historicalItemProduction,
     historicalIncharges,
+    qcInspections,
     inchargeLookupMap,
     enrichedAllRows,
     handleSelectPreset,
@@ -473,7 +474,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     const list = buildProductLineMachineMatrix(
       filteredRows,
       filteredShiftItemTotals,
-      masterData?.machines
+      masterData?.machines,
+      qcInspections
     );
     if (!productSearch.trim()) return list;
     const q = productSearch.trim().toLowerCase();
@@ -483,7 +485,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         p.productCode.toLowerCase().includes(q) ||
         p.lines.some((l) => l.toLowerCase().includes(q))
     );
-  }, [filteredRows, filteredShiftItemTotals, masterData?.machines, productSearch]);
+  }, [filteredRows, filteredShiftItemTotals, masterData?.machines, qcInspections, productSearch]);
 
   // Tab 2: Line Rollups
   const lineRollups = useMemo(() => {
@@ -1634,6 +1636,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         {/* CARD 4: Quality */}
         <div
           className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
+          title={`Post-QC Quality = Good Output (${overallMetrics.goodOutput}) / Actual (${overallMetrics.totalActual}) — ${overallMetrics.totalQcDefects ?? 0} QC defects (${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Scrap)`}
         >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
@@ -1646,7 +1649,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               </span>
             </div>
             <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
-              100% — Pre-QC Assumed
+              {(overallMetrics.totalQcDefects ?? 0) > 0
+                ? `Post-QC (${overallMetrics.totalQcDefects} defects: ${overallMetrics.totalQcRework ?? 0}R / ${overallMetrics.totalQcScrap ?? 0}S)`
+                : "Post-QC Quality (100% if Pending QC)"}
             </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
               <div
@@ -1945,8 +1950,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             <span className="font-mono font-extrabold text-emerald-800 text-xs">
                               {(prod.preQcProduction ?? prod.finishedProduction ?? 0).toLocaleString()} pcs
                             </span>
-                            <span className="text-[9px] text-emerald-600 block font-medium">
-                              QC Pass: 100% (Assumed)
+                            <span className={`text-[9px] block font-medium ${prod.qcMetrics.isQcAssumed ? "text-emerald-600" : OEE_METRIC_COLORS.quality.textClass}`}>
+                              {prod.qcMetrics.isQcAssumed
+                                ? "Post-QC: Pending (100%)"
+                                : `Batch QC: ${prod.qcMetrics.qcPassPct}% (${prod.qcMetrics.qcPassed}/${prod.qcMetrics.inspectedQty ?? prod.preQcProduction})`}
                             </span>
                           </div>
                           <div className="text-right">
@@ -1967,7 +1974,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             </span>
                             <span
                               className="font-mono text-[11px] font-semibold inline-flex items-center gap-1"
-                              title="Availability % (Excl. Power+BD) · Productivity % ((Actual×CT)/Available Time) · Quality % (100% Assumed)"
+                              title={`Availability % (Excl. Power+BD) · Productivity % ((Actual×CT)/Available Time) · Post-QC Quality: ${prod.metrics.goodOutput} / ${prod.metrics.totalActual} good (${prod.metrics.totalQcDefects ?? 0} defects)`}
                             >
                               <span className={OEE_METRIC_COLORS.availability.textClass}>
                                 {prod.metrics.availabilityPct}%
@@ -1996,7 +2003,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
                                 prod.metrics.oeePct
                               )}`}
-                              title="OEE = Availability × Productivity × Quality (100%)"
+                              title="OEE = Availability × Productivity × Quality (Post-QC, 100% if Pending QC)"
                             >
                               {prod.metrics.oeePct}%
                             </span>
@@ -3263,9 +3270,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         </th>
                                         <th
                                           className="px-3 py-2 text-right text-emerald-300"
-                                          title="100% QC Pass Assumed pending QC module"
+                                          title="Post-QC Passed qty (100% assumed if Pending QC)"
                                         >
-                                          QC Passed (100%*)
+                                          QC Passed
                                         </th>
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
@@ -4142,7 +4149,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               >
                                 {renderProdBadge(m.productivityPct)}
                               </td>
-                              <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                              <td
+                                className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                title={`Good: ${m.metrics.goodOutput.toLocaleString()} / ${m.metrics.totalActual.toLocaleString()} pcs (${m.metrics.totalQcDefects ?? 0} QC defects: ${m.metrics.totalQcRework ?? 0} Rework, ${m.metrics.totalQcScrap ?? 0} Scrap)`}
+                              >
                                 {m.metrics.qualityPct}%
                               </td>
                               <td className="px-3 py-2 text-right">

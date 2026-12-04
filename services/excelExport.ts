@@ -1129,7 +1129,7 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
 }
 
 const OEE_FORMULA_NOTE =
-  "Availability = (Total Time − Power − Break Down) / Total Time | Productivity = (Actual × CT) / Available Time | OEE = Availability × Productivity × Quality (100%)";
+  "Availability = (Total Time − Power − Break Down) / Total Time | Productivity = (Actual × CT) / Available Time | Quality = Good Output / Actual Output (100% if Pending QC) | OEE = Availability × Productivity × Quality";
 
 function formatProdExcel(pct: number | null | undefined): string {
   return pct !== null && pct !== undefined && Number.isFinite(pct) ? `${pct}%` : "–";
@@ -1140,7 +1140,7 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
   const ot = Math.max(0, Number(r.overtimeMinutes) || 0);
   const std = Number(r.stdOutput) || 0;
   const act = Number(r.actualOutput) || 0;
-  const good = Number(r.goodOutput) || act;
+  const good = r.goodOutput !== undefined ? Number(r.goodOutput) : act;
   const planned = Number((Number(r.allocatedPlannedMinutes) || 0).toFixed(1));
   const oper = Number((Number(r.operatingMinutes) || 0).toFixed(1));
   const planPct = std > 0 ? Number(((act / std) * 100).toFixed(1)) : 0;
@@ -2895,7 +2895,13 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
         formatProdExcel(overallMetrics.productivityPctDisplay),
         "(Actual × CT) / (Planned Time − Break Down − Power)",
       ],
-      ["Quality %", `${overallMetrics.qualityPct}%`, "100% (Pre-QC Assumed)"],
+      [
+        "Quality %",
+        `${overallMetrics.qualityPct}%`,
+        overallMetrics.totalQcDefects && overallMetrics.totalQcDefects > 0
+          ? `Post-QC (${overallMetrics.goodOutput}/${overallMetrics.totalActual} good · ${overallMetrics.totalQcDefects} defects)`
+          : "Post-QC Quality (100% if Pending QC)",
+      ],
       [
         "Plan Achievement %",
         `${overallMetrics.planAchievementPct}%`,
@@ -4342,7 +4348,13 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
         formatProdExcel(overallMetrics.productivityPctDisplay),
         "(Actual × CT) / (Planned Time − Break Down − Power)",
       ],
-      ["Quality %", `${overallMetrics.qualityPct}%`, "100% (Pre-QC Assumed)"],
+      [
+        "Quality %",
+        `${overallMetrics.qualityPct}%`,
+        overallMetrics.totalQcDefects && overallMetrics.totalQcDefects > 0
+          ? `Post-QC (${overallMetrics.goodOutput}/${overallMetrics.totalActual} good · ${overallMetrics.totalQcDefects} defects)`
+          : "Post-QC Quality (100% if Pending QC)",
+      ],
       [
         "Plan Achievement %",
         `${overallMetrics.planAchievementPct}%`,
@@ -4856,7 +4868,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     { label: "Item", value: itemLabel || "All Items" },
     { label: "Machine", value: machineLabel || "All Machines" },
     { label: "Operator", value: operatorLabel || "All Operators" },
-    { label: "Quality Basis", value: "Pre-QC (100% Assumed)" },
+    { label: "Quality Basis", value: "Post-QC (Good / Actual; 100% if Pending QC)" },
     { label: "OEE Formula", value: OEE_FORMULA_NOTE },
     { label: "Exported At", value: new Date().toLocaleString() },
   ];

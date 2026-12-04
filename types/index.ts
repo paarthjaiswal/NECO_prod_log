@@ -167,7 +167,7 @@ export interface MasterDataState {
   cycleTimes?: MachineItemCycleTime[];      // NEW: M:N cycle time lookup array
 }
 
-export type ActiveTab = 'sheet' | 'kiosk' | 'analytics' | 'settings';
+export type ActiveTab = 'sheet' | 'kiosk' | 'analytics' | 'settings' | 'quality';
 
 export interface OpenMachineParams {
   machineId: string;
@@ -189,4 +189,79 @@ export interface FactoryTimeContext {
   serverNowIst: string; // ISO/timestamp string from Supabase in Asia/Kolkata
   activeDate: string;   // YYYY-MM-DD
   autoSelectedShift: ShiftType;
+}
+
+export type QcBatchStatus = 'pending' | 'in_progress' | 'completed';
+export type QcDefectType = 'rework' | 'scrap';
+
+export interface QcDefectAttribution {
+  id: string;
+  inspectionId: string;
+  batchId: string;
+  logDate: string;
+  shift: string;
+  line: string;
+  itemKey: string;
+  itemName: string;
+  shiftLogId?: string | null;
+  machineId?: string | null;
+  machineName: string;
+  operation: string;
+  operatorName: string;
+  defectType: QcDefectType;
+  defectQty: number;
+  defectReason: string;
+  isCrossShift: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface QcBatchInspection {
+  id: string;
+  batchId: string;
+  logDate: string;
+  shift: string;
+  line: string;
+  itemKey: string;
+  itemId?: string | null;
+  itemCode: string;
+  itemName: string;
+  batchQty: number;
+  inspectedQty: number;
+  passedQty: number;
+  reworkQty: number;
+  scrapQty: number;
+  status: QcBatchStatus;
+  inspectorName: string;
+  remarks: string;
+  inspectedAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface QcCandidateMachineOp {
+  shiftLogId: string;
+  logDate: string;
+  shift: string;
+  line: string;
+  machineId: string;
+  machineName: string;
+  operation: string;
+  operatorName: string;
+  actualOutput: number;
+}
+
+export interface QcBatchViewModel {
+  batchId: string;
+  logDate: string;
+  shift: string;
+  line: string;
+  itemKey: string;
+  itemId?: string | null;
+  itemCode: string;
+  itemName: string;
+  batchQty: number;
+  batchRemarks: string;
+  inspection: QcBatchInspection | null;
+  attributions: QcDefectAttribution[];
+  candidateRuns: QcCandidateMachineOp[];
 }
