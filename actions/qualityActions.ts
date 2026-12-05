@@ -9,7 +9,9 @@ import {
   QcBatchViewModel,
   QcCandidateMachineOp,
   QcDefectAttribution,
+  QcDefectReason,
   QcDefectType,
+  QcInspector,
 } from "@/types";
 
 interface DbShiftItemProdLight {
@@ -145,6 +147,159 @@ function mapAttributionRow(r: DbQcDefectAttributionRow): QcDefectAttribution {
     isCrossShift: Boolean(r.is_cross_shift),
     createdAt: r.created_at || undefined,
     updatedAt: r.updated_at || undefined,
+  };
+}
+
+interface DbQcInspectorRow {
+  id: number;
+  name: string;
+  is_active: boolean | null;
+  created_at?: string | null;
+}
+
+interface DbQcDefectReasonRow {
+  id: number;
+  name: string;
+  is_active: boolean | null;
+  created_at?: string | null;
+}
+
+export async function getQcReferenceLists(): Promise<{
+  inspectors: QcInspector[];
+  defectReasons: QcDefectReason[];
+}> {
+  const supabase = createAdminClient();
+  const [inspRes, reasonRes] = await Promise.all([
+    supabase
+      .from("qc_inspectors")
+      .select("id, name, is_active, created_at")
+      .neq("is_active", false)
+      .order("name", { ascending: true }),
+    supabase
+      .from("qc_defect_reasons")
+      .select("id, name, is_active, created_at")
+      .neq("is_active", false)
+      .order("name", { ascending: true }),
+  ]);
+
+  if (inspRes.error) {
+    console.warn("Failed fetching qc_inspectors:", inspRes.error.message);
+  }
+  if (reasonRes.error) {
+    console.warn("Failed fetching qc_defect_reasons:", reasonRes.error.message);
+  }
+
+  return {
+    inspectors: ((inspRes.data as DbQcInspectorRow[]) || []).map((r) => ({
+      id: r.id,
+      name: (r.name || "").trim(),
+      isActive: r.is_active !== false,
+      createdAt: r.created_at || undefined,
+    })),
+    defectReasons: ((reasonRes.data as DbQcDefectReasonRow[]) || []).map((r) => ({
+      id: r.id,
+      name: (r.name || "").trim(),
+      isActive: r.is_active !== false,
+      createdAt: r.created_at || undefined,
+    })),
+  };
+}
+
+export async function addQcInspector(name: string): Promise<QcInspector> {
+  const clean = (name || "").trim();
+  if (!clean) {
+    throw new Error("Inspector name cannot be empty.");
+  }
+  const supabase = createAdminClient();
+
+  const { data: existingRows } = await supabase
+    .from("qc_inspectors")
+    .select("id, name, is_active, created_at");
+
+  const match = ((existingRows as DbQcInspectorRow[]) || []).find(
+    (r) => (r.name || "").trim().toLowerCase() === clean.toLowerCase()
+  );
+
+  if (match) {
+    if (match.is_active === false) {
+      await supabase
+        .from("qc_inspectors")
+        .update({ is_active: true })
+        .eq("id", match.id);
+    }
+    return {
+      id: match.id,
+      name: (match.name || clean).trim(),
+      isActive: true,
+      createdAt: match.created_at || undefined,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from("qc_inspectors")
+    .insert({ name: clean, is_active: true })
+    .select("id, name, is_active, created_at")
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || "Failed to add QC Inspector.");
+  }
+
+  const row = data as DbQcInspectorRow;
+  return {
+    id: row.id,
+    name: (row.name || clean).trim(),
+    isActive: row.is_active !== false,
+    createdAt: row.created_at || undefined,
+  };
+}
+
+export async function addQcDefectReason(name: string): Promise<QcDefectReason> {
+  const clean = (name || "").trim();
+  if (!clean) {
+    throw new Error("Defect reason cannot be empty.");
+  }
+  const supabase = createAdminClient();
+
+  const { data: existingRows } = await supabase
+    .from("qc_defect_reasons")
+    .select("id, name, is_active, created_at");
+
+  const match = ((existingRows as DbQcDefectReasonRow[]) || []).find(
+    (r) => (r.name || "").trim().toLowerCase() === clean.toLowerCase()
+  );
+
+  if (match) {
+    if (match.is_active === false) {
+      await supabase
+        .from("qc_defect_reasons")
+        .update({ is_active: true })
+        .eq("id", match.id);
+    }
+    return {
+      id: match.id,
+      name: (match.name || clean).trim(),
+      isActive: true,
+      createdAt: match.created_at || undefined,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from("qc_defect_reasons")
+    .insert({ name: clean, is_active: true })
+    .select("id, name, is_active, created_at")
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || "Failed to add defect reason.");
+  }
+
+  const row = data as DbQcDefectReasonRow;
+  return {
+    id: row.id,
+    name: (row.name || clean).trim(),
+    isActive: row.is_active !== false,
+    createdAt: row.created_at || undefined,
   };
 }
 
@@ -426,7 +581,7 @@ export async function saveQcBatchInspection(
   }
   if (passedQty + reworkQty + scrapQty !== inspectedQty) {
     throw new Error(
-      `Count mismatch: Passed (${passedQty}) + Rework (${reworkQty}) + Scrap (${scrapQty}) must equal Inspected (${inspectedQty}).`
+      `Count mismatch: Passed (${passedQty}) + Rework (${reworkQty}) + Rejected (${scrapQty}) must equal Inspected (${inspectedQty}).`
     );
   }
   if (inspectedQty > batchQty) {
@@ -453,7 +608,13 @@ export async function saveQcBatchInspection(
   }));
 
   const failedTotal = reworkQty + scrapQty;
-  const attributedTotal = attributions.reduce((sum, a) => sum + a.defectQty, 0);
+  const attributedRework = attributions
+    .filter((a) => a.defectType === "rework")
+    .reduce((sum, a) => sum + a.defectQty, 0);
+  const attributedRejected = attributions
+    .filter((a) => a.defectType === "scrap")
+    .reduce((sum, a) => sum + a.defectQty, 0);
+  const attributedTotal = attributedRework + attributedRejected;
 
   if (status === "completed") {
     if (!cleanInspector) {
@@ -464,9 +625,14 @@ export async function saveQcBatchInspection(
         `Complete QC requires inspecting the full batch (${inspectedQty} / ${batchQty} pcs).`
       );
     }
-    if (attributedTotal !== failedTotal) {
+    if (attributedRework !== reworkQty) {
       throw new Error(
-        `Defect traceability incomplete: attributed ${attributedTotal} of ${failedTotal} failed pcs (Rework + Scrap).`
+        `Rework traceability incomplete: attributed ${attributedRework} of ${reworkQty} Rework pcs.`
+      );
+    }
+    if (attributedRejected !== scrapQty) {
+      throw new Error(
+        `Rejected traceability incomplete: attributed ${attributedRejected} of ${scrapQty} Rejected pcs.`
       );
     }
     for (const a of attributions) {
@@ -480,6 +646,16 @@ export async function saveQcBatchInspection(
       }
     }
   } else {
+    if (attributedRework > reworkQty) {
+      throw new Error(
+        `Attributed Rework qty (${attributedRework}) cannot exceed Rework qty (${reworkQty}).`
+      );
+    }
+    if (attributedRejected > scrapQty) {
+      throw new Error(
+        `Attributed Rejected qty (${attributedRejected}) cannot exceed Rejected qty (${scrapQty}).`
+      );
+    }
     if (attributedTotal > failedTotal) {
       throw new Error(
         `Attributed defect qty (${attributedTotal}) cannot exceed Failed qty (${failedTotal}).`

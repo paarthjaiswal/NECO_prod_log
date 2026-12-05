@@ -1644,7 +1644,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         {/* CARD 4: Quality */}
         <div
           className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
-          title={`Post-QC Quality = Good Output (${overallMetrics.goodOutput}) / Actual (${overallMetrics.totalActual}) — ${overallMetrics.totalQcDefects ?? 0} QC defects (${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Scrap)`}
+          title={`Post-QC Quality = Good Output (${overallMetrics.goodOutput}) / Actual (${overallMetrics.totalActual}) — ${overallMetrics.totalQcDefects ?? 0} QC defects (${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Rejected)`}
         >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
@@ -1658,7 +1658,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             </div>
             <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
               {(overallMetrics.totalQcDefects ?? 0) > 0
-                ? `Post-QC (${overallMetrics.totalQcDefects} defects: ${overallMetrics.totalQcRework ?? 0}R / ${overallMetrics.totalQcScrap ?? 0}S)`
+                ? `Post-QC (${overallMetrics.totalQcDefects} defects: ${overallMetrics.totalQcRework ?? 0} Rew / ${overallMetrics.totalQcScrap ?? 0} Rej)`
                 : "Post-QC Quality (100% if Pending QC)"}
             </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
@@ -4186,7 +4186,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               </td>
                               <td
                                 className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.cellClass}`}
-                                title={`Good: ${m.metrics.goodOutput.toLocaleString()} / ${m.metrics.totalActual.toLocaleString()} pcs (${m.metrics.totalQcDefects ?? 0} QC defects: ${m.metrics.totalQcRework ?? 0} Rework, ${m.metrics.totalQcScrap ?? 0} Scrap)`}
+                                title={`Good: ${m.metrics.goodOutput.toLocaleString()} / ${m.metrics.totalActual.toLocaleString()} pcs (${m.metrics.totalQcDefects ?? 0} QC defects: ${m.metrics.totalQcRework ?? 0} Rework, ${m.metrics.totalQcScrap ?? 0} Rejected)`}
                               >
                                 {m.metrics.qualityPct}%
                               </td>

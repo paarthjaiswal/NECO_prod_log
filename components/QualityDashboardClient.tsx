@@ -8,7 +8,6 @@ import {
   BarChart3,
   Calendar,
   CheckCircle2,
-  ClipboardCheck,
   Clock,
   Filter,
   Package,
@@ -22,6 +21,8 @@ import {
   QcBatchStatus,
   QcBatchViewModel,
   QcDefectAttribution,
+  QcDefectReason,
+  QcInspector,
 } from "@/types";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { ROUTES } from "@/lib/routes";
@@ -31,8 +32,12 @@ import { QcBatchInspectorModal } from "./QcBatchInspectorModal";
 
 interface QualityDashboardClientProps {
   initialBatches: QcBatchViewModel[];
+  initialInspectors: QcInspector[];
+  initialDefectReasons: QcDefectReason[];
   masterData: MasterDataState;
   initialDate: string;
+  initialFromDate?: string;
+  initialToDate?: string;
 }
 
 type DatePreset = "today" | "yesterday" | "last7" | "custom";
@@ -53,6 +58,23 @@ function getShortShift(shift: string): string {
   return s;
 }
 
+function getShiftOrder(shift: string): number {
+  const s = getShortShift(shift).toLowerCase();
+  if (s === "shift a") return 1;
+  if (s === "shift b") return 2;
+  if (s === "shift c") return 3;
+  return 9;
+}
+
+function getBatchPriority(batch: QcBatchViewModel): 0 | 1 | 2 {
+  const insp = batch.inspection;
+  if (!insp || insp.status === "pending") return 0;
+  if (insp.status === "in_progress" || insp.batchQty !== batch.batchQty) {
+    return 1;
+  }
+  return 2;
+}
+
 function getQualityPillClass(pct: number | null): string {
   if (pct === null) {
     return "bg-slate-100 text-slate-600 border-slate-200";
@@ -65,17 +87,29 @@ function getQualityPillClass(pct: number | null): string {
 
 export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
   initialBatches,
+  initialInspectors,
+  initialDefectReasons,
   masterData,
   initialDate,
+  initialFromDate,
+  initialToDate,
 }) => {
   const { runWithFeedback } = useFeedback();
 
+  const defaultFrom = initialFromDate || shiftDate(initialDate, -6);
+  const defaultTo = initialToDate || initialDate;
+
   const [batches, setBatches] = useState<QcBatchViewModel[]>(initialBatches);
-  const [datePreset, setDatePreset] = useState<DatePreset>("today");
-  const [fromDate, setFromDate] = useState<string>(initialDate);
-  const [toDate, setToDate] = useState<string>(initialDate);
-  const [customFrom, setCustomFrom] = useState<string>(initialDate);
-  const [customTo, setCustomTo] = useState<string>(initialDate);
+  const [inspectors, setInspectors] =
+    useState<QcInspector[]>(initialInspectors);
+  const [defectReasons, setDefectReasons] =
+    useState<QcDefectReason[]>(initialDefectReasons);
+
+  const [datePreset, setDatePreset] = useState<DatePreset>("last7");
+  const [fromDate, setFromDate] = useState<string>(defaultFrom);
+  const [toDate, setToDate] = useState<string>(defaultTo);
+  const [customFrom, setCustomFrom] = useState<string>(defaultFrom);
+  const [customTo, setCustomTo] = useState<string>(defaultTo);
 
   const [shiftFilter, setShiftFilter] = useState<string>("all");
   const [lineFilter, setLineFilter] = useState<string>("all");
@@ -146,8 +180,9 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
     return Array.from(set).filter(Boolean);
   }, [masterData.lines, batches]);
 
+  // Filter & Bubble-Up Sort: Pending (0) -> In Progress / Qty Changed (1) -> Completed (2)
   const filteredBatches = useMemo(() => {
-    return batches.filter((b) => {
+    const matching = batches.filter((b) => {
       const bStatus: QcBatchStatus = b.inspection?.status || "pending";
       if (statusFilter !== "all" && bStatus !== statusFilter) return false;
       if (
@@ -181,7 +216,31 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
       }
       return true;
     });
+
+    matching.sort((a, b) => {
+      const pDiff = getBatchPriority(a) - getBatchPriority(b);
+      if (pDiff !== 0) return pDiff;
+      const dateCmp = b.logDate.localeCompare(a.logDate);
+      if (dateCmp !== 0) return dateCmp;
+      const sCmp = getShiftOrder(a.shift) - getShiftOrder(b.shift);
+      if (sCmp !== 0) return sCmp;
+      const lCmp = a.line.localeCompare(b.line);
+      if (lCmp !== 0) return lCmp;
+      return a.itemName.localeCompare(b.itemName);
+    });
+
+    return matching;
   }, [batches, statusFilter, shiftFilter, lineFilter, searchQuery]);
+
+  const needsInspectionBatches = useMemo(
+    () => filteredBatches.filter((b) => getBatchPriority(b) < 2),
+    [filteredBatches]
+  );
+
+  const completedBatches = useMemo(
+    () => filteredBatches.filter((b) => getBatchPriority(b) === 2),
+    [filteredBatches]
+  );
 
   // Top KPI summary computed over filtered batches
   const kpis = useMemo(() => {
@@ -191,7 +250,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
     let totalInspectedPcs = 0;
     let totalPassedPcs = 0;
     let totalReworkPcs = 0;
-    let totalScrapPcs = 0;
+    let totalRejectedPcs = 0;
 
     for (const b of filteredBatches) {
       totalBatches++;
@@ -203,11 +262,11 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
         totalInspectedPcs += b.inspection.inspectedQty;
         totalPassedPcs += b.inspection.passedQty;
         totalReworkPcs += b.inspection.reworkQty;
-        totalScrapPcs += b.inspection.scrapQty;
+        totalRejectedPcs += b.inspection.scrapQty;
       }
     }
 
-    const totalFailedPcs = totalReworkPcs + totalScrapPcs;
+    const totalFailedPcs = totalReworkPcs + totalRejectedPcs;
     const batchQualityPct =
       totalInspectedPcs > 0
         ? Number(((totalPassedPcs / totalInspectedPcs) * 100).toFixed(1))
@@ -220,42 +279,10 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
       totalInspectedPcs,
       totalPassedPcs,
       totalReworkPcs,
-      totalScrapPcs,
+      totalRejectedPcs,
       totalFailedPcs,
       batchQualityPct,
     };
-  }, [filteredBatches]);
-
-  // Group batches strictly as Date -> Shift -> Line -> Item
-  const groupedSections = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        key: string;
-        logDate: string;
-        shift: string;
-        line: string;
-        items: QcBatchViewModel[];
-      }
-    >();
-
-    for (const b of filteredBatches) {
-      const key = `${b.logDate}|${b.shift}|${b.line}`;
-      let group = map.get(key);
-      if (!group) {
-        group = {
-          key,
-          logDate: b.logDate,
-          shift: b.shift,
-          line: b.line,
-          items: [],
-        };
-        map.set(key, group);
-      }
-      group.items.push(b);
-    }
-
-    return Array.from(map.values());
   }, [filteredBatches]);
 
   const handleBatchSaved = useCallback(
@@ -273,6 +300,212 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
     },
     []
   );
+
+  const handleInspectorAdded = useCallback((inspector: QcInspector) => {
+    setInspectors((prev) => {
+      if (
+        prev.some(
+          (x) => x.name.toLowerCase() === inspector.name.toLowerCase()
+        )
+      ) {
+        return prev;
+      }
+      return [...prev, inspector].sort((a, b) => a.name.localeCompare(b.name));
+    });
+  }, []);
+
+  const handleDefectReasonAdded = useCallback((reason: QcDefectReason) => {
+    setDefectReasons((prev) => {
+      if (
+        prev.some((x) => x.name.toLowerCase() === reason.name.toLowerCase())
+      ) {
+        return prev;
+      }
+      return [...prev, reason].sort((a, b) => a.name.localeCompare(b.name));
+    });
+  }, []);
+
+  const renderBatchBlock = (batch: QcBatchViewModel) => {
+    const insp = batch.inspection;
+    const status: QcBatchStatus = insp?.status || "pending";
+    const qtyChanged = Boolean(insp) && insp!.batchQty !== batch.batchQty;
+    const isCompleted = status === "completed" && !qtyChanged;
+    const qualityPct =
+      insp && insp.inspectedQty > 0
+        ? Number(((insp.passedQty / insp.inspectedQty) * 100).toFixed(1))
+        : null;
+
+    const cardBorderClass = qtyChanged
+      ? "border-l-4 border-l-rose-500 bg-rose-50/25 border-rose-200 hover:border-rose-400"
+      : status === "pending"
+        ? "border-l-4 border-l-amber-500 bg-amber-50/25 border-amber-200 hover:border-amber-400"
+        : status === "in_progress"
+          ? "border-l-4 border-l-sky-500 bg-sky-50/25 border-sky-200 hover:border-sky-400"
+          : "border-l-4 border-l-emerald-500 bg-white border-emerald-200 hover:border-emerald-400";
+
+    const tracedSummaryText = batch.attributions
+      .map(
+        (a) =>
+          `${a.machineName} (-${a.defectQty})`
+      )
+      .join(", ");
+
+    const tracedFullTooltip = batch.attributions
+      .map(
+        (a) =>
+          `${a.defectType === "scrap" ? "Rejected" : "Rework"} · ${a.machineName} · ${a.operation} (-${a.defectQty})${a.defectReason ? ` [${a.defectReason}]` : ""}`
+      )
+      .join("\n");
+
+    return (
+      <div
+        key={batch.batchId}
+        role="button"
+        tabIndex={0}
+        onClick={() => setActiveBatch(batch)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setActiveBatch(batch);
+          }
+        }}
+        className={`relative text-left p-2.5 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[116px] group cursor-pointer ${cardBorderClass}`}
+      >
+        <div className="space-y-1.5 min-w-0">
+          {/* Row 1 (Header): Item Name on Left + Status Pill on Right */}
+          <div className="flex items-start justify-between gap-1.5 min-w-0">
+            <div className="min-w-0 flex-1">
+              <h3
+                className="font-bold text-xs text-slate-900 leading-tight group-hover:text-teal-700 transition-colors truncate"
+                title={
+                  batch.itemCode
+                    ? `${batch.itemName} (${batch.itemCode})`
+                    : batch.itemName
+                }
+              >
+                {batch.itemName}
+              </h3>
+              {batch.itemCode && (
+                <span className="text-[10px] font-mono text-slate-500 truncate block">
+                  {batch.itemCode}
+                </span>
+              )}
+            </div>
+
+            {qtyChanged ? (
+              <span
+                className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 border border-rose-300 inline-flex items-center gap-0.5 whitespace-nowrap"
+                title={`Inspected against ${insp!.batchQty} pcs; Pre-QC is now ${batch.batchQty} pcs`}
+              >
+                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                <span>Qty Changed</span>
+              </span>
+            ) : isCompleted ? (
+              <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-0.5 whitespace-nowrap">
+                <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                <span>Completed</span>
+              </span>
+            ) : status === "in_progress" ? (
+              <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-100 text-sky-800 border border-sky-200 inline-flex items-center gap-0.5 whitespace-nowrap">
+                <Clock className="w-2.5 h-2.5 shrink-0" />
+                <span>In Progress</span>
+              </span>
+            ) : (
+              <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 whitespace-nowrap">
+                Pending QC
+              </span>
+            )}
+          </div>
+
+          {/* Row 2 (Shift & Line Context): Date · Shift · Line + Batch Qty */}
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-semibold border border-slate-200">
+                {batch.logDate}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold border border-slate-200">
+                {getShortShift(batch.shift)}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white font-semibold">
+                {batch.line}
+              </span>
+            </div>
+
+            <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-900 border border-teal-200 font-mono font-bold shrink-0">
+              Batch: {batch.batchQty} pcs
+            </span>
+          </div>
+        </div>
+
+        {/* Row 3 (Quality Summary / Pending Prompt) */}
+        <div className="mt-2 pt-1.5 border-t border-slate-200/80 space-y-1 min-w-0">
+          {insp && (insp.inspectedQty > 0 || status !== "pending") ? (
+            <>
+              <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-extrabold border shrink-0 ${getQualityPillClass(
+                    qualityPct
+                  )}`}
+                >
+                  {qualityPct !== null ? `${qualityPct}%` : "—"}
+                </span>
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="font-bold text-emerald-700">
+                    Pass:{insp.passedQty}
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span
+                    className={
+                      insp.reworkQty > 0
+                        ? "font-bold text-amber-700"
+                        : "text-slate-400"
+                    }
+                  >
+                    Rew:{insp.reworkQty}
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span
+                    className={
+                      insp.scrapQty > 0
+                        ? "font-bold text-rose-700"
+                        : "text-slate-400"
+                    }
+                  >
+                    Rej:{insp.scrapQty}
+                  </span>
+                </div>
+              </div>
+              {tracedSummaryText ? (
+                <div
+                  className="text-[10px] font-medium text-slate-600 truncate"
+                  title={tracedFullTooltip}
+                >
+                  {tracedSummaryText}
+                </div>
+              ) : (
+                <div className="text-[10px] text-slate-400 truncate">
+                  {insp.inspectorName
+                    ? `Inspector: ${insp.inspectorName}`
+                    : "Click to view / edit QC"}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+              <span className="truncate">
+                {batch.candidateRuns.length > 0
+                  ? `${batch.candidateRuns.length} machine run${batch.candidateRuns.length > 1 ? "s" : ""} logged`
+                  : "No shift machine runs matched"}
+              </span>
+              <span className="font-bold text-teal-700 group-hover:underline shrink-0">
+                Inspect →
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -299,8 +532,8 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
                   </span>
                 </h1>
                 <p className="text-[11px] text-slate-400 hidden sm:block">
-                  Inspect Pre-QC shift batches and attribute rework / scrap back
-                  to exact Operations & Machines
+                  Inspect Pre-QC shift batches and attribute Rework / Rejected
+                  counts back to Operations & Machines
                 </p>
               </div>
             </div>
@@ -326,7 +559,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
         </div>
       </header>
 
-      <main className="w-full max-w-7xl mx-auto px-3 sm:px-5 py-4 space-y-4">
+      <main className="w-full max-w-none px-3 sm:px-5 py-4 space-y-4">
         {/* Top Filter Bar */}
         <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -515,13 +748,13 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
 
           <div className="bg-white rounded-lg border border-rose-200 p-3 shadow-2xs">
             <div className="text-[11px] font-bold uppercase text-rose-700">
-              Failed (Rework + Scrap)
+              Failed (Rework + Rejected)
             </div>
             <div className="text-xl font-black font-mono text-rose-700 mt-0.5">
               {kpis.totalFailedPcs.toLocaleString()}
             </div>
             <div className="text-[11px] text-rose-700/80 font-mono">
-              {kpis.totalReworkPcs} Rework · {kpis.totalScrapPcs} Scrap
+              {kpis.totalReworkPcs} Rework · {kpis.totalRejectedPcs} Rejected
             </div>
           </div>
 
@@ -558,8 +791,8 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
           </div>
         </div>
 
-        {/* Grouped Batch Queue (Date -> Shift -> Line -> Item) */}
-        {groupedSections.length === 0 ? (
+        {/* Compact Batch Blocks: Pending & In Progress FIRST, Completed BELOW */}
+        {filteredBatches.length === 0 ? (
           <div className="bg-white rounded-lg border border-slate-200 p-10 text-center space-y-2">
             <Package className="w-8 h-8 text-slate-300 mx-auto" />
             <p className="text-sm font-bold text-slate-700">
@@ -571,238 +804,46 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
             </p>
           </div>
         ) : (
-          <div className="space-y-4">
-            {groupedSections.map((group) => {
-              const gInspected = group.items.reduce(
-                (s, b) => s + (b.inspection?.inspectedQty || 0),
-                0
-              );
-              const gPassed = group.items.reduce(
-                (s, b) => s + (b.inspection?.passedQty || 0),
-                0
-              );
-              const gBatchPcs = group.items.reduce((s, b) => s + b.batchQty, 0);
-              const gQualityPct =
-                gInspected > 0
-                  ? Number(((gPassed / gInspected) * 100).toFixed(1))
-                  : null;
-
-              return (
-                <section
-                  key={group.key}
-                  className="bg-white rounded-lg border border-slate-200 shadow-2xs overflow-hidden"
-                >
-                  {/* Group Section Header */}
-                  <div className="bg-slate-900 text-white px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                      <span className="font-mono text-teal-300">
-                        {group.logDate}
-                      </span>
-                      <span className="text-slate-500">·</span>
-                      <span>{getShortShift(group.shift)}</span>
-                      <span className="text-slate-500">·</span>
-                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-white">
-                        {group.line}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-mono">
-                        {group.items.length}{" "}
-                        {group.items.length === 1 ? "Batch" : "Batches"} ·{" "}
-                        {gInspected > 0
-                          ? `${gPassed}/${gInspected} Passed`
-                          : `${gBatchPcs} Pre-QC`}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded font-bold border ${getQualityPillClass(
-                          gQualityPct
-                        )}`}
-                      >
-                        {gQualityPct !== null
-                          ? `${gQualityPct}% Quality`
-                          : "Pending QC"}
-                      </span>
-                    </div>
+          <div className="space-y-5">
+            {needsInspectionBatches.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-800">
+                      Needs QC Inspection (Pending & In Progress)
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                      {needsInspectionBatches.length}
+                    </span>
                   </div>
+                </div>
 
-                  {/* Batch Rows */}
-                  <div className="divide-y divide-slate-100">
-                    {group.items.map((batch) => {
-                      const insp = batch.inspection;
-                      const status: QcBatchStatus = insp?.status || "pending";
-                      const failedQty = insp
-                        ? insp.reworkQty + insp.scrapQty
-                        : 0;
-                      const qualityPct =
-                        insp && insp.inspectedQty > 0
-                          ? Number(
-                              (
-                                (insp.passedQty / insp.inspectedQty) *
-                                100
-                              ).toFixed(1)
-                            )
-                          : null;
-                      const qtyChanged =
-                        Boolean(insp) && insp!.batchQty !== batch.batchQty;
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {needsInspectionBatches.map(renderBatchBlock)}
+                </div>
+              </section>
+            )}
 
-                      return (
-                        <div
-                          key={batch.batchId}
-                          className="p-3 sm:px-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 hover:bg-slate-50/70 transition-colors"
-                        >
-                          {/* Left: Item Identity & Traced Machines */}
-                          <div className="space-y-1.5 min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-extrabold text-slate-900">
-                                {batch.itemName}
-                              </span>
-                              {batch.itemCode && (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-mono text-[11px]">
-                                  {batch.itemCode}
-                                </span>
-                              )}
-
-                              {/* Status Pill */}
-                              {status === "completed" ? (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold inline-flex items-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>Completed</span>
-                                </span>
-                              ) : status === "in_progress" ? (
-                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
-                                  <Clock className="w-3 h-3" />
-                                  <span>In Progress</span>
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300 text-[10px] font-bold">
-                                  Pending QC
-                                </span>
-                              )}
-
-                              {qtyChanged && (
-                                <span
-                                  className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-400 text-[10px] font-bold inline-flex items-center gap-1"
-                                  title={`Inspected against ${insp!.batchQty} pcs; current Pre-QC is ${batch.batchQty} pcs`}
-                                >
-                                  <AlertTriangle className="w-3 h-3 text-amber-600" />
-                                  <span>Qty Changed</span>
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Traced Machine Summary Pills */}
-                            {batch.attributions.length > 0 ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {batch.attributions.map((attr) => (
-                                  <span
-                                    key={attr.id}
-                                    className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                                      attr.defectType === "scrap"
-                                        ? "bg-rose-50 text-rose-800 border-rose-200"
-                                        : "bg-amber-50 text-amber-900 border-amber-200"
-                                    }`}
-                                    title={
-                                      attr.defectReason ||
-                                      `${attr.defectType} attributed to ${attr.machineName}`
-                                    }
-                                  >
-                                    {attr.machineName} · {attr.operation} (-
-                                    {attr.defectQty})
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="text-[11px] text-slate-500">
-                                {batch.candidateRuns.length > 0 ? (
-                                  <span>
-                                    Shift Ops:{" "}
-                                    {batch.candidateRuns
-                                      .map(
-                                        (c) =>
-                                          `${c.machineName} (${
-                                            c.operation || "Default"
-                                          })`
-                                      )
-                                      .join(", ")}
-                                  </span>
-                                ) : (
-                                  <span>
-                                    No matching machine runs logged on this
-                                    shift
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Right: Counts, Rating, Action */}
-                          <div className="flex flex-wrap items-center gap-3 shrink-0">
-                            <div className="flex items-center gap-3 text-xs font-mono">
-                              <div className="text-right">
-                                <div className="text-[10px] font-sans uppercase font-bold text-slate-400">
-                                  Batch Qty
-                                </div>
-                                <div className="font-bold text-slate-900">
-                                  {batch.batchQty} pcs
-                                </div>
-                              </div>
-
-                              <div className="text-right">
-                                <div className="text-[10px] font-sans uppercase font-bold text-slate-400">
-                                  Pass / Fail
-                                </div>
-                                {insp ? (
-                                  <div>
-                                    <span className="font-bold text-emerald-700">
-                                      {insp.passedQty}
-                                    </span>
-                                    <span className="text-slate-400"> / </span>
-                                    <span
-                                      className={
-                                        failedQty > 0
-                                          ? "font-bold text-rose-700"
-                                          : "text-slate-500"
-                                      }
-                                    >
-                                      {failedQty}
-                                    </span>
-                                    {failedQty > 0 && (
-                                      <span className="text-[10px] text-slate-500 ml-1">
-                                        ({insp.reworkQty}R/{insp.scrapQty}S)
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span className="text-slate-400">—</span>
-                                )}
-                              </div>
-
-                              <span
-                                className={`px-2 py-1 rounded-md text-xs font-extrabold border min-w-[64px] text-center ${getQualityPillClass(
-                                  qualityPct
-                                )}`}
-                              >
-                                {qualityPct !== null ? `${qualityPct}%` : "—"}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => setActiveBatch(batch)}
-                              className="px-3 py-1.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
-                            >
-                              <ClipboardCheck className="w-3.5 h-3.5" />
-                              <span>Inspect / Edit QC</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+            {completedBatches.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-700">
+                      Completed QC
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      {completedBatches.length}
+                    </span>
                   </div>
-                </section>
-              );
-            })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {completedBatches.map(renderBatchBlock)}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </main>
@@ -811,6 +852,10 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
         <QcBatchInspectorModal
           batch={activeBatch}
           masterData={masterData}
+          inspectors={inspectors}
+          defectReasons={defectReasons}
+          onInspectorAdded={handleInspectorAdded}
+          onDefectReasonAdded={handleDefectReasonAdded}
           onClose={() => setActiveBatch(null)}
           onSaved={handleBatchSaved}
         />

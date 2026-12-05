@@ -194,6 +194,20 @@ export interface FactoryTimeContext {
 export type QcBatchStatus = 'pending' | 'in_progress' | 'completed';
 export type QcDefectType = 'rework' | 'scrap';
 
+export interface QcInspector {
+  id: number;
+  name: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
+export interface QcDefectReason {
+  id: number;
+  name: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
 export interface QcDefectAttribution {
   id: string;
   inspectionId: string;

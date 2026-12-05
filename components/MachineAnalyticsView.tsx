@@ -586,7 +586,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         {/* Quality % */}
         <div
           className={`bg-white p-3 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
-          title={`Good: ${overallMetrics.goodOutput.toLocaleString()} / ${overallMetrics.totalActual.toLocaleString()} pcs (${overallMetrics.totalQcDefects ?? 0} QC defects: ${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Scrap)`}
+          title={`Good: ${overallMetrics.goodOutput.toLocaleString()} / ${overallMetrics.totalActual.toLocaleString()} pcs (${overallMetrics.totalQcDefects ?? 0} QC defects: ${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Rejected)`}
         >
           <div>
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
@@ -600,7 +600,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
             </div>
             <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
               {(overallMetrics.totalQcDefects ?? 0) > 0
-                ? `${overallMetrics.totalQcDefects} QC defects (${overallMetrics.totalQcRework ?? 0}R, ${overallMetrics.totalQcScrap ?? 0}S)`
+                ? `${overallMetrics.totalQcDefects} QC defects (${overallMetrics.totalQcRework ?? 0} Rew, ${overallMetrics.totalQcScrap ?? 0} Rej)`
                 : "Post-QC Quality (100% if Pending QC)"}
             </div>
             <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-1.5">
@@ -1371,7 +1371,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                             : "bg-amber-50 text-amber-800 border-amber-200"
                         }`}
                       >
-                        {d.defectType}
+                        {d.defectType === "scrap" ? "Rejected" : "Rework"}
                       </span>
                     </td>
                     <td className="px-3 py-1.5 text-slate-600">

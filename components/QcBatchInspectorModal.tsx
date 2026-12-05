@@ -9,6 +9,7 @@ import {
   Trash2,
   Wrench,
   X,
+  XCircle,
 } from "lucide-react";
 import {
   MasterDataState,
@@ -17,11 +18,17 @@ import {
   QcBatchViewModel,
   QcCandidateMachineOp,
   QcDefectAttribution,
+  QcDefectReason,
   QcDefectType,
+  QcInspector,
 } from "@/types";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { useFeedback } from "@/context/FeedbackContext";
-import { saveQcBatchInspection } from "@/actions/qualityActions";
+import {
+  addQcDefectReason,
+  addQcInspector,
+  saveQcBatchInspection,
+} from "@/actions/qualityActions";
 
 const INSPECTOR_STORAGE_KEY = "qc_last_inspector_name";
 
@@ -41,6 +48,10 @@ interface DefectRowDraft {
 interface QcBatchInspectorModalProps {
   batch: QcBatchViewModel;
   masterData: MasterDataState;
+  inspectors: QcInspector[];
+  defectReasons: QcDefectReason[];
+  onInspectorAdded: (inspector: QcInspector) => void;
+  onDefectReasonAdded: (reason: QcDefectReason) => void;
   onClose: () => void;
   onSaved: (
     batchId: string,
@@ -66,10 +77,14 @@ function getQualityBadgeClass(pct: number | null): string {
 export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
   batch,
   masterData,
+  inspectors,
+  defectReasons,
+  onInspectorAdded,
+  onDefectReasonAdded,
   onClose,
   onSaved,
 }) => {
-  const { runWithFeedback } = useFeedback();
+  const { runWithFeedback, notifyError, notifySuccess } = useFeedback();
 
   const [inspectorName, setInspectorName] = useState<string>(() => {
     if (batch.inspection?.inspectorName) return batch.inspection.inspectorName;
@@ -82,6 +97,18 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     }
     return "";
   });
+
+  // Inline + Add QC Inspector state
+  const [showAddInspector, setShowAddInspector] = useState<boolean>(false);
+  const [newInspectorInput, setNewInspectorInput] = useState<string>("");
+  const [isAddingInspector, setIsAddingInspector] = useState<boolean>(false);
+
+  // Inline + Add Defect Reason state (rowLocalId tracks which row clicked +)
+  const [addingReasonForRowId, setAddingReasonForRowId] = useState<string | null>(
+    null
+  );
+  const [newReasonInput, setNewReasonInput] = useState<string>("");
+  const [isAddingReason, setIsAddingReason] = useState<boolean>(false);
 
   const [passedQty, setPassedQty] = useState<number>(() =>
     batch.inspection ? batch.inspection.passedQty : batch.batchQty
@@ -121,6 +148,19 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
       }
     }
   }, [inspectorName]);
+
+  // Preserve legacy inspector name in dropdown if not in master list
+  const inspectorOptions = useMemo(() => {
+    const names = inspectors.map((i) => i.name).filter(Boolean);
+    const saved = inspectorName.trim();
+    if (
+      saved &&
+      !names.some((n) => n.toLowerCase() === saved.toLowerCase())
+    ) {
+      return [saved, ...names];
+    }
+    return names;
+  }, [inspectors, inspectorName]);
 
   // Operations run on this (Date, Shift, Line, Item) grouped first
   const shiftOperations = useMemo(() => {
@@ -168,7 +208,14 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     }
 
     return Array.from(result.values()).sort();
-  }, [batch.itemId, batch.itemName, batch.itemCode, masterData.items, masterData.cycleTimes, shiftOperations]);
+  }, [
+    batch.itemId,
+    batch.itemName,
+    batch.itemCode,
+    masterData.items,
+    masterData.cycleTimes,
+    shiftOperations,
+  ]);
 
   const activeMachines = useMemo(() => {
     return (masterData.machines || [])
@@ -180,71 +227,6 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
       });
   }, [masterData.machines]);
 
-  const inspectedQty = passedQty + reworkQty + scrapQty;
-  const failedTotal = reworkQty + scrapQty;
-  const attributedTotal = defectRows.reduce(
-    (sum, r) => sum + Math.max(0, Number(r.defectQty) || 0),
-    0
-  );
-  const remainingToAttribute = failedTotal - attributedTotal;
-  const liveQualityPct =
-    inspectedQty > 0
-      ? Number(((passedQty / inspectedQty) * 100).toFixed(1))
-      : null;
-
-  // Auto-add an empty defect trace row when rework/scrap rises above 0 and none exist
-  useEffect(() => {
-    if (failedTotal > 0 && defectRows.length === 0) {
-      const defaultType: QcDefectType = reworkQty > 0 ? "rework" : "scrap";
-      const defaultOp = shiftOperations[0] || otherItemOperations[0] || "";
-      let machineId = "";
-      let machineName = "";
-      let operatorName = "";
-      let shiftLogId: string | null = null;
-      let isCrossShift = false;
-
-      if (defaultOp) {
-        const opCandidates = batch.candidateRuns.filter(
-          (c) => c.operation.trim().toLowerCase() === defaultOp.toLowerCase()
-        );
-        if (opCandidates.length === 1) {
-          const only = opCandidates[0];
-          machineId = only.machineId;
-          machineName = only.machineName;
-          operatorName = only.operatorName;
-          shiftLogId = only.shiftLogId;
-          isCrossShift = false;
-        } else if (opCandidates.length === 0) {
-          isCrossShift = true;
-        }
-      }
-
-      setDefectRows([
-        {
-          localId: makeLocalId(),
-          defectType: defaultType,
-          defectQty: failedTotal,
-          operation: defaultOp,
-          machineId,
-          machineName,
-          operatorName,
-          shiftLogId,
-          defectReason: "",
-          isCrossShift,
-        },
-      ]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedTotal]);
-
-  const handleAllPassed = () => {
-    setPassedQty(batch.batchQty);
-    setReworkQty(0);
-    setScrapQty(0);
-    setDefectRows([]);
-    setFormError(null);
-  };
-
   const getCandidatesForOp = (op: string): QcCandidateMachineOp[] => {
     const clean = op.trim().toLowerCase();
     if (!clean) return [];
@@ -253,25 +235,23 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     );
   };
 
-  const handleAddDefectRow = () => {
-    const remRework = Math.max(
-      0,
-      reworkQty -
-        defectRows
-          .filter((r) => r.defectType === "rework")
-          .reduce((s, r) => s + (Number(r.defectQty) || 0), 0)
-    );
-    const defaultType: QcDefectType =
-      remRework > 0 ? "rework" : scrapQty > 0 ? "scrap" : "rework";
-    const qtyToFill = Math.max(1, remainingToAttribute);
+  const makeBlankDefectRow = (
+    type: QcDefectType,
+    qty: number
+  ): DefectRowDraft => {
     const defaultOp = shiftOperations[0] || otherItemOperations[0] || "";
-    const opCandidates = defaultOp ? getCandidatesForOp(defaultOp) : [];
+    const opCandidates = defaultOp
+      ? batch.candidateRuns.filter(
+          (c) => c.operation.trim().toLowerCase() === defaultOp.toLowerCase()
+        )
+      : [];
 
     let machineId = "";
     let machineName = "";
     let operatorName = "";
     let shiftLogId: string | null = null;
     let isCrossShift = false;
+
     if (opCandidates.length === 1) {
       machineId = opCandidates[0].machineId;
       machineName = opCandidates[0].machineName;
@@ -281,21 +261,136 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
       isCrossShift = true;
     }
 
-    setDefectRows((prev) => [
-      ...prev,
-      {
-        localId: makeLocalId(),
-        defectType: defaultType,
-        defectQty: qtyToFill,
-        operation: defaultOp,
-        machineId,
-        machineName,
-        operatorName,
-        shiftLogId,
-        defectReason: "",
-        isCrossShift,
-      },
-    ]);
+    return {
+      localId: makeLocalId(),
+      defectType: type,
+      defectQty: Math.max(1, qty),
+      operation: defaultOp,
+      machineId,
+      machineName,
+      operatorName,
+      shiftLogId,
+      defectReason: "",
+      isCrossShift,
+    };
+  };
+
+  const reworkRows = useMemo(
+    () => defectRows.filter((r) => r.defectType === "rework"),
+    [defectRows]
+  );
+  const rejectedRows = useMemo(
+    () => defectRows.filter((r) => r.defectType === "scrap"),
+    [defectRows]
+  );
+
+  const attributedRework = useMemo(
+    () =>
+      reworkRows.reduce(
+        (sum, r) => sum + Math.max(0, Number(r.defectQty) || 0),
+        0
+      ),
+    [reworkRows]
+  );
+  const attributedRejected = useMemo(
+    () =>
+      rejectedRows.reduce(
+        (sum, r) => sum + Math.max(0, Number(r.defectQty) || 0),
+        0
+      ),
+    [rejectedRows]
+  );
+
+  const inspectedQty = passedQty + reworkQty + scrapQty;
+  const remainingRework = reworkQty - attributedRework;
+  const remainingRejected = scrapQty - attributedRejected;
+  const liveQualityPct =
+    inspectedQty > 0
+      ? Number(((passedQty / inspectedQty) * 100).toFixed(1))
+      : null;
+
+  // Auto-seed 1 trace row when Rework rises > 0 and Section B has none
+  useEffect(() => {
+    if (reworkQty > 0 && reworkRows.length === 0) {
+      setDefectRows((prev) => [
+        ...prev,
+        makeBlankDefectRow("rework", reworkQty),
+      ]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reworkQty]);
+
+  // Auto-seed 1 trace row when Rejected rises > 0 and Section C has none
+  useEffect(() => {
+    if (scrapQty > 0 && rejectedRows.length === 0) {
+      setDefectRows((prev) => [
+        ...prev,
+        makeBlankDefectRow("scrap", scrapQty),
+      ]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrapQty]);
+
+  const handleAllPassed = () => {
+    setPassedQty(batch.batchQty);
+    setReworkQty(0);
+    setScrapQty(0);
+    setDefectRows([]);
+    setFormError(null);
+  };
+
+  const handleAddInspectorInline = async () => {
+    const clean = newInspectorInput.trim();
+    if (!clean) return;
+    setIsAddingInspector(true);
+    try {
+      const created = await addQcInspector(clean);
+      onInspectorAdded(created);
+      setInspectorName(created.name);
+      setNewInspectorInput("");
+      setShowAddInspector(false);
+      notifySuccess("QC Inspector Added", `Selected "${created.name}"`);
+    } catch (err) {
+      notifyError(
+        "Failed to Add Inspector",
+        err instanceof Error ? err.message : "Could not save QC inspector."
+      );
+    } finally {
+      setIsAddingInspector(false);
+    }
+  };
+
+  const handleAddDefectReasonInline = async (targetRowId: string) => {
+    const clean = newReasonInput.trim();
+    if (!clean) return;
+    setIsAddingReason(true);
+    try {
+      const created = await addQcDefectReason(clean);
+      onDefectReasonAdded(created);
+      setDefectRows((prev) =>
+        prev.map((r) =>
+          r.localId === targetRowId ? { ...r, defectReason: created.name } : r
+        )
+      );
+      setNewReasonInput("");
+      setAddingReasonForRowId(null);
+      notifySuccess("Defect Reason Added", `Added "${created.name}"`);
+    } catch (err) {
+      notifyError(
+        "Failed to Add Defect Reason",
+        err instanceof Error ? err.message : "Could not save defect reason."
+      );
+    } finally {
+      setIsAddingReason(false);
+    }
+  };
+
+  const handleAddTraceRow = (type: QcDefectType) => {
+    const rem =
+      type === "rework"
+        ? Math.max(1, remainingRework)
+        : Math.max(1, remainingRejected);
+    setDefectRows((prev) => [...prev, makeBlankDefectRow(type, rem)]);
   };
 
   const handleOperationChange = (localId: string, nextOp: string) => {
@@ -304,7 +399,6 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
       prev.map((row) => {
         if (row.localId !== localId) return row;
         if (opCandidates.length === 1) {
-          // Auto-select machine & operator immediately!
           const only = opCandidates[0];
           return {
             ...row,
@@ -330,7 +424,6 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
   };
 
   const handleMachineSelect = (localId: string, encodedVal: string) => {
-    // Format: "run:<shiftLogId>" OR "master:<machineId>"
     setDefectRows((prev) =>
       prev.map((row) => {
         if (row.localId !== localId) return row;
@@ -380,7 +473,9 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     setFormError(null);
 
     if (passedQty < 0 || reworkQty < 0 || scrapQty < 0) {
-      setFormError("Passed, Rework, and Scrap counts cannot be negative.");
+      setFormError(
+        "Passed, Rework, and Rejected counts cannot be negative."
+      );
       return;
     }
     if (inspectedQty > batch.batchQty) {
@@ -390,19 +485,32 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
       return;
     }
 
-    const activeDefectRows =
-      failedTotal > 0 ? defectRows.filter((d) => (Number(d.defectQty) || 0) > 0) : [];
+    const activeReworkRows =
+      reworkQty > 0
+        ? reworkRows.filter((d) => (Number(d.defectQty) || 0) > 0)
+        : [];
+    const activeRejectedRows =
+      scrapQty > 0
+        ? rejectedRows.filter((d) => (Number(d.defectQty) || 0) > 0)
+        : [];
+    const activeDefectRows = [...activeReworkRows, ...activeRejectedRows];
 
-    if (attributedTotal > failedTotal) {
+    if (attributedRework > reworkQty) {
       setFormError(
-        `Attributed defect qty (${attributedTotal}) exceeds Failed qty (${failedTotal}).`
+        `Section B attributed Rework (${attributedRework}) exceeds Rework Qty (${reworkQty}).`
+      );
+      return;
+    }
+    if (attributedRejected > scrapQty) {
+      setFormError(
+        `Section C attributed Rejected (${attributedRejected}) exceeds Rejected Qty (${scrapQty}).`
       );
       return;
     }
 
     if (targetStatus === "completed") {
       if (!inspectorName.trim()) {
-        setFormError("Please enter the QC Inspector Name before completing.");
+        setFormError("Please select or add a QC Inspector before completing.");
         return;
       }
       if (inspectedQty !== batch.batchQty) {
@@ -411,17 +519,25 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
         );
         return;
       }
-      if (attributedTotal !== failedTotal) {
+      if (attributedRework !== reworkQty) {
         setFormError(
-          `All ${failedTotal} failed pcs must be traced to an Operation & Machine (currently ${attributedTotal} / ${failedTotal} attributed).`
+          `Section B (Rework) traceability incomplete: attributed ${attributedRework} of ${reworkQty} Rework pcs.`
+        );
+        return;
+      }
+      if (attributedRejected !== scrapQty) {
+        setFormError(
+          `Section C (Rejected) traceability incomplete: attributed ${attributedRejected} of ${scrapQty} Rejected pcs.`
         );
         return;
       }
       for (let idx = 0; idx < activeDefectRows.length; idx++) {
         const d = activeDefectRows[idx];
         if (!d.operation.trim() || !d.machineName.trim()) {
+          const sectionLabel =
+            d.defectType === "rework" ? "Section B (Rework)" : "Section C (Rejected)";
           setFormError(
-            `Defect row #${idx + 1} is missing an Operation or Machine.`
+            `${sectionLabel} trace row is missing an Operation or Machine.`
           );
           return;
         }
@@ -471,7 +587,9 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               ? "QC Inspection Completed"
               : "QC Draft Saved",
           successDetail: `${batch.itemName}: ${passedQty}/${inspectedQty} passed${
-            failedTotal > 0 ? ` · ${failedTotal} defect(s) attributed` : ""
+            reworkQty + scrapQty > 0
+              ? ` · ${reworkQty} Rework, ${scrapQty} Rejected`
+              : ""
           }`,
           errorTitle: "Could Not Save QC Inspection",
         }
@@ -490,6 +608,290 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const renderTraceRows = (
+    sectionRows: DefectRowDraft[],
+    type: QcDefectType
+  ) => {
+    const isRework = type === "rework";
+    const rowCardBorder = isRework ? "border-amber-200" : "border-rose-200";
+    const reasonNames = defectReasons.map((r) => r.name).filter(Boolean);
+
+    return (
+      <div className="space-y-2.5">
+        {sectionRows.map((row, idx) => {
+          const opCandidates = row.operation
+            ? getCandidatesForOp(row.operation)
+            : [];
+          const machineValue = row.shiftLogId
+            ? `run:${row.shiftLogId}`
+            : row.machineId
+              ? `master:${row.machineId}`
+              : "";
+          const curReason = row.defectReason.trim();
+          const rowReasonOptions =
+            curReason &&
+            !reasonNames.some(
+              (n) => n.toLowerCase() === curReason.toLowerCase()
+            )
+              ? [curReason, ...reasonNames]
+              : reasonNames;
+          const isAddingForThisRow = addingReasonForRowId === row.localId;
+
+          return (
+            <div
+              key={row.localId}
+              className={`p-2.5 rounded-lg border ${rowCardBorder} bg-slate-50/70 space-y-2`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase border ${
+                      isRework
+                        ? "bg-amber-100 text-amber-900 border-amber-300"
+                        : "bg-rose-100 text-rose-900 border-rose-300"
+                    }`}
+                  >
+                    {isRework ? "Rework" : "Rejected"} #{idx + 1}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={row.isCrossShift}
+                      onChange={(e) =>
+                        setDefectRows((prev) =>
+                          prev.map((r) =>
+                            r.localId === row.localId
+                              ? { ...r, isCrossShift: e.target.checked }
+                              : r
+                          )
+                        )
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    <span>Cross-Shift / Carryover</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDefectRows((prev) =>
+                        prev.filter((r) => r.localId !== row.localId)
+                      )
+                    }
+                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                    title="Remove trace row"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                {/* Qty */}
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Qty (pcs)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={row.defectQty}
+                    onChange={(e) =>
+                      setDefectRows((prev) =>
+                        prev.map((r) =>
+                          r.localId === row.localId
+                            ? {
+                                ...r,
+                                defectQty: Math.max(
+                                  1,
+                                  Math.round(Number(e.target.value) || 0)
+                                ),
+                              }
+                            : r
+                        )
+                      )
+                    }
+                    className="w-full px-2 py-1.5 text-xs font-mono font-bold bg-white border border-slate-300 rounded text-slate-900"
+                  />
+                </div>
+
+                {/* Operation */}
+                <div className="sm:col-span-5">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Operation
+                  </label>
+                  <select
+                    value={row.operation}
+                    onChange={(e) =>
+                      handleOperationChange(row.localId, e.target.value)
+                    }
+                    className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
+                  >
+                    <option value="">-- Select Operation --</option>
+                    {shiftOperations.length > 0 && (
+                      <optgroup label="Logged on This Shift & Line">
+                        {shiftOperations.map((op) => (
+                          <option key={`sh_${op}`} value={op}>
+                            {op}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherItemOperations.length > 0 && (
+                      <optgroup label="Other Item Operations (Earlier Shift / Carryover)">
+                        {otherItemOperations.map((op) => (
+                          <option key={`ot_${op}`} value={op}>
+                            {op}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                {/* Machine */}
+                <div className="sm:col-span-5">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Machine{" "}
+                    {opCandidates.length === 1 && row.machineName && (
+                      <span className="text-teal-700 font-bold normal-case">
+                        (Auto-matched)
+                      </span>
+                    )}
+                  </label>
+                  <select
+                    value={machineValue}
+                    onChange={(e) =>
+                      handleMachineSelect(row.localId, e.target.value)
+                    }
+                    className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
+                  >
+                    <option value="">-- Select Machine --</option>
+                    {opCandidates.length > 0 && (
+                      <optgroup label="Ran This Operation (This Shift & Line)">
+                        {opCandidates.map((c) => (
+                          <option
+                            key={c.shiftLogId}
+                            value={`run:${c.shiftLogId}`}
+                          >
+                            {c.machineName}
+                            {c.operatorName ? ` · ${c.operatorName}` : ""} (
+                            {c.actualOutput} pcs)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="All Active Machines (Cross-Shift / Line Override)">
+                      {activeMachines.map((m) => (
+                        <option key={m.id} value={`master:${m.id}`}>
+                          {m.name} ({m.line || "Plant"})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+              </div>
+
+              {/* Defect Reason Dropdown + Inline Add + Operator Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                <div className="sm:col-span-8">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Defect Reason Category
+                  </label>
+                  {isAddingForThisRow ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newReasonInput}
+                        onChange={(e) => setNewReasonInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddDefectReasonInline(row.localId);
+                          }
+                        }}
+                        placeholder="New defect reason (e.g. Oversize bore)..."
+                        className="flex-1 px-2 py-1 text-xs bg-white border border-teal-400 rounded text-slate-900 focus:outline-none focus:border-teal-600"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        disabled={isAddingReason || !newReasonInput.trim()}
+                        onClick={() => handleAddDefectReasonInline(row.localId)}
+                        className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        {isAddingReason ? "Saving..." : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddingReasonForRowId(null);
+                          setNewReasonInput("");
+                        }}
+                        className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={row.defectReason}
+                        onChange={(e) =>
+                          setDefectRows((prev) =>
+                            prev.map((r) =>
+                              r.localId === row.localId
+                                ? { ...r, defectReason: e.target.value }
+                                : r
+                            )
+                          )
+                        }
+                        className="flex-1 px-2 py-1.5 text-xs bg-white border border-slate-300 rounded text-slate-900 font-medium"
+                      >
+                        <option value="">-- Select Defect Reason (Optional) --</option>
+                        {rowReasonOptions.map((reason) => (
+                          <option key={reason} value={reason}>
+                            {reason}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddingReasonForRowId(row.localId);
+                          setNewReasonInput("");
+                        }}
+                        title="Add new defect reason category"
+                        className="px-2 py-1.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold flex items-center gap-0.5 shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="sm:col-span-4 text-[11px] text-slate-500 truncate pb-1">
+                  {row.operatorName ? (
+                    <span>
+                      Operator:{" "}
+                      <strong className="text-slate-700">
+                        {row.operatorName}
+                      </strong>
+                    </span>
+                  ) : (
+                    <span>Operator: Unassigned</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   return (
@@ -560,11 +962,11 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             </div>
           )}
 
-          {/* Section A: Batch Inspection Counts */}
+          {/* Section A: Batch Inspection Counts & Inspector */}
           <div className="bg-slate-50 rounded-lg border border-slate-200 p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                Section A — Batch Inspection Counts
+                Section A — Batch Inspection Counts & Inspector
               </h4>
               <button
                 type="button"
@@ -583,13 +985,69 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
                   QC Inspector Name <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  value={inspectorName}
-                  onChange={(e) => setInspectorName(e.target.value)}
-                  placeholder="Enter inspector name..."
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
-                />
+                {showAddInspector ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newInspectorInput}
+                      onChange={(e) => setNewInspectorInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddInspectorInline();
+                        }
+                      }}
+                      placeholder="Enter inspector name..."
+                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-teal-400 rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      disabled={isAddingInspector || !newInspectorInput.trim()}
+                      onClick={handleAddInspectorInline}
+                      className="px-2.5 py-1.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      {isAddingInspector ? "Saving..." : "Save"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddInspector(false);
+                        setNewInspectorInput("");
+                      }}
+                      className="px-2 py-1.5 rounded-md border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={inspectorName}
+                      onChange={(e) => setInspectorName(e.target.value)}
+                      className="flex-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
+                    >
+                      <option value="">-- Select QC Inspector --</option>
+                      {inspectorOptions.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddInspector(true);
+                        setNewInspectorInput("");
+                      }}
+                      className="px-2.5 py-1.5 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      title="Add new QC Inspector"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -602,7 +1060,9 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                   max={batch.batchQty}
                   value={passedQty}
                   onChange={(e) =>
-                    setPassedQty(Math.max(0, Math.round(Number(e.target.value) || 0)))
+                    setPassedQty(
+                      Math.max(0, Math.round(Number(e.target.value) || 0))
+                    )
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white border border-emerald-300 rounded-md text-emerald-900 focus:outline-none focus:border-emerald-600"
                 />
@@ -635,7 +1095,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
 
               <div>
                 <label className="block text-[11px] font-bold text-rose-700 mb-1">
-                  Scrap / Reject Qty
+                  Rejected Qty (pcs)
                 </label>
                 <input
                   type="number"
@@ -643,14 +1103,14 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                   max={batch.batchQty}
                   value={scrapQty}
                   onChange={(e) => {
-                    const nextScrap = Math.max(
+                    const nextRejected = Math.max(
                       0,
                       Math.round(Number(e.target.value) || 0)
                     );
-                    setScrapQty(nextScrap);
+                    setScrapQty(nextRejected);
                     const nextPassed = Math.max(
                       0,
-                      batch.batchQty - reworkQty - nextScrap
+                      batch.batchQty - reworkQty - nextRejected
                     );
                     setPassedQty(nextPassed);
                   }}
@@ -671,8 +1131,9 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             >
               <div className="font-mono">
                 Passed (<strong>{passedQty}</strong>) + Rework (
-                <strong>{reworkQty}</strong>) + Scrap (<strong>{scrapQty}</strong>
-                ) = <strong>{inspectedQty}</strong> / {batch.batchQty} Inspected
+                <strong>{reworkQty}</strong>) + Rejected (
+                <strong>{scrapQty}</strong>) = <strong>{inspectedQty}</strong>{" "}
+                / {batch.batchQty} Inspected
               </div>
               <div className="font-bold flex items-center gap-2">
                 <span className={OEE_METRIC_COLORS.quality.textClass}>
@@ -696,37 +1157,36 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             </div>
           </div>
 
-          {/* Section B: Trace Defective Items Back to Operation & Machine */}
-          {failedTotal > 0 && (
-            <div className="bg-white rounded-lg border border-slate-200 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Section B: Rework Items Traceability */}
+          {reworkQty > 0 && (
+            <div className="bg-white rounded-lg border border-amber-300 overflow-hidden shadow-2xs">
+              <div className="bg-amber-50/90 border-b border-amber-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                    <Wrench className="w-3.5 h-3.5 text-teal-600" />
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-950 flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5 text-amber-600" />
                     <span>
-                      Section B — Trace Defective Items Back to Operation &
-                      Machine
+                      Section B — Rework Items (Operation & Machine Trace)
                     </span>
                   </h4>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
+                  <p className="text-[11px] text-amber-900/80 mt-0.5">
                     Attributed:{" "}
                     <strong
                       className={
-                        remainingToAttribute === 0
+                        remainingRework === 0
                           ? "text-emerald-700"
-                          : "text-amber-700"
+                          : "text-amber-800"
                       }
                     >
-                      {attributedTotal} / {failedTotal} Failed Pcs
+                      {attributedRework} / {reworkQty} Rework pcs
                     </strong>
-                    {remainingToAttribute > 0 && (
-                      <span className="ml-2 text-amber-700 font-semibold">
-                        (Remaining to attribute: {remainingToAttribute})
+                    {remainingRework > 0 && (
+                      <span className="ml-2 font-semibold text-amber-800">
+                        (Remaining: {remainingRework})
                       </span>
                     )}
-                    {remainingToAttribute < 0 && (
-                      <span className="ml-2 text-rose-700 font-semibold">
-                        (Over-attributed by {Math.abs(remainingToAttribute)})
+                    {remainingRework < 0 && (
+                      <span className="ml-2 font-semibold text-rose-700">
+                        (Over by {Math.abs(remainingRework)})
                       </span>
                     )}
                   </p>
@@ -734,236 +1194,62 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={handleAddDefectRow}
-                  className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                  onClick={() => handleAddTraceRow("rework")}
+                  className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Defect Trace</span>
+                  <span>Add Rework Trace</span>
                 </button>
               </div>
+              <div className="p-3.5">{renderTraceRows(reworkRows, "rework")}</div>
+            </div>
+          )}
 
-              <div className="space-y-2.5">
-                {defectRows.map((row, idx) => {
-                  const opCandidates = row.operation
-                    ? getCandidatesForOp(row.operation)
-                    : [];
-                  const machineValue = row.shiftLogId
-                    ? `run:${row.shiftLogId}`
-                    : row.machineId
-                      ? `master:${row.machineId}`
-                      : "";
-
-                  return (
-                    <div
-                      key={row.localId}
-                      className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2"
+          {/* Section C: Rejected Items Traceability */}
+          {scrapQty > 0 && (
+            <div className="bg-white rounded-lg border border-rose-300 overflow-hidden shadow-2xs">
+              <div className="bg-rose-50/90 border-b border-rose-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-rose-950 flex items-center gap-1.5">
+                    <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                    <span>
+                      Section C — Rejected Items (Operation & Machine Trace)
+                    </span>
+                  </h4>
+                  <p className="text-[11px] text-rose-900/80 mt-0.5">
+                    Attributed:{" "}
+                    <strong
+                      className={
+                        remainingRejected === 0
+                          ? "text-emerald-700"
+                          : "text-rose-800"
+                      }
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-slate-500">
-                          Defect Trace #{idx + 1}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={row.isCrossShift}
-                              onChange={(e) =>
-                                setDefectRows((prev) =>
-                                  prev.map((r) =>
-                                    r.localId === row.localId
-                                      ? { ...r, isCrossShift: e.target.checked }
-                                      : r
-                                  )
-                                )
-                              }
-                              className="rounded border-slate-300"
-                            />
-                            <span>Cross-Shift / Carryover</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDefectRows((prev) =>
-                                prev.filter((r) => r.localId !== row.localId)
-                              )
-                            }
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title="Remove trace row"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
+                      {attributedRejected} / {scrapQty} Rejected pcs
+                    </strong>
+                    {remainingRejected > 0 && (
+                      <span className="ml-2 font-semibold text-rose-800">
+                        (Remaining: {remainingRejected})
+                      </span>
+                    )}
+                    {remainingRejected < 0 && (
+                      <span className="ml-2 font-semibold text-rose-700">
+                        (Over by {Math.abs(remainingRejected)})
+                      </span>
+                    )}
+                  </p>
+                </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                        {/* Type */}
-                        <div className="sm:col-span-2">
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                            Type
-                          </label>
-                          <select
-                            value={row.defectType}
-                            onChange={(e) =>
-                              setDefectRows((prev) =>
-                                prev.map((r) =>
-                                  r.localId === row.localId
-                                    ? {
-                                        ...r,
-                                        defectType: e.target.value as QcDefectType,
-                                      }
-                                    : r
-                                )
-                              )
-                            }
-                            className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
-                          >
-                            <option value="rework">Rework</option>
-                            <option value="scrap">Scrap</option>
-                          </select>
-                        </div>
-
-                        {/* Qty */}
-                        <div className="sm:col-span-1">
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                            Qty
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={row.defectQty}
-                            onChange={(e) =>
-                              setDefectRows((prev) =>
-                                prev.map((r) =>
-                                  r.localId === row.localId
-                                    ? {
-                                        ...r,
-                                        defectQty: Math.max(
-                                          1,
-                                          Math.round(Number(e.target.value) || 0)
-                                        ),
-                                      }
-                                    : r
-                                )
-                              )
-                            }
-                            className="w-full px-2 py-1.5 text-xs font-mono font-bold bg-white border border-slate-300 rounded text-slate-900"
-                          />
-                        </div>
-
-                        {/* Operation */}
-                        <div className="sm:col-span-4">
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                            Operation
-                          </label>
-                          <select
-                            value={row.operation}
-                            onChange={(e) =>
-                              handleOperationChange(row.localId, e.target.value)
-                            }
-                            className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
-                          >
-                            <option value="">-- Select Operation --</option>
-                            {shiftOperations.length > 0 && (
-                              <optgroup label="Logged on This Shift & Line">
-                                {shiftOperations.map((op) => (
-                                  <option key={`sh_${op}`} value={op}>
-                                    {op}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            {otherItemOperations.length > 0 && (
-                              <optgroup label="Other Item Operations (Earlier Shift / Carryover)">
-                                {otherItemOperations.map((op) => (
-                                  <option key={`ot_${op}`} value={op}>
-                                    {op}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                          </select>
-                        </div>
-
-                        {/* Machine */}
-                        <div className="sm:col-span-5">
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                            Machine{" "}
-                            {opCandidates.length === 1 && row.machineName && (
-                              <span className="text-teal-700 font-bold normal-case">
-                                (Auto-matched)
-                              </span>
-                            )}
-                          </label>
-                          <select
-                            value={machineValue}
-                            onChange={(e) =>
-                              handleMachineSelect(row.localId, e.target.value)
-                            }
-                            className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
-                          >
-                            <option value="">-- Select Machine --</option>
-                            {opCandidates.length > 0 && (
-                              <optgroup label="Ran This Operation (This Shift & Line)">
-                                {opCandidates.map((c) => (
-                                  <option
-                                    key={c.shiftLogId}
-                                    value={`run:${c.shiftLogId}`}
-                                  >
-                                    {c.machineName}
-                                    {c.operatorName
-                                      ? ` · ${c.operatorName}`
-                                      : ""}{" "}
-                                    ({c.actualOutput} pcs)
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            <optgroup label="All Active Machines (Cross-Shift / Line Override)">
-                              {activeMachines.map((m) => (
-                                <option key={m.id} value={`master:${m.id}`}>
-                                  {m.name} ({m.line || "Plant"})
-                                </option>
-                              ))}
-                            </optgroup>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                        <div className="sm:col-span-8">
-                          <input
-                            type="text"
-                            value={row.defectReason}
-                            onChange={(e) =>
-                              setDefectRows((prev) =>
-                                prev.map((r) =>
-                                  r.localId === row.localId
-                                    ? { ...r, defectReason: e.target.value }
-                                    : r
-                                )
-                              )
-                            }
-                            placeholder="Reason / Defect Note (e.g. Oversize bore, Chatter mark)..."
-                            className="w-full px-2.5 py-1 text-xs bg-white border border-slate-300 rounded text-slate-900"
-                          />
-                        </div>
-                        <div className="sm:col-span-4 text-[11px] text-slate-500 truncate">
-                          {row.operatorName ? (
-                            <span>
-                              Operator:{" "}
-                              <strong className="text-slate-700">
-                                {row.operatorName}
-                              </strong>
-                            </span>
-                          ) : (
-                            <span>Operator: Unassigned</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={() => handleAddTraceRow("scrap")}
+                  className="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Rejected Trace</span>
+                </button>
               </div>
+              <div className="p-3.5">{renderTraceRows(rejectedRows, "scrap")}</div>
             </div>
           )}
         </div>

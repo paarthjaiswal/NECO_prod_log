@@ -2934,7 +2934,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
         "pcs",
       ],
       [
-        overallBatchQc.isQcAssumed ? "QC Rejected Output (Pending QC)" : "QC Rejected Output (Rework + Scrap)",
+        overallBatchQc.isQcAssumed ? "QC Rejected Output (Pending QC)" : "QC Failed Output (Rework + Rejected)",
         overallBatchQc.qcRejected,
         "pcs",
       ],
