@@ -668,6 +668,11 @@ export function enrichShiftLogs(
         return (Number(a.runNo) || 1) - (Number(b.runNo) || 1);
       })[0];
 
+    // Track defect pieces per (targetRow, groupKey) to avoid double-charging the same physical batch set
+    // on the same shift log while allowing distinct Rework Sets to accumulate cleanly.
+    const reworkGroupsByRow = new Map<EnrichedAnalyticsRow, Map<string, number>>();
+    const scrapGroupsByRow = new Map<EnrichedAnalyticsRow, Map<string, number>>();
+
     for (const attr of qcDefectAttributions) {
       if (
         completedInspectionIds &&
@@ -757,15 +762,41 @@ export function enrichShiftLogs(
       }
 
       if (targetRow) {
-        targetRow.qcDefectQty += qty;
-        if (attr.defectType === "scrap") {
-          targetRow.qcScrapQty += qty;
-        } else {
-          targetRow.qcReworkQty += qty;
+        const groupKey =
+          attr.defectGroupId ||
+          attr.id ||
+          `${attr.inspectionId}:${attr.operation}:${attr.machineId || attr.machineName}`;
+        const targetMap =
+          attr.defectType === "scrap" ? scrapGroupsByRow : reworkGroupsByRow;
+        let rowGroupMap = targetMap.get(targetRow);
+        if (!rowGroupMap) {
+          rowGroupMap = new Map<string, number>();
+          targetMap.set(targetRow, rowGroupMap);
         }
-        const act = Math.max(0, Number(targetRow.actualOutput) || 0);
-        targetRow.goodOutput = Math.max(0, act - targetRow.qcDefectQty);
+        rowGroupMap.set(groupKey, Math.max(rowGroupMap.get(groupKey) || 0, qty));
       }
+    }
+
+    const affectedRows = new Set<EnrichedAnalyticsRow>([
+      ...reworkGroupsByRow.keys(),
+      ...scrapGroupsByRow.keys(),
+    ]);
+    for (const row of affectedRows) {
+      let reworkTotal = 0;
+      const rwMap = reworkGroupsByRow.get(row);
+      if (rwMap) {
+        for (const q of rwMap.values()) reworkTotal += q;
+      }
+      let scrapTotal = 0;
+      const scMap = scrapGroupsByRow.get(row);
+      if (scMap) {
+        for (const q of scMap.values()) scrapTotal += q;
+      }
+      row.qcReworkQty = reworkTotal;
+      row.qcScrapQty = scrapTotal;
+      row.qcDefectQty = reworkTotal + scrapTotal;
+      const act = Math.max(0, Number(row.actualOutput) || 0);
+      row.goodOutput = Math.max(0, act - row.qcDefectQty);
     }
   }
 

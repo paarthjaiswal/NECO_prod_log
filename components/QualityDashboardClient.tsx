@@ -343,18 +343,64 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
           ? "border-l-4 border-l-sky-500 bg-sky-50/25 border-sky-200 hover:border-sky-400"
           : "border-l-4 border-l-emerald-500 bg-white border-emerald-200 hover:border-emerald-400";
 
-    const tracedSummaryText = batch.attributions
-      .map(
-        (a) =>
-          `${a.machineName} (-${a.defectQty})`
-      )
+    const machineTotals = new Map<
+      string,
+      { label: string; groupMax: Map<string, number> }
+    >();
+    const reworkSetNumByGroupId = new Map<string, number>();
+    let reworkSetCounter = 0;
+
+    const sortedAttrs = [...batch.attributions].sort(
+      (a, b) => (a.groupOrder ?? 1) - (b.groupOrder ?? 1)
+    );
+
+    for (const a of sortedAttrs) {
+      const mLabel = (a.machineName || "").trim();
+      if (!mLabel) continue;
+      const mKey = (a.machineId || mLabel).trim().toLowerCase();
+      const groupKey = `${a.defectType}:${a.defectGroupId || a.id}`;
+      const qty = Math.max(0, Number(a.defectQty) || 0);
+
+      let entry = machineTotals.get(mKey);
+      if (!entry) {
+        entry = { label: mLabel, groupMax: new Map() };
+        machineTotals.set(mKey, entry);
+      }
+      entry.groupMax.set(
+        groupKey,
+        Math.max(entry.groupMax.get(groupKey) || 0, qty)
+      );
+
+      if (a.defectType === "rework" && a.defectGroupId) {
+        if (!reworkSetNumByGroupId.has(a.defectGroupId)) {
+          reworkSetCounter += 1;
+          reworkSetNumByGroupId.set(a.defectGroupId, reworkSetCounter);
+        }
+      }
+    }
+
+    const tracedSummaryText = Array.from(machineTotals.values())
+      .map((m) => {
+        let total = 0;
+        for (const q of m.groupMax.values()) total += q;
+        return `${m.label} (-${total})`;
+      })
       .join(", ");
 
-    const tracedFullTooltip = batch.attributions
-      .map(
-        (a) =>
-          `${a.defectType === "scrap" ? "Rejected" : "Rework"} · ${a.machineName} · ${a.operation} (-${a.defectQty})${a.defectReason ? ` [${a.defectReason}]` : ""}`
-      )
+    const tracedFullTooltip = sortedAttrs
+      .map((a) => {
+        const setNum =
+          a.defectType === "rework" && a.defectGroupId
+            ? reworkSetNumByGroupId.get(a.defectGroupId)
+            : undefined;
+        const prefix =
+          a.defectType === "scrap"
+            ? "Rejected"
+            : setNum
+              ? `Rework Set #${setNum}`
+              : "Rework";
+        return `${prefix} · ${a.machineName} · ${a.operation} (-${a.defectQty})${a.defectReason ? ` [${a.defectReason}]` : ""}`;
+      })
       .join("\n");
 
     return (

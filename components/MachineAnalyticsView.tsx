@@ -213,6 +213,24 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
       .sort((a, b) => (b.logDate || "").localeCompare(a.logDate || ""));
   }, [qcDefectAttributions, machineId, machineMeta.name, selectedShift]);
 
+  const sharedSetPeersByGroupId = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ machineName: string; operation: string }>
+    >();
+    for (const a of qcDefectAttributions) {
+      const gId = (a.defectGroupId || "").trim();
+      if (!gId) continue;
+      const list = map.get(gId) || [];
+      list.push({
+        machineName: a.machineName || "Unknown",
+        operation: a.operation || "—",
+      });
+      map.set(gId, list);
+    }
+    return map;
+  }, [qcDefectAttributions]);
+
   const { notifySuccess, notifyError } = useFeedback();
 
   const handleExportMachineExcel = () => {
@@ -1364,15 +1382,38 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                       -{d.defectQty}
                     </td>
                     <td className="px-3 py-1.5">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
-                          d.defectType === "scrap"
-                            ? "bg-rose-50 text-rose-700 border-rose-200"
-                            : "bg-amber-50 text-amber-800 border-amber-200"
-                        }`}
-                      >
-                        {d.defectType === "scrap" ? "Rejected" : "Rework"}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                            d.defectType === "scrap"
+                              ? "bg-rose-50 text-rose-700 border-rose-200"
+                              : "bg-amber-50 text-amber-800 border-amber-200"
+                          }`}
+                        >
+                          {d.defectType === "scrap" ? "Rejected" : "Rework"}
+                        </span>
+                        {d.defectType === "rework" &&
+                          d.defectGroupId &&
+                          (sharedSetPeersByGroupId.get(d.defectGroupId)
+                            ?.length || 0) >= 2 && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 cursor-help whitespace-nowrap"
+                              title={`Shared Rework Set (${d.defectQty} pcs): ${(
+                                sharedSetPeersByGroupId.get(d.defectGroupId) ||
+                                []
+                              )
+                                .map((p) => `${p.machineName} (${p.operation})`)
+                                .join(", ")}`}
+                            >
+                              Shared Set ·{" "}
+                              {
+                                sharedSetPeersByGroupId.get(d.defectGroupId)!
+                                  .length
+                              }{" "}
+                              Ops
+                            </span>
+                          )}
+                      </div>
                     </td>
                     <td className="px-3 py-1.5 text-slate-600">
                       {d.defectReason || "—"}

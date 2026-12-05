@@ -67,6 +67,8 @@ interface DbQcDefectAttributionRow {
   defect_qty: number | null;
   defect_reason: string | null;
   is_cross_shift: boolean | null;
+  defect_group_id?: string | null;
+  group_order?: number | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -145,6 +147,8 @@ function mapAttributionRow(r: DbQcDefectAttributionRow): QcDefectAttribution {
     defectQty: Math.max(0, Number(r.defect_qty) || 0),
     defectReason: r.defect_reason || "",
     isCrossShift: Boolean(r.is_cross_shift),
+    defectGroupId: r.defect_group_id || null,
+    groupOrder: Math.max(1, Number(r.group_order) || 1),
     createdAt: r.created_at || undefined,
     updatedAt: r.updated_at || undefined,
   };
@@ -368,6 +372,7 @@ export async function getQualityBatchesForRange(
           .select("*")
           .gte("log_date", fromDate)
           .lte("log_date", toDate)
+          .order("group_order", { ascending: true })
           .range(from, to)
       ).catch((err) => {
         console.error("Failed fetching qc_defect_attributions:", err);
@@ -403,11 +408,13 @@ export async function getQualityBatchesForRange(
     inspectionByTuple.set(tupleKey, mapped);
   }
 
-  // Group defect attributions by inspection_id and batch_id
+  // Group defect attributions by inspection_id and batch_id (ordered by groupOrder ASC)
+  const sortedAttributions = attributionRows
+    .map(mapAttributionRow)
+    .sort((a, b) => (a.groupOrder ?? 1) - (b.groupOrder ?? 1));
   const attrsByInspectionId = new Map<string, QcDefectAttribution[]>();
   const attrsByBatchId = new Map<string, QcDefectAttribution[]>();
-  for (const row of attributionRows) {
-    const mapped = mapAttributionRow(row);
+  for (const mapped of sortedAttributions) {
     if (mapped.inspectionId) {
       const list = attrsByInspectionId.get(mapped.inspectionId) || [];
       list.push(mapped);
@@ -558,6 +565,8 @@ export interface SaveQcBatchInspectionPayload {
     defectQty: number;
     defectReason?: string;
     isCrossShift?: boolean;
+    defectGroupId?: string | null;
+    groupOrder?: number;
   }>;
 }
 
@@ -595,7 +604,7 @@ export async function saveQcBatchInspection(
 
   const status: QcBatchStatus = normalizeStatus(payload.status);
   const cleanInspector = (payload.inspectorName || "").trim();
-  const attributions = (payload.attributions || []).map((a) => ({
+  const attributions = (payload.attributions || []).map((a, idx) => ({
     shiftLogId: a.shiftLogId || null,
     machineId: a.machineId || null,
     machineName: (a.machineName || "").trim(),
@@ -605,12 +614,75 @@ export async function saveQcBatchInspection(
     defectQty: Math.max(0, Math.round(Number(a.defectQty) || 0)),
     defectReason: (a.defectReason || "").trim(),
     isCrossShift: Boolean(a.isCrossShift),
+    defectGroupId: (a.defectGroupId || "").trim() || null,
+    groupOrder: Math.max(1, Math.round(Number(a.groupOrder) || idx + 1)),
   }));
 
+  // Group Rework attributions by defectGroupId (legacy rows without defectGroupId become 1-row sets)
+  const reworkSetsMap = new Map<
+    string,
+    {
+      groupOrder: number;
+      rows: typeof attributions;
+    }
+  >();
+  attributions.forEach((a, idx) => {
+    if (a.defectType !== "rework") return;
+    const groupKey = a.defectGroupId || `__legacy_rework_${idx}`;
+    const existing = reworkSetsMap.get(groupKey);
+    if (existing) {
+      existing.rows.push(a);
+    } else {
+      reworkSetsMap.set(groupKey, {
+        groupOrder: a.groupOrder,
+        rows: [a],
+      });
+    }
+  });
+
+  // Validate Rework Set consistency & prevent duplicate (Machine, Operation) inside the same set
+  let attributedRework = 0;
+  let setNumber = 0;
+  for (const setGroup of Array.from(reworkSetsMap.values()).sort(
+    (a, b) => a.groupOrder - b.groupOrder
+  )) {
+    setNumber += 1;
+    const rowsInSet = setGroup.rows;
+    if (rowsInSet.length === 0) continue;
+
+    const firstQty = rowsInSet[0].defectQty;
+    const seenMachineOpKeys = new Set<string>();
+    for (const row of rowsInSet) {
+      if (row.defectQty !== firstQty) {
+        throw new Error(
+          `Rework Set #${setNumber} has mismatched piece counts across blamed operations.`
+        );
+      }
+      if (row.machineName && row.operation) {
+        const machineIdentity = (row.machineId || row.machineName)
+          .trim()
+          .toLowerCase();
+        const opIdentity = row.operation.trim().toLowerCase();
+        const pairKey = `${machineIdentity}::${opIdentity}`;
+        if (seenMachineOpKeys.has(pairKey)) {
+          throw new Error(
+            `Rework Set #${setNumber} blames duplicate Machine (${row.machineName}) + Operation (${row.operation}). Remove or pick a different operation/machine.`
+          );
+        }
+        seenMachineOpKeys.add(pairKey);
+      }
+    }
+
+    if (status === "completed" && firstQty < 1) {
+      throw new Error(
+        `Rework Set #${setNumber} must have at least 1 piece in the set.`
+      );
+    }
+
+    attributedRework += firstQty;
+  }
+
   const failedTotal = reworkQty + scrapQty;
-  const attributedRework = attributions
-    .filter((a) => a.defectType === "rework")
-    .reduce((sum, a) => sum + a.defectQty, 0);
   const attributedRejected = attributions
     .filter((a) => a.defectType === "scrap")
     .reduce((sum, a) => sum + a.defectQty, 0);
@@ -627,7 +699,7 @@ export async function saveQcBatchInspection(
     }
     if (attributedRework !== reworkQty) {
       throw new Error(
-        `Rework traceability incomplete: attributed ${attributedRework} of ${reworkQty} Rework pcs.`
+        `Rework traceability incomplete: allocated ${attributedRework} of ${reworkQty} Rework pcs across Rework Sets.`
       );
     }
     if (attributedRejected !== scrapQty) {
@@ -648,7 +720,7 @@ export async function saveQcBatchInspection(
   } else {
     if (attributedRework > reworkQty) {
       throw new Error(
-        `Attributed Rework qty (${attributedRework}) cannot exceed Rework qty (${reworkQty}).`
+        `Allocated Rework qty (${attributedRework}) cannot exceed Rework qty (${reworkQty}).`
       );
     }
     if (attributedRejected > scrapQty) {
@@ -734,6 +806,8 @@ export async function saveQcBatchInspection(
       defect_qty: a.defectQty,
       defect_reason: a.defectReason,
       is_cross_shift: a.isCrossShift,
+      defect_group_id: a.defectGroupId,
+      group_order: a.groupOrder,
     }));
 
     const { data: attrData, error: attrErr } = await supabase
@@ -747,9 +821,9 @@ export async function saveQcBatchInspection(
       );
     }
 
-    savedAttributions = ((attrData as DbQcDefectAttributionRow[]) || []).map(
-      mapAttributionRow
-    );
+    savedAttributions = ((attrData as DbQcDefectAttributionRow[]) || [])
+      .map(mapAttributionRow)
+      .sort((a, b) => (a.groupOrder ?? 1) - (b.groupOrder ?? 1));
   }
 
   revalidatePath("/quality");
@@ -802,6 +876,7 @@ export async function getAnalyticsQcData(
       .select("*")
       .gte("log_date", fromDate)
       .lte("log_date", toDate)
+      .order("group_order", { ascending: true })
       .range(from, to)
   ).catch((err) => {
     console.warn("getAnalyticsQcData attributions warning:", err);
@@ -810,7 +885,8 @@ export async function getAnalyticsQcData(
 
   const attributions = attrRows
     .map(mapAttributionRow)
-    .filter((a) => Boolean(a.inspectionId) && completedIds.has(a.inspectionId));
+    .filter((a) => Boolean(a.inspectionId) && completedIds.has(a.inspectionId))
+    .sort((a, b) => (a.groupOrder ?? 1) - (b.groupOrder ?? 1));
 
   return {
     inspections,

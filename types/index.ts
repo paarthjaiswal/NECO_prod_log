@@ -226,6 +226,8 @@ export interface QcDefectAttribution {
   defectQty: number;
   defectReason: string;
   isCrossShift: boolean;
+  defectGroupId?: string | null;
+  groupOrder?: number;
   createdAt?: string;
   updatedAt?: string;
 }
