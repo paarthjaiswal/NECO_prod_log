@@ -11,6 +11,7 @@ import {
   extractCombinedSplitTotals,
   isMergedSplitGroup,
 } from "@/lib/splitAllocation";
+import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 
 /**
  * Sums the 4 downtime categories (NO/DISC, CHANGE, POWER, OPERATOR).
@@ -1119,6 +1120,14 @@ export function evaluateShiftLock(
   isAdmin: boolean,
   bufferMinutes: number = 30
 ): ShiftLockInfo {
+  if (!ENFORCE_SHIFT_TIME_LOCKS) {
+    return {
+      isEditable: true,
+      status: isAdmin ? "admin_override" : "open",
+      reason: null,
+    };
+  }
+
   // 1. Unit Head Override: Immediate access to all historical and future shifts
   if (isAdmin) {
     return {

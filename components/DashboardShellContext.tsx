@@ -38,6 +38,7 @@ import {
 } from "@/actions/shiftActions";
 import { PRODUCTION_LINES, SHIFTS } from "@/data/initialData";
 import { exportShiftToExcel } from "@/services/excelExport";
+import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import {
   calculateMachineGroupTimeBalance,
   calculateTotalBreakdown,
@@ -663,12 +664,12 @@ export function DashboardShellProvider({
   ]);
 
   const [isShiftLocked, setIsShiftLocked] = useState<boolean>(
-    !isAdmin && !shiftLock.isEditable
+    ENFORCE_SHIFT_TIME_LOCKS && !isAdmin && !shiftLock.isEditable
   );
   const initialLockCheckSkippedRef = useRef(true);
 
   useEffect(() => {
-    if (isAdmin) {
+    if (!ENFORCE_SHIFT_TIME_LOCKS || isAdmin) {
       setIsShiftLocked(false);
       return;
     }
@@ -688,12 +689,16 @@ export function DashboardShellProvider({
     checkShiftEditWindow(selectedDate, selectedShift, 30)
       .then((windowResult) => {
         if (isMounted) {
-          setIsShiftLocked(!isAdmin && !windowResult.is_editable);
+          setIsShiftLocked(
+            ENFORCE_SHIFT_TIME_LOCKS && !isAdmin && !windowResult.is_editable
+          );
         }
       })
       .catch(() => {
         if (isMounted) {
-          setIsShiftLocked(!isAdmin && !shiftLock.isEditable);
+          setIsShiftLocked(
+            ENFORCE_SHIFT_TIME_LOCKS && !isAdmin && !shiftLock.isEditable
+          );
         }
       });
 

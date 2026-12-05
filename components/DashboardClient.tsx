@@ -40,6 +40,7 @@ import {
   isShiftRowEmpty,
 } from "@/services/storageService";
 import { resolveMachineGroupTwoMinuteBuffer } from "@/lib/timeBuffer";
+import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import { useFeedback } from "@/context/FeedbackContext";
 
 // Lazy-loaded: zero RAM impact on shop-floor PCs unless clicked
@@ -578,13 +579,13 @@ export default function DashboardClient({
   }, [selectedDate, selectedShift, masterData.shifts, currentServerNowIst, isAdmin]);
 
   const [isShiftLocked, setIsShiftLocked] = useState<boolean>(
-    !isAdmin && !shiftLock.isEditable
+    ENFORCE_SHIFT_TIME_LOCKS && !isAdmin && !shiftLock.isEditable
   );
   const initialLockCheckSkippedRef = useRef(true);
 
   // Check editability whenever selectedDate or selectedShift changes via server action wrapper
   useEffect(() => {
-    if (isAdmin) {
+    if (!ENFORCE_SHIFT_TIME_LOCKS || isAdmin) {
       setIsShiftLocked(false);
       return;
     }
@@ -607,12 +608,16 @@ export default function DashboardClient({
     checkShiftEditWindow(selectedDate, selectedShift, 30)
       .then((windowResult) => {
         if (isMounted) {
-          setIsShiftLocked(!isAdmin && !windowResult.is_editable);
+          setIsShiftLocked(
+            ENFORCE_SHIFT_TIME_LOCKS && !isAdmin && !windowResult.is_editable
+          );
         }
       })
       .catch(() => {
         if (isMounted) {
-          setIsShiftLocked(!isAdmin && !shiftLock.isEditable);
+          setIsShiftLocked(
+            ENFORCE_SHIFT_TIME_LOCKS && !isAdmin && !shiftLock.isEditable
+          );
         }
       });
 

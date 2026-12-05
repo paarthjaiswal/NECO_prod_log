@@ -25,6 +25,7 @@ import {
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
 import { getDtCategoryColor } from "@/lib/metricColors";
+import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import {
   MachineShiftRow,
   MasterDataState,
@@ -609,7 +610,8 @@ export function OperatorKiosk({
   isShiftLocked: externalShiftLocked = false,
   shiftLock,
 }: OperatorKioskProps) {
-  const isShiftLocked = isReadOnly !== undefined ? isReadOnly : externalShiftLocked;
+  const rawIsShiftLocked = isReadOnly !== undefined ? isReadOnly : externalShiftLocked;
+  const isShiftLocked = ENFORCE_SHIFT_TIME_LOCKS ? rawIsShiftLocked : false;
   const { runWithFeedback } = useFeedback();
   const { machines, operators, items } = masterData;
   const cycleTimes = useMemo(() => masterData.cycleTimes ?? [], [masterData.cycleTimes]);

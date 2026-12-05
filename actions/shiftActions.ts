@@ -6,6 +6,7 @@ import { createAdminClient } from "@/utils/supabase/server";
 import { getIsUnitHead } from "@/actions/authActions";
 import { evaluateShiftLock, isShiftRowEmpty, buildCanonicalItemKey } from "@/services/storageService";
 import { allocateMergedSplitGroup, extractCombinedSplitTotals } from "@/lib/splitAllocation";
+import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import { getFallbackFactoryTimeContext } from "@/utils/factoryTime";
 import {
   MachineShiftRow,
@@ -852,6 +853,10 @@ async function runLocalShiftLockCheck(
   shift: string,
   bufferMinutes: number = 30
 ): Promise<{ is_editable: boolean; reason?: string | null }> {
+  if (!ENFORCE_SHIFT_TIME_LOCKS) {
+    return { is_editable: true, reason: null };
+  }
+
   const supabase = createAdminClient();
   const timeContext = await getFactoryTimeContext();
   let shiftsMaster: ShiftMaster[] = [];
@@ -882,6 +887,8 @@ async function runLocalShiftLockCheck(
 }
 
 async function assertShiftEditable(logDate: string, shift: string) {
+  if (!ENFORCE_SHIFT_TIME_LOCKS) return;
+
   const isAdmin = await isUnitHeadSession();
   if (isAdmin) return; // Unit Head can override past/future shift locks
 
@@ -927,6 +934,10 @@ export async function checkShiftEditWindow(
   shift: string,
   bufferMinutes: number = 30
 ): Promise<{ is_editable: boolean; reason?: string | null }> {
+  if (!ENFORCE_SHIFT_TIME_LOCKS) {
+    return { is_editable: true, reason: null };
+  }
+
   const isAdmin = await isUnitHeadSession();
   if (isAdmin) {
     return { is_editable: true };

@@ -23,6 +23,7 @@ import {
   OpenMachineParams,
   ShiftItemProductionRow,
 } from '@/types';
+import { ENFORCE_SHIFT_TIME_LOCKS } from '@/lib/editLockConfig';
 import {
   calculateEfficiency,
   calculateTotalBreakdown,
@@ -158,7 +159,8 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
   const selectedShift = currentShift;
   const currentLine = propCurrentLine ?? propSelectedLine ?? "Line 1";
   const selectedLine = currentLine;
-  const isReadOnly = propReadOnly !== undefined ? propReadOnly : externalShiftLocked;
+  const rawIsReadOnly = propReadOnly !== undefined ? propReadOnly : externalShiftLocked;
+  const isReadOnly = ENFORCE_SHIFT_TIME_LOCKS ? rawIsReadOnly : false;
   const isShiftLocked = isReadOnly;
   const { runWithFeedback } = useFeedback();
   const onSaveShift = propOnSaveShift ?? propOnSave ?? (async () => {});

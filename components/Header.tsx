@@ -22,6 +22,7 @@ import { SHIFTS } from '@/data/initialData';
 import { logoutUnitHead } from '@/actions/authActions';
 import { useFeedback } from '@/context/FeedbackContext';
 import { ROUTES, withShiftParams } from '@/lib/routes';
+import { ENFORCE_SHIFT_TIME_LOCKS } from '@/lib/editLockConfig';
 
 interface HeaderProps {
   activeTab?: ActiveTab;
@@ -61,9 +62,11 @@ export const Header: React.FC<HeaderProps> = ({
   onSaveShiftLog,
   isSaving = false,
   isAdmin = false,
-  isShiftLocked = false,
-  shiftLock,
+  isShiftLocked: propShiftLocked = false,
+  shiftLock: propShiftLock,
 }) => {
+  const isShiftLocked = ENFORCE_SHIFT_TIME_LOCKS && propShiftLocked;
+  const shiftLock = ENFORCE_SHIFT_TIME_LOCKS ? propShiftLock : undefined;
   void _setActiveTab;
   const pathname = usePathname();
   const resolvedActiveTab: ActiveTab = pathname?.startsWith('/quality')
