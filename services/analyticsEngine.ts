@@ -118,8 +118,8 @@ export interface ProductQcMetrics {
 
 /**
  * Post-QC resolver:
- * Uses real qc_batch_inspections counts when inspectedQty > 0;
- * falls back cleanly to 100% assumed when uninspected / Pending QC.
+ * Strictly considers inspections where status === "completed" and inspectedQty > 0;
+ * falls back cleanly to 100% assumed when uninspected / Pending QC / In Progress.
  */
 export function resolveProductQcMetrics(
   preQcProduction: number,
@@ -127,19 +127,21 @@ export function resolveProductQcMetrics(
   matchingInspections?: QcBatchInspection[]
 ): ProductQcMetrics {
   const prod = Math.max(0, Number(preQcProduction) || 0);
-  const inspectedRows = (matchingInspections || []).filter(
-    (i) => (Number(i.inspectedQty) || 0) > 0
+  const completedRows = (matchingInspections || []).filter(
+    (i) =>
+      (i.status || "").trim().toLowerCase() === "completed" &&
+      (Number(i.inspectedQty) || 0) > 0
   );
-  if (inspectedRows.length > 0) {
-    const inspectedQty = inspectedRows.reduce(
+  if (completedRows.length > 0) {
+    const inspectedQty = completedRows.reduce(
       (sum, i) => sum + Math.max(0, Number(i.inspectedQty) || 0),
       0
     );
-    const qcPassed = inspectedRows.reduce(
+    const qcPassed = completedRows.reduce(
       (sum, i) => sum + Math.max(0, Number(i.passedQty) || 0),
       0
     );
-    const qcRejected = inspectedRows.reduce(
+    const qcRejected = completedRows.reduce(
       (sum, i) =>
         sum +
         Math.max(0, Number(i.reworkQty) || 0) +
@@ -632,20 +634,48 @@ function extractAnalyticsShiftCode(raw?: string | null): string {
   return (m ? m[1] : s).toLowerCase();
 }
 
+function normalizeOpName(raw?: string | null): string {
+  return (raw || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 export function enrichShiftLogs(
   logs: MachineShiftRow[],
   inchargeLookup?: Map<string, string> | ShiftLineInchargeRecord[],
-  qcDefectAttributions?: QcDefectAttribution[]
+  qcDefectAttributions?: QcDefectAttribution[],
+  qcInspections?: QcBatchInspection[]
 ): EnrichedAnalyticsRow[] {
   const enrichedRows = computeAllocatedPlannedMinutes(logs, inchargeLookup);
 
   if (qcDefectAttributions && qcDefectAttributions.length > 0) {
+    // Defense-in-depth: if qcInspections are provided, strictly gate by status === 'completed'
+    const completedInspectionIds = qcInspections
+      ? new Set(
+          qcInspections
+            .filter((i) => (i.status || "").trim().toLowerCase() === "completed")
+            .map((i) => i.id)
+        )
+      : null;
+
     const byLogId = new Map<string, EnrichedAnalyticsRow>();
     for (const r of enrichedRows) {
       if (r.id) byLogId.set(r.id, r);
     }
 
+    const pickSingleBestRun = (candidates: EnrichedAnalyticsRow[]): EnrichedAnalyticsRow =>
+      [...candidates].sort((a, b) => {
+        const actDiff = (Number(b.actualOutput) || 0) - (Number(a.actualOutput) || 0);
+        if (actDiff !== 0) return actDiff;
+        return (Number(a.runNo) || 1) - (Number(b.runNo) || 1);
+      })[0];
+
     for (const attr of qcDefectAttributions) {
+      if (
+        completedInspectionIds &&
+        (!attr.inspectionId || !completedInspectionIds.has(attr.inspectionId))
+      ) {
+        continue;
+      }
+
       const qty = Math.max(0, Number(attr.defectQty) || 0);
       if (qty <= 0) continue;
 
@@ -654,15 +684,15 @@ export function enrichShiftLogs(
         targetRow = byLogId.get(attr.shiftLogId);
       }
 
-      if (!targetRow) {
-        const attrDate = (attr.logDate || "").trim();
-        const attrShift = extractAnalyticsShiftCode(attr.shift);
-        const attrLine = (attr.line || "").trim().toLowerCase();
-        const attrMachId = (attr.machineId || "").trim().toLowerCase();
-        const attrMachName = (attr.machineName || "").trim().toLowerCase();
-        const attrOp = (attr.operation || "").trim().toLowerCase();
-        const attrItem = (attr.itemName || "").trim().toLowerCase();
+      const attrDate = (attr.logDate || "").trim();
+      const attrShift = extractAnalyticsShiftCode(attr.shift);
+      const attrLine = (attr.line || "").trim().toLowerCase();
+      const attrMachId = (attr.machineId || "").trim().toLowerCase();
+      const attrMachName = (attr.machineName || "").trim().toLowerCase();
+      const attrOp = normalizeOpName(attr.operation);
+      const attrItem = (attr.itemName || "").trim().toLowerCase();
 
+      if (!targetRow) {
         const sameMachineShiftRows = enrichedRows.filter((r) => {
           if ((r.date || "").trim() !== attrDate) return false;
           if (attrShift && extractAnalyticsShiftCode(r.shift) !== attrShift) return false;
@@ -676,9 +706,7 @@ export function enrichShiftLogs(
         });
 
         const opMatches = attrOp
-          ? sameMachineShiftRows.filter(
-              (r) => (r.operation || "").trim().toLowerCase() === attrOp
-            )
+          ? sameMachineShiftRows.filter((r) => normalizeOpName(r.operation) === attrOp)
           : [];
         const itemMatches =
           opMatches.length === 0 && attrItem
@@ -695,9 +723,36 @@ export function enrichShiftLogs(
               : sameMachineShiftRows;
 
         if (candidates.length > 0) {
-          targetRow = [...candidates].sort(
-            (a, b) => (Number(b.actualOutput) || 0) - (Number(a.actualOutput) || 0)
-          )[0];
+          targetRow = pickSingleBestRun(candidates);
+        } else if (attr.isCrossShift) {
+          // Cross-shift carryover fallback: find Machine on same date (prefer matching op/item)
+          const sameDateMachineRows = enrichedRows.filter((r) => {
+            if (attrDate && (r.date || "").trim() !== attrDate) return false;
+            const rMachId = (r.machineId || "").trim().toLowerCase();
+            const rMachName = (r.machineName || "").trim().toLowerCase();
+            return (
+              (attrMachId && rMachId === attrMachId) ||
+              (attrMachName && rMachName === attrMachName)
+            );
+          });
+          const crossOp = attrOp
+            ? sameDateMachineRows.filter((r) => normalizeOpName(r.operation) === attrOp)
+            : [];
+          const crossItem =
+            crossOp.length === 0 && attrItem
+              ? sameDateMachineRows.filter(
+                  (r) => (r.itemName || "").trim().toLowerCase() === attrItem
+                )
+              : [];
+          const crossCandidates =
+            crossOp.length > 0
+              ? crossOp
+              : crossItem.length > 0
+                ? crossItem
+                : sameDateMachineRows;
+          if (crossCandidates.length > 0) {
+            targetRow = pickSingleBestRun(crossCandidates);
+          }
         }
       }
 
@@ -1435,7 +1490,8 @@ export function buildProductLineMachineMatrix(
  */
 export function groupByLine(
   enrichedRows: EnrichedAnalyticsRow[],
-  shiftItemTotals?: ShiftItemProductionRow[]
+  shiftItemTotals?: ShiftItemProductionRow[],
+  qcInspections?: QcBatchInspection[]
 ): LineRollupItem[] {
   const lineMap = new Map<string, EnrichedAnalyticsRow[]>();
 
@@ -1494,7 +1550,10 @@ export function groupByLine(
     const lineHasLogged = (shiftItemTotals || []).some(
       (r) => (r.line || "Line 1").toLowerCase() === line.toLowerCase()
     );
-    const qcMetrics = resolveProductQcMetrics(linePreQc, lineHasLogged);
+    const lineInspections = (qcInspections || []).filter(
+      (i) => (i.line || "Line 1").trim().toLowerCase() === line.trim().toLowerCase()
+    );
+    const qcMetrics = resolveProductQcMetrics(linePreQc, lineHasLogged, lineInspections);
 
     result.push({
       line,
@@ -1518,7 +1577,8 @@ export function groupByLine(
  */
 export function groupByShift(
   enrichedRows: EnrichedAnalyticsRow[],
-  shiftItemTotals?: ShiftItemProductionRow[]
+  shiftItemTotals?: ShiftItemProductionRow[],
+  qcInspections?: QcBatchInspection[]
 ): ShiftRollupItem[] {
   const shiftMap = new Map<string, EnrichedAnalyticsRow[]>();
 
@@ -1578,7 +1638,10 @@ export function groupByShift(
     );
     const shiftPreQc = shiftProdRows.reduce((sum, r) => sum + (Number(r.totalProduction) || 0), 0);
     const shiftHasLogged = shiftProdRows.length > 0;
-    const qcMetrics = resolveProductQcMetrics(shiftPreQc, shiftHasLogged);
+    const shiftInspections = (qcInspections || []).filter(
+      (i) => extractAnalyticsShiftCode(i.shift) === extractAnalyticsShiftCode(shift)
+    );
+    const qcMetrics = resolveProductQcMetrics(shiftPreQc, shiftHasLogged, shiftInspections);
 
     // Union (date, line) pairs from both enrichedRows and shiftProdRows
     const dateLineMap = new Map<
@@ -1619,7 +1682,12 @@ export function groupByShift(
 
     const dailyEntries: ShiftDayLineEntry[] = Array.from(dateLineMap.values()).map((entry) => {
       const dlPreQc = entry.prodRows.reduce((sum, p) => sum + (Number(p.totalProduction) || 0), 0);
-      const dlQc = resolveProductQcMetrics(dlPreQc, entry.prodRows.length > 0);
+      const dlInspections = shiftInspections.filter(
+        (i) =>
+          i.logDate === entry.date &&
+          (i.line || "Line 1").trim().toLowerCase() === entry.line.trim().toLowerCase()
+      );
+      const dlQc = resolveProductQcMetrics(dlPreQc, entry.prodRows.length > 0, dlInspections);
       const dlMetrics = calculateOeeMetrics(entry.logRows);
       const dlMachines = new Set(
         entry.logRows.map((r) => r.machineId || r.machineName).filter(Boolean)
@@ -1797,7 +1865,8 @@ export function groupByPeriod(
   enrichedRows: EnrichedAnalyticsRow[],
   granularity: "day" | "week",
   shiftItemTotals?: ShiftItemProductionRow[],
-  masterItems?: ItemMaster[]
+  masterItems?: ItemMaster[],
+  qcInspections?: QcBatchInspection[]
 ): PeriodRollupItem[] {
   const periodMap = new Map<string, { label: string; rows: EnrichedAnalyticsRow[] }>();
 
@@ -1916,7 +1985,16 @@ export function groupByPeriod(
 
     const periodPreQc = matchingProdRows.reduce((sum, r) => sum + (Number(r.totalProduction) || 0), 0);
     const periodHasLogged = matchingProdRows.length > 0;
-    const qcMetrics = resolveProductQcMetrics(periodPreQc, periodHasLogged);
+    const matchingPeriodInspections = (qcInspections || []).filter((i) => {
+      if (!i.logDate) return false;
+      if (granularity === "day") return i.logDate === periodKey;
+      return getIsoWeekInfo(i.logDate).weekKey === periodKey;
+    });
+    const qcMetrics = resolveProductQcMetrics(
+      periodPreQc,
+      periodHasLogged,
+      matchingPeriodInspections
+    );
 
     // Compute Daily Shift-Wise x Item Breakdown only when granularity === 'day'
     let itemShiftBreakdown: DailyItemBreakdown[] = [];
@@ -1991,7 +2069,13 @@ export function groupByPeriod(
         const shiftRows: DailyItemShiftRow[] = orderedShifts.map((shift) => {
           const sProd = bucket.prodRows.filter((p) => p.shift === shift);
           const sPreQc = sProd.reduce((sum, p) => sum + (Number(p.totalProduction) || 0), 0);
-          const qc = resolveProductQcMetrics(sPreQc, sProd.length > 0);
+          const itemShiftInspections = matchingPeriodInspections.filter(
+            (i) =>
+              extractAnalyticsShiftCode(i.shift) === extractAnalyticsShiftCode(shift) &&
+              ((i.itemKey || buildCanonicalItemKey(i.itemCode, i.itemName)).trim().toLowerCase() === bucket.itemKey ||
+                (bucket.itemName && i.itemName.trim().toLowerCase() === bucket.itemName.trim().toLowerCase()))
+          );
+          const qc = resolveProductQcMetrics(sPreQc, sProd.length > 0, itemShiftInspections);
 
           const sLogs = bucket.logRows.filter((r) => r.shift === shift);
           const sMetrics = calculateOeeMetrics(sLogs);
@@ -2015,7 +2099,12 @@ export function groupByPeriod(
         });
 
         const dayPreQc = bucket.prodRows.reduce((sum, p) => sum + (Number(p.totalProduction) || 0), 0);
-        const dayQc = resolveProductQcMetrics(dayPreQc, bucket.prodRows.length > 0);
+        const dayItemInspections = matchingPeriodInspections.filter(
+          (i) =>
+            (i.itemKey || buildCanonicalItemKey(i.itemCode, i.itemName)).trim().toLowerCase() === bucket.itemKey ||
+            (bucket.itemName && i.itemName.trim().toLowerCase() === bucket.itemName.trim().toLowerCase())
+        );
+        const dayQc = resolveProductQcMetrics(dayPreQc, bucket.prodRows.length > 0, dayItemInspections);
         const dayMetrics = calculateOeeMetrics(bucket.logRows);
 
         return {
@@ -2283,7 +2372,8 @@ export function buildGroupedMachineMatrix(
   groupBy: MachineGroupByMode,
   sortFn: (a: MachineRollupItem, b: MachineRollupItem) => number,
   filteredItemProdRows?: ShiftItemProductionRow[],
-  masterItems?: ItemMaster[]
+  masterItems?: ItemMaster[],
+  qcInspections?: QcBatchInspection[]
 ): MachineMatrixGroup[] {
   if (enrichedRows.length === 0) return [];
 
@@ -2406,7 +2496,14 @@ export function buildGroupedMachineMatrix(
       }
     }
 
-    const qcMetrics = resolveProductQcMetrics(preQcProduction, hasLogged);
+    const itemInspections = (qcInspections || []).filter(
+      (i) =>
+        (i.itemKey || buildCanonicalItemKey(i.itemCode, i.itemName)).trim().toLowerCase() ===
+          bucket.itemKey ||
+        (bucket.itemCode && i.itemCode.trim().toLowerCase() === bucket.itemCode.trim().toLowerCase()) ||
+        (bucket.itemName && i.itemName.trim().toLowerCase() === bucket.itemName.trim().toLowerCase())
+    );
+    const qcMetrics = resolveProductQcMetrics(preQcProduction, hasLogged, itemInspections);
     const productivity = calculateMachineProductivity(bucket.rows);
 
     groups.push({

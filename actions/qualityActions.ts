@@ -597,34 +597,47 @@ export async function getAnalyticsQcData(
   }
   const supabase = createAdminClient();
 
-  const [inspRows, attrRows] = await Promise.all([
-    fetchPaginated<DbQcBatchInspectionRow>((from, to) =>
-      supabase
-        .from("qc_batch_inspections")
-        .select("*")
-        .gte("log_date", fromDate)
-        .lte("log_date", toDate)
-        .range(from, to)
-    ).catch((err) => {
-      console.warn("getAnalyticsQcData inspections warning:", err);
-      return [] as DbQcBatchInspectionRow[];
-    }),
+  // Strictly enforce status === 'completed' so draft / in_progress QC never leaks into Analytics
+  const inspRows = await fetchPaginated<DbQcBatchInspectionRow>((from, to) =>
+    supabase
+      .from("qc_batch_inspections")
+      .select("*")
+      .eq("status", "completed")
+      .gte("log_date", fromDate)
+      .lte("log_date", toDate)
+      .range(from, to)
+  ).catch((err) => {
+    console.warn("getAnalyticsQcData inspections warning:", err);
+    return [] as DbQcBatchInspectionRow[];
+  });
 
-    fetchPaginated<DbQcDefectAttributionRow>((from, to) =>
-      supabase
-        .from("qc_defect_attributions")
-        .select("*")
-        .gte("log_date", fromDate)
-        .lte("log_date", toDate)
-        .range(from, to)
-    ).catch((err) => {
-      console.warn("getAnalyticsQcData attributions warning:", err);
-      return [] as DbQcDefectAttributionRow[];
-    }),
-  ]);
+  const inspections = inspRows
+    .map(mapInspectionRow)
+    .filter((i) => i.status === "completed");
+
+  if (inspections.length === 0) {
+    return { inspections: [], attributions: [] };
+  }
+
+  const completedIds = new Set(inspections.map((i) => i.id));
+  const attrRows = await fetchPaginated<DbQcDefectAttributionRow>((from, to) =>
+    supabase
+      .from("qc_defect_attributions")
+      .select("*")
+      .gte("log_date", fromDate)
+      .lte("log_date", toDate)
+      .range(from, to)
+  ).catch((err) => {
+    console.warn("getAnalyticsQcData attributions warning:", err);
+    return [] as DbQcDefectAttributionRow[];
+  });
+
+  const attributions = attrRows
+    .map(mapAttributionRow)
+    .filter((a) => Boolean(a.inspectionId) && completedIds.has(a.inspectionId));
 
   return {
-    inspections: inspRows.map(mapInspectionRow),
-    attributions: attrRows.map(mapAttributionRow),
+    inspections,
+    attributions,
   };
 }

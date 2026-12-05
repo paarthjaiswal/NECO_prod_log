@@ -1,8 +1,8 @@
 "use client";
 import React, { useMemo } from "react";
 import { ExternalLink, Package, Clock, UserCheck } from "lucide-react";
-import { ShiftItemProductionRow } from "@/types";
-import { calculateTotalBreakdown } from "@/services/storageService";
+import { ShiftItemProductionRow, QcBatchInspection } from "@/types";
+import { calculateTotalBreakdown, buildCanonicalItemKey } from "@/services/storageService";
 import {
   EnrichedAnalyticsRow,
   OeeMetrics,
@@ -31,6 +31,7 @@ export interface ShiftSheetReadOnlyContentProps {
   shiftWorkingMinutesOverride?: number;
   shiftInchargeName?: string;
   inchargeLookup?: Map<string, string>;
+  qcInspections?: QcBatchInspection[];
 }
 
 function getOeeBadgeClass(oee: number): string {
@@ -131,6 +132,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
   shiftWorkingMinutesOverride,
   shiftInchargeName,
   inchargeLookup,
+  qcInspections = [],
 }) => {
   const sortedRows = useMemo(() => sortSheetRows(rows), [rows]);
   const totalsMetrics = useMemo(() => calculateOeeMetrics(sortedRows), [sortedRows]);
@@ -697,25 +699,25 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-md px-3 py-2 shadow-2xs">
-          <span
-            className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block"
-            title="OEE = Availability × Productivity × Quality (100%)"
-          >
-            Machine OEE %
-          </span>
-          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
             <span
-              className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
-                totalsMetrics.oeePct
-              )}`}
-              title="OEE = Availability × Productivity × Quality (100%)"
+              className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block"
+              title="OEE = Availability × Productivity × Quality (Post-QC; 100% if Pending QC)"
             >
-              {totalsMetrics.oeePct}%
+              Machine OEE %
             </span>
-            <span
-              className="text-[10px] font-mono inline-flex items-center gap-1 flex-wrap"
-              title="Availability = (Total Time − Power − Break Down) / Total Time | Productivity = (Actual × CT) / Available Time | Quality = 100% Assumed"
-            >
+            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+              <span
+                className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                  totalsMetrics.oeePct
+                )}`}
+                title="OEE = Availability × Productivity × Quality (Post-QC; 100% if Pending QC)"
+              >
+                {totalsMetrics.oeePct}%
+              </span>
+              <span
+                className="text-[10px] font-mono inline-flex items-center gap-1 flex-wrap"
+                title={`Availability = (Total Time − Power − Break Down) / Total Time | Productivity = (Actual × CT) / Available Time | Quality = Good (${totalsMetrics.goodOutput}) / Actual (${totalsMetrics.totalActual})`}
+              >
               <span className={`px-1 py-0.2 rounded border font-bold ${OEE_METRIC_COLORS.availability.badgeClass}`}>
                 A:{totalsMetrics.availabilityPct}%
               </span>
@@ -912,13 +914,21 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                   <th className="px-3 py-2">Item</th>
                   {groupByShift && <th className="px-3 py-2">Shift</th>}
                   <th className="px-3 py-2 text-right">Total Production (Pre-QC)</th>
-                  <th className="px-3 py-2 text-right">QC Passed (100% Assumed)</th>
+                  <th className="px-3 py-2 text-right">QC Passed</th>
                   <th className="px-3 py-2">Remarks</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {sortedProdRows.map((p, idx) => {
-                  const qc = resolveProductQcMetrics(Number(p.totalProduction) || 0, true);
+                  const pKey = (p.itemKey || buildCanonicalItemKey(p.itemCode, p.itemName)).trim().toLowerCase();
+                  const matchedInsps = qcInspections.filter((insp) => {
+                    if (p.date && insp.logDate !== p.date) return false;
+                    if (p.line && (insp.line || "").trim().toLowerCase() !== p.line.trim().toLowerCase()) return false;
+                    if (p.shift && (insp.shift || "").trim().toLowerCase().slice(0, 7) !== p.shift.trim().toLowerCase().slice(0, 7)) return false;
+                    const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
+                    return iKey === pKey || (Boolean(p.id) && insp.batchId === p.id);
+                  });
+                  const qc = resolveProductQcMetrics(Number(p.totalProduction) || 0, true, matchedInsps);
                   return (
                     <tr key={p.id || `${p.shift}_${p.line}_${p.itemKey}_${idx}`} className="hover:bg-slate-50">
                       <td className="px-3 py-2 font-sans">
@@ -948,6 +958,11 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                       </td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums font-bold text-emerald-700">
                         {qc.qcPassed.toLocaleString()} pcs
+                        {!qc.isQcAssumed && (
+                          <span className="ml-1 text-[10px] font-semibold text-teal-700">
+                            ({qc.qcPassPct}%)
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-slate-600">
                         {(p.remarks || "").trim() || <span className="text-slate-300">—</span>}
@@ -965,7 +980,20 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                     {totalPreQc.toLocaleString()} pcs
                   </td>
                   <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-800">
-                    {totalPreQc.toLocaleString()} pcs
+                    {sortedProdRows
+                      .reduce((sum, p) => {
+                        const pKey = (p.itemKey || buildCanonicalItemKey(p.itemCode, p.itemName)).trim().toLowerCase();
+                        const matchedInsps = qcInspections.filter((insp) => {
+                          if (p.date && insp.logDate !== p.date) return false;
+                          if (p.line && (insp.line || "").trim().toLowerCase() !== p.line.trim().toLowerCase()) return false;
+                          if (p.shift && (insp.shift || "").trim().toLowerCase().slice(0, 7) !== p.shift.trim().toLowerCase().slice(0, 7)) return false;
+                          const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
+                          return iKey === pKey || (Boolean(p.id) && insp.batchId === p.id);
+                        });
+                        return sum + resolveProductQcMetrics(Number(p.totalProduction) || 0, true, matchedInsps).qcPassed;
+                      }, 0)
+                      .toLocaleString()}{" "}
+                    pcs
                   </td>
                   <td className="px-3 py-2" />
                 </tr>

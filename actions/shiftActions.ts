@@ -2555,17 +2555,23 @@ export async function saveShiftItemProduction(
 ): Promise<{ success: boolean; savedCount: number }> {
   const supabase = createAdminClient();
 
-  // 1. Delete existing rows for this date, shift, and line first (so clearing to 0 cleans DB)
-  const { error: delErr } = await supabase
+  // 1. Fetch existing rows so we preserve their UUID primary keys (never orphan qc_batch_inspections.batch_id)
+  const { data: existingRows, error: fetchErr } = await supabase
     .from("shift_item_production")
-    .delete()
+    .select("id, item_key")
     .eq("log_date", date)
     .eq("shift", shift)
     .eq("line", line);
 
-  if (delErr) {
-    console.error("Failed to delete existing shift_item_production:", delErr);
-    throw new Error(`Failed to clear existing finished production: ${delErr.message}`);
+  if (fetchErr) {
+    console.error("Failed to fetch existing shift_item_production:", fetchErr);
+    throw new Error(`Failed to load existing finished production: ${fetchErr.message}`);
+  }
+
+  const existingByKey = new Map<string, string>();
+  for (const ex of existingRows || []) {
+    const k = (ex.item_key || "").trim().toLowerCase();
+    if (k && ex.id) existingByKey.set(k, ex.id);
   }
 
   // 2. Filter out empty rows ((Number(r.totalProduction) || 0) <= 0 && !(r.remarks || "").trim())
@@ -2575,48 +2581,82 @@ export async function saveShiftItemProduction(
     return qty > 0 || rem.length > 0;
   });
 
-  if (nonEmptyRows.length === 0) {
-    revalidatePath("/");
-    return { success: true, savedCount: 0 };
-  }
-
-  // 3. Deduplicate by itemKey (if duplicates exist, keep the last non-empty entry)
+  // 3. Deduplicate by itemKey (keep the last non-empty entry)
   const dedupMap = new Map<string, ShiftItemProductionRow>();
   for (const r of nonEmptyRows) {
     const key = r.itemKey || buildCanonicalItemKey(r.itemCode, r.itemName);
     if (!key) continue;
-    dedupMap.set(key, { ...r, itemKey: key });
+    dedupMap.set(key.trim().toLowerCase(), { ...r, itemKey: key });
   }
 
-  const payloads = Array.from(dedupMap.values()).map((r) => ({
-    log_date: date,
-    shift: shift,
-    line: line,
-    item_key: r.itemKey,
-    item_id: r.itemId || null,
-    item_code: (r.itemCode || "").trim(),
-    item_name: (r.itemName || "").trim(),
-    total_production: Math.max(0, Math.round(Number(r.totalProduction) || 0)),
-    remarks: (r.remarks || "").trim(),
-    updated_at: new Date().toISOString(),
-  }));
+  const nowIso = new Date().toISOString();
+  const toUpdate: Array<{ id: string; payload: Record<string, unknown> }> = [];
+  const toInsert: Array<Record<string, unknown>> = [];
+  const retainedIds = new Set<string>();
 
-  if (payloads.length === 0) {
-    revalidatePath("/");
-    return { success: true, savedCount: 0 };
+  for (const [normKey, r] of dedupMap.entries()) {
+    const basePayload = {
+      log_date: date,
+      shift: shift,
+      line: line,
+      item_key: r.itemKey,
+      item_id: r.itemId || null,
+      item_code: (r.itemCode || "").trim(),
+      item_name: (r.itemName || "").trim(),
+      total_production: Math.max(0, Math.round(Number(r.totalProduction) || 0)),
+      remarks: (r.remarks || "").trim(),
+      updated_at: nowIso,
+    };
+
+    const existingId = existingByKey.get(normKey) || (r.id && Array.from(existingByKey.values()).includes(r.id) ? r.id : undefined);
+    if (existingId) {
+      retainedIds.add(existingId);
+      toUpdate.push({ id: existingId, payload: basePayload });
+    } else {
+      toInsert.push(basePayload);
+    }
   }
 
-  const { error: insertErr } = await supabase
-    .from("shift_item_production")
-    .insert(payloads);
+  const idsToDelete = (existingRows || [])
+    .map((ex) => ex.id)
+    .filter((id): id is string => Boolean(id) && !retainedIds.has(id));
 
-  if (insertErr) {
-    console.error("Failed to insert shift_item_production:", insertErr);
-    throw new Error(`Failed to save finished production: ${insertErr.message}`);
+  if (idsToDelete.length > 0) {
+    const { error: delErr } = await supabase
+      .from("shift_item_production")
+      .delete()
+      .in("id", idsToDelete);
+    if (delErr) {
+      console.error("Failed to delete removed shift_item_production:", delErr);
+      throw new Error(`Failed to remove cleared finished production: ${delErr.message}`);
+    }
+  }
+
+  if (toUpdate.length > 0) {
+    const updateResults = await Promise.all(
+      toUpdate.map(({ id, payload }) =>
+        supabase.from("shift_item_production").update(payload).eq("id", id)
+      )
+    );
+    const firstUpdateErr = updateResults.find((res) => res.error)?.error;
+    if (firstUpdateErr) {
+      console.error("Failed to update shift_item_production:", firstUpdateErr);
+      throw new Error(`Failed to save finished production: ${firstUpdateErr.message}`);
+    }
+  }
+
+  if (toInsert.length > 0) {
+    const { error: insertErr } = await supabase
+      .from("shift_item_production")
+      .insert(toInsert);
+    if (insertErr) {
+      console.error("Failed to insert shift_item_production:", insertErr);
+      throw new Error(`Failed to save finished production: ${insertErr.message}`);
+    }
   }
 
   revalidatePath("/");
-  return { success: true, savedCount: payloads.length };
+  return { success: true, savedCount: dedupMap.size };
 }
 
 export async function getAnalyticsItemProduction(

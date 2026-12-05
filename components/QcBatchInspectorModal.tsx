@@ -478,6 +478,13 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
       );
 
       if (res?.success) {
+        if (typeof window !== "undefined") {
+          try {
+            localStorage.setItem("neco_qc_last_updated_at", String(Date.now()));
+          } catch {
+            // ignore storage errors
+          }
+        }
         onSaved(batch.batchId, res.inspection, res.attributions);
       }
     } finally {

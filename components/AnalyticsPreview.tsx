@@ -489,13 +489,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   // Tab 2: Line Rollups
   const lineRollups = useMemo(() => {
-    return groupByLine(filteredRows, filteredShiftItemTotals);
-  }, [filteredRows, filteredShiftItemTotals]);
+    return groupByLine(filteredRows, filteredShiftItemTotals, qcInspections);
+  }, [filteredRows, filteredShiftItemTotals, qcInspections]);
 
   // Tab 3: Shift Rollups
   const shiftRollups = useMemo(() => {
-    return groupByShift(filteredRows, filteredShiftItemTotals);
-  }, [filteredRows, filteredShiftItemTotals]);
+    return groupByShift(filteredRows, filteredShiftItemTotals, qcInspections);
+  }, [filteredRows, filteredShiftItemTotals, qcInspections]);
 
   const [shiftSheetModal, setShiftSheetModal] = useState<{
     date: string;
@@ -519,9 +519,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       filteredRows,
       periodGranularity,
       filteredShiftItemTotals,
-      masterData?.items
+      masterData?.items,
+      qcInspections
     );
-  }, [filteredRows, periodGranularity, filteredShiftItemTotals, masterData?.items]);
+  }, [filteredRows, periodGranularity, filteredShiftItemTotals, masterData?.items, qcInspections]);
 
   // Auto-expand single date row in Chronological Trends when in Single Date mode
   useEffect(() => {
@@ -575,6 +576,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
       let diff = 0;
       if (machineSortKey === "oee") diff = a.metrics.oeePct - b.metrics.oeePct;
+      else if (machineSortKey === "availability") diff = a.metrics.availabilityPct - b.metrics.availabilityPct;
+      else if (machineSortKey === "quality") diff = a.metrics.qualityPct - b.metrics.qualityPct;
       else if (machineSortKey === "actual") diff = a.metrics.totalActual - b.metrics.totalActual;
       else if (machineSortKey === "downtime" || machineSortKey === "totalBd") {
         diff = a.breakdowns.totalBdMinutes - b.breakdowns.totalBdMinutes;
@@ -615,9 +618,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       machineGroupBy,
       machineComparator,
       filteredShiftItemTotals,
-      masterData?.items
+      masterData?.items,
+      qcInspections
     );
-  }, [filteredRows, machineGroupBy, machineComparator, filteredShiftItemTotals, masterData?.items]);
+  }, [filteredRows, machineGroupBy, machineComparator, filteredShiftItemTotals, masterData?.items, qcInspections]);
 
   const machineRollups = useMemo(() => {
     return groupByMachine(filteredRows).sort(machineComparator);
@@ -942,6 +946,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         operatorLabel: dsOperator === "all" ? "All Operators" : dsOperator,
         rows: dailySheetRows,
         itemProdRows: dailySheetItemProdRows,
+        qcInspections,
       });
       notifySuccess(
         "Daily Sheet Exported",
@@ -963,6 +968,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     dsOptions.machines,
     dailySheetRows,
     dailySheetItemProdRows,
+    qcInspections,
     notifySuccess,
     notifyError,
   ]);
@@ -1020,6 +1026,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         periodGranularity,
         masterData,
         shiftItemTotals: filteredShiftItemTotals,
+        qcInspections,
       });
       notifySuccess(
         "Excel Export Complete",
@@ -1037,6 +1044,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     periodGranularity,
     masterData,
     filteredShiftItemTotals,
+    qcInspections,
     fromDate,
     toDate,
     notifySuccess,
@@ -3584,7 +3592,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     className="bg-slate-50 border border-slate-200 rounded px-2 py-1 font-semibold text-slate-800"
                   >
                     <option value="oee">OEE %</option>
+                    <option value="availability">Availability %</option>
                     <option value="productivity">Productivity %</option>
+                    <option value="quality">Quality %</option>
                     <option value="actual">Actual Output</option>
                     <option value="downtime">Downtime Minutes</option>
                     <option value="name">Machine Name</option>
@@ -3970,9 +3980,16 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th className="px-3 py-2.5 text-right">Good Output</th>
                       <th className="px-3 py-2.5 text-right">Downtime</th>
                       <th
-                        className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                        onClick={() => handleMachineColumnSort("availability")}
+                        className={`px-3 py-2.5 text-right cursor-pointer hover:brightness-110 select-none whitespace-nowrap ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                        title="Availability % = (Total Time − Power − Break Down) / Total Time"
                       >
                         Avail %
+                        {machineSortKey === "availability" && (
+                          <span className="ml-1 text-white">
+                            {machineSortOrder === "asc" ? "↑" : "↓"}
+                          </span>
+                        )}
                       </th>
                       <th
                         onClick={() => handleMachineColumnSort("productivity")}
@@ -3987,11 +4004,29 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         )}
                       </th>
                       <th
-                        className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                        onClick={() => handleMachineColumnSort("quality")}
+                        className={`px-3 py-2.5 text-right cursor-pointer hover:brightness-110 select-none whitespace-nowrap ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                        title="Post-QC Quality % = Good Output / Actual Output (100% if Pending QC)"
                       >
                         Qual %
+                        {machineSortKey === "quality" && (
+                          <span className="ml-1 text-white">
+                            {machineSortOrder === "asc" ? "↑" : "↓"}
+                          </span>
+                        )}
                       </th>
-                      <th className="px-3 py-2.5 text-right font-black">Machine OEE</th>
+                      <th
+                        onClick={() => handleMachineColumnSort("oee")}
+                        className="px-3 py-2.5 text-right font-black cursor-pointer hover:text-emerald-300 select-none whitespace-nowrap"
+                        title="OEE % = Availability × Productivity × Quality"
+                      >
+                        Machine OEE
+                        {machineSortKey === "oee" && (
+                          <span className="ml-1 text-emerald-300">
+                            {machineSortOrder === "asc" ? "↑" : "↓"}
+                          </span>
+                        )}
+                      </th>
                       <th className="px-3 py-2.5 text-center">Jump</th>
                     </tr>
                   </thead>
@@ -4510,6 +4545,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 groupByShift={dsShift === "all"}
                 shiftInchargeName={dsInchargeLabel}
                 inchargeLookup={inchargeLookupMap}
+                qcInspections={qcInspections}
                 emptyMessage={
                   dsDate
                     ? `No machine log rows recorded for ${dsDate} matching the selected sheet filters.`
@@ -4533,6 +4569,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         filteredItemProduction={filteredShiftItemTotals}
         hasActiveScopeFilter={hasActiveScopeFilter}
         inchargeLookup={inchargeLookupMap}
+        qcInspections={qcInspections}
         onClose={() => setShiftSheetModal(null)}
         onSelectMachine={(machineId) => handleSelectAnalyticsMachine(machineId)}
         onOpenShiftSheet={onOpenShiftSheet}

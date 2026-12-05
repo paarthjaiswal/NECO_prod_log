@@ -5,8 +5,9 @@ import {
   MasterDataState,
   ItemProductionRollup,
   ShiftItemProductionRow,
+  QcBatchInspection,
 } from "@/types";
-import { calculateTotalBreakdown } from "@/services/storageService";
+import { calculateTotalBreakdown, buildCanonicalItemKey } from "@/services/storageService";
 import { INITIAL_MACHINES, PRODUCTION_LINES } from "@/data/initialData";
 import {
   computeAllocatedPlannedMinutes,
@@ -2436,7 +2437,12 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     { label: "Plan %", value: `${overallMetrics.planAchievementPct}%` },
     { label: "Quality %", value: `${overallMetrics.qualityPct}%` },
     { label: "Total Prod (Pre-QC)", value: `${(product.preQcProduction ?? product.finishedProduction ?? 0).toLocaleString()} pcs` },
-    { label: "Quality Inspection", value: "100.00% Passed (Assumed - Pre-QC)" },
+    {
+      label: "Quality Inspection",
+      value: product.qcMetrics?.isQcAssumed
+        ? `${overallMetrics.qualityPct}% (Pending QC)`
+        : `${product.qcMetrics.qcPassPct}% Passed (${product.qcMetrics.qcPassed}/${product.qcMetrics.inspectedQty ?? product.preQcProduction})`,
+    },
     { label: "Actual Output", value: overallMetrics.totalActual },
     { label: "Scheduled Target", value: overallMetrics.totalStd },
     { label: "Good Output", value: overallMetrics.goodOutput },
@@ -2837,10 +2843,11 @@ export interface ExportFilteredAnalyticsParams {
   periodGranularity?: "day" | "week";
   masterData?: MasterDataState;
   shiftItemTotals?: ShiftItemProductionRow[];
+  qcInspections?: QcBatchInspection[];
 }
 
 export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsParams): void {
-  const { filteredRows, activeFilters, periodGranularity = "day", masterData, shiftItemTotals } = params;
+  const { filteredRows, activeFilters, periodGranularity = "day", masterData, shiftItemTotals, qcInspections = [] } = params;
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
 
@@ -2849,6 +2856,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     (sum, r) => sum + (Number(r.totalProduction) || 0),
     0
   );
+  const overallBatchQc = resolveProductQcMetrics(totalPreQc, totalPreQc > 0, qcInspections);
 
   const metadataList = buildFilterMetadataList({
     reportTitle: "Executive Manufacturing Analytics & OEE Report",
@@ -2862,7 +2870,12 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     { label: "Plan %", value: `${overallMetrics.planAchievementPct}%` },
     { label: "Quality %", value: `${overallMetrics.qualityPct}%` },
     { label: "Total Prod (Pre-QC)", value: `${totalPreQc.toLocaleString()} pcs` },
-    { label: "Quality Pass Rate", value: "100.00% (Assumed - Pre-QC)" },
+    {
+      label: "Quality Pass Rate",
+      value: overallBatchQc.isQcAssumed
+        ? `${overallMetrics.qualityPct}% (Pending QC)`
+        : `${overallBatchQc.qcPassPct}% (${overallBatchQc.qcPassed}/${overallBatchQc.inspectedQty ?? totalPreQc})`,
+    },
     { label: "Actual Output", value: overallMetrics.totalActual },
     { label: "Scheduled Target", value: overallMetrics.totalStd },
     { label: "Good Output", value: overallMetrics.goodOutput },
@@ -2883,7 +2896,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
       [
         "Overall OEE %",
         `${overallMetrics.oeePct}%`,
-        "Availability × Productivity × Quality (100%)",
+        "Availability × Productivity × Quality (Post-QC)",
       ],
       [
         "Availability %",
@@ -2915,8 +2928,16 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     headers: ["Metric", "Value", "Unit"],
     rows: [
       ["Total Production (Pre-QC)", totalPreQc, "pcs"],
-      ["QC Passed Output (Assumed)", totalPreQc, "pcs"],
-      ["QC Rejected Output (Assumed)", 0, "pcs"],
+      [
+        overallBatchQc.isQcAssumed ? "QC Passed Output (Pending QC)" : "QC Passed Output (Completed)",
+        overallBatchQc.qcPassed,
+        "pcs",
+      ],
+      [
+        overallBatchQc.isQcAssumed ? "QC Rejected Output (Pending QC)" : "QC Rejected Output (Rework + Scrap)",
+        overallBatchQc.qcRejected,
+        "pcs",
+      ],
       ["Scheduled Target (Std)", overallMetrics.totalStd, "pcs"],
       ["Actual Output", overallMetrics.totalActual, "pcs"],
       ["Good Output", overallMetrics.goodOutput, "pcs"],
@@ -3041,7 +3062,8 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
   const products = buildProductLineMachineMatrix(
     filteredRows,
     shiftItemTotals,
-    masterData?.machines
+    masterData?.machines,
+    qcInspections
   );
   const pHeaders = [
     "Product Name",
@@ -3052,7 +3074,7 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
-    "QC Pass % (Assumed)",
+    "Batch QC Pass %",
     "Plan %",
     "Downtime (m)",
     "Avail %",
@@ -3069,7 +3091,9 @@ export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsP
     p.metrics.totalActual,
     p.metrics.goodOutput,
     p.preQcProduction ?? p.finishedProduction ?? 0,
-    "100.00%",
+    p.qcMetrics?.isQcAssumed
+      ? "Pending QC (100%)"
+      : `${p.qcMetrics.qcPassPct}%`,
     `${p.metrics.planAchievementPct}%`,
     p.metrics.downtimeMinutes,
     `${p.metrics.availabilityPct}%`,
@@ -4825,6 +4849,7 @@ export interface ExportDailySheetViewParams {
   inchargeLabel?: string;
   rows: EnrichedAnalyticsRow[];
   itemProdRows: ShiftItemProductionRow[];
+  qcInspections?: QcBatchInspection[];
 }
 
 function getShiftSortRankExport(shift: string): number {
@@ -4853,6 +4878,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     inchargeLabel,
     rows,
     itemProdRows,
+    qcInspections = [],
   } = params;
 
   const wb = XLSX.utils.book_new();
@@ -5128,7 +5154,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
     "Shift",
     "Item",
     "Total Prod (Pre-QC)",
-    "QC Passed (100%)",
+    "QC Passed",
     "Remarks",
   ];
 
@@ -5136,7 +5162,15 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
   let sumQcPassed = 0;
 
   const prodRows: (string | number)[][] = sortedProd.map((p) => {
-    const qc = resolveProductQcMetrics(Number(p.totalProduction) || 0, true);
+    const pKey = (p.itemKey || buildCanonicalItemKey(p.itemCode, p.itemName)).trim().toLowerCase();
+    const matchedInsps = qcInspections.filter((insp) => {
+      if (p.date && insp.logDate !== p.date) return false;
+      if (p.line && (insp.line || "").trim().toLowerCase() !== p.line.trim().toLowerCase()) return false;
+      if (p.shift && (insp.shift || "").trim().toLowerCase().slice(0, 7) !== p.shift.trim().toLowerCase().slice(0, 7)) return false;
+      const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
+      return iKey === pKey || (Boolean(p.id) && insp.batchId === p.id);
+    });
+    const qc = resolveProductQcMetrics(Number(p.totalProduction) || 0, true, matchedInsps);
     sumPreQc += qc.preQcProduction;
     sumQcPassed += qc.qcPassed;
     const itemDisplay =
@@ -5170,9 +5204,9 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
         ];
 
   const ws2 = buildStyledWorksheet({
-    title: `Pre-QC Item Production — ${date || "All Dates"}`,
+    title: `Pre-QC & Post-QC Item Production — ${date || "All Dates"}`,
     metadata: metadataList,
-    sectionTitle: "SHIFT FINISHED PRODUCTION (PRE-QC · 100% QC ASSUMED)",
+    sectionTitle: "SHIFT FINISHED PRODUCTION (PRE-QC & COMPLETED QC PASSED)",
     headers: prodHeaders,
     rows: prodRows,
     totalsRow: prodTotals.length > 0 ? prodTotals : undefined,

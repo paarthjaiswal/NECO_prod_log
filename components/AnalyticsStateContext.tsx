@@ -43,7 +43,9 @@ export type AnalyticsPresetKey =
 
 export type MachineSortKey =
   | "oee"
+  | "availability"
   | "productivity"
+  | "quality"
   | "actual"
   | "downtime"
   | "name"
@@ -387,6 +389,17 @@ export function AnalyticsStateProvider({
   const lastFetchedRangeRef = useRef<string>("");
   const fetchIdRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const lastSeenQcUpdatedAtRef = useRef<string>(
+    typeof window !== "undefined"
+      ? (() => {
+          try {
+            return localStorage.getItem("neco_qc_last_updated_at") || "";
+          } catch {
+            return "";
+          }
+        })()
+      : ""
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -441,9 +454,45 @@ export function AnalyticsStateProvider({
   );
 
   // Lazy-fetch only when entering /analytics/* or changing range while in /analytics/*
+  // Also auto-invalidate cache if QC inspections were updated on /quality or another tab
   useEffect(() => {
     if (!isUrlHydrated || !isAnalyticsRoute) return;
+    if (typeof window !== "undefined") {
+      try {
+        const latestQcTs = localStorage.getItem("neco_qc_last_updated_at") || "";
+        if (latestQcTs && latestQcTs !== lastSeenQcUpdatedAtRef.current) {
+          lastSeenQcUpdatedAtRef.current = latestQcTs;
+          lastFetchedRangeRef.current = "";
+        }
+      } catch {
+        // ignore
+      }
+    }
     fetchRange(fromDate, toDate);
+  }, [isUrlHydrated, isAnalyticsRoute, fetchRange, fromDate, toDate]);
+
+  useEffect(() => {
+    if (!isUrlHydrated || !isAnalyticsRoute || typeof window === "undefined") {
+      return;
+    }
+    const checkQcFreshness = () => {
+      try {
+        const latestQcTs = localStorage.getItem("neco_qc_last_updated_at") || "";
+        if (latestQcTs && latestQcTs !== lastSeenQcUpdatedAtRef.current) {
+          lastSeenQcUpdatedAtRef.current = latestQcTs;
+          lastFetchedRangeRef.current = "";
+          fetchRange(fromDate, toDate);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("focus", checkQcFreshness);
+    window.addEventListener("storage", checkQcFreshness);
+    return () => {
+      window.removeEventListener("focus", checkQcFreshness);
+      window.removeEventListener("storage", checkQcFreshness);
+    };
   }, [isUrlHydrated, isAnalyticsRoute, fetchRange, fromDate, toDate]);
 
   const invalidateCache = useCallback(() => {
@@ -586,8 +635,8 @@ export function AnalyticsStateProvider({
   );
 
   const enrichedAllRows = useMemo(
-    () => enrichShiftLogs(mergedLogs, inchargeLookupMap, qcAttributions),
-    [mergedLogs, inchargeLookupMap, qcAttributions]
+    () => enrichShiftLogs(mergedLogs, inchargeLookupMap, qcAttributions, qcInspections),
+    [mergedLogs, inchargeLookupMap, qcAttributions, qcInspections]
   );
 
   const value: AnalyticsStateContextValue = {

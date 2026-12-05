@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import { X, ExternalLink, Calendar, Clock, Layers, Filter, UserCheck } from "lucide-react";
-import { ShiftItemProductionRow } from "@/types";
+import { ShiftItemProductionRow, QcBatchInspection } from "@/types";
 import { EnrichedAnalyticsRow, buildShiftLineInchargeKey } from "@/services/analyticsEngine";
 import { ShiftSheetReadOnlyContent } from "./ShiftSheetReadOnlyContent";
 
@@ -16,6 +16,7 @@ export interface ShiftSheetPreviewModalProps {
   filteredItemProduction?: ShiftItemProductionRow[];
   hasActiveScopeFilter?: boolean;
   inchargeLookup?: Map<string, string>;
+  qcInspections?: QcBatchInspection[];
   onClose: () => void;
   onSelectMachine?: (machineId: string) => void;
   onOpenShiftSheet?: (date: string, shift: string, line: string) => void;
@@ -38,6 +39,7 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
   filteredItemProduction,
   hasActiveScopeFilter = false,
   inchargeLookup,
+  qcInspections,
   onClose,
   onSelectMachine,
   onOpenShiftSheet,
@@ -267,6 +269,7 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
             shiftWorkingMinutesOverride={workingMinutes}
             shiftInchargeName={activeInchargeName}
             inchargeLookup={inchargeLookup}
+            qcInspections={qcInspections}
             emptyMessage={`No machine log rows recorded for ${date} · ${shift}${
               activeLine ? ` · ${activeLine}` : ""
             }.`}
