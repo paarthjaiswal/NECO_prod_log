@@ -231,6 +231,8 @@ export const ShiftInchargeBar: React.FC<ShiftInchargeBarProps> = ({
             <input
               ref={inputRef as React.RefObject<HTMLInputElement | null>}
               type="text"
+              inputMode="text"
+              enterKeyHint="done"
               autoFocus
               disabled={isInlineSaving}
               placeholder="New Incharge / Unit Head..."
@@ -249,7 +251,7 @@ export const ShiftInchargeBar: React.FC<ShiftInchargeBarProps> = ({
                   setInlineError(null);
                 }
               }}
-              className="w-44 sm:w-52 px-2.5 py-1 text-xs font-semibold text-slate-900 bg-white border border-blue-400 rounded-md focus:border-blue-600 focus:outline-none"
+              className="w-44 sm:w-52 min-h-[44px] md:min-h-0 px-2.5 py-1 text-base md:text-xs font-semibold text-slate-900 bg-white border border-blue-400 rounded-md focus:border-blue-600 focus:outline-none"
             />
             <button
               type="button"
@@ -284,7 +286,7 @@ export const ShiftInchargeBar: React.FC<ShiftInchargeBarProps> = ({
               disabled={isReadOnly}
               value={trimmedValue}
               onChange={(e) => handleSelectChange(e.target.value)}
-              className={`flex-1 sm:w-64 px-2.5 py-1 text-xs font-semibold rounded-md focus:bg-white focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 border transition-all cursor-pointer ${
+              className={`flex-1 sm:w-64 min-h-[44px] md:min-h-0 px-2.5 py-1 text-base md:text-xs font-semibold rounded-md focus:bg-white focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 border transition-all cursor-pointer ${
                 highlightPulse
                   ? "bg-white border-rose-500 ring-2 ring-rose-500 text-slate-900"
                   : showRequiredMissing

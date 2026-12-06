@@ -11,8 +11,15 @@ import React, {
   useTransition,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import Link from "next/link";
+import { Monitor, Sliders } from "lucide-react";
 import Header from "@/components/Header";
 import { AnalyticsStateProvider } from "@/components/AnalyticsStateContext";
+import { detectPwaModeClient } from "@/components/PwaRegistrar";
+import {
+  PWA_SESSION_CHECKED_IN_KEY,
+  PwaShiftCheckInModal,
+} from "@/components/PwaShiftCheckInModal";
 import {
   ActiveTab,
   MachineMaster,
@@ -358,6 +365,8 @@ export interface DashboardShellContextValue {
   isAdmin: boolean;
   isShiftLocked: boolean;
   shiftLock: ShiftLockInfo;
+  isPwaMode: boolean;
+  openPwaCheckInModal: () => void;
   returnTab: ActiveTab | "master" | string | null;
   setReturnTab: React.Dispatch<
     React.SetStateAction<ActiveTab | "master" | string | null>
@@ -468,6 +477,59 @@ export function DashboardShellProvider({
   const [isShiftLoading, setIsShiftLoading] = useState<boolean>(true);
   const [isUrlHydrated, setIsUrlHydrated] = useState<boolean>(false);
   const [saveVersion, setSaveVersion] = useState<number>(0);
+
+  // Scoped Mobile PWA Mode (?pwa=1 or standalone installed app)
+  const [isPwaMode, setIsPwaMode] = useState<boolean>(false);
+  const [isPwaCheckInOpen, setIsPwaCheckInOpen] = useState<boolean>(false);
+  const [pwaSessionCheckedIn, setPwaSessionCheckedIn] = useState<boolean>(false);
+  const pendingCheckInSupervisorRef = useRef<{
+    key: string;
+    name: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const updatePwa = () => {
+      const detected = detectPwaModeClient();
+      setIsPwaMode(detected);
+      if (detected) {
+        try {
+          const checked =
+            sessionStorage.getItem(PWA_SESSION_CHECKED_IN_KEY) === "1";
+          setPwaSessionCheckedIn(checked);
+          if (!checked) {
+            setIsPwaCheckInOpen(true);
+          }
+        } catch {
+          setIsPwaCheckInOpen(true);
+        }
+      }
+    };
+    updatePwa();
+
+    const mq = window.matchMedia("(display-mode: standalone)");
+    const onMqChange = () => updatePwa();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onMqChange);
+      return () => mq.removeEventListener("change", onMqChange);
+    }
+  }, []);
+
+  // Redirect disallowed desktop routes to /machines when running in PWA mode
+  useEffect(() => {
+    if (!isPwaMode || !pathname) return;
+    const isAllowed =
+      pathname.startsWith("/machines") || pathname.startsWith("/master-data");
+    if (!isAllowed) {
+      router.replace(
+        withShiftParams(ROUTES.MACHINES, {
+          date: selectedDate,
+          shift: selectedShift,
+          line: selectedLine,
+        })
+      );
+    }
+  }, [isPwaMode, pathname, router, selectedDate, selectedShift, selectedLine]);
 
   const syncShiftUrl = useCallback(
     (date: string, shift: ShiftType, line: string) => {
@@ -907,8 +969,15 @@ export function DashboardShellProvider({
                     currentFetchId === shiftFetchIdRef.current
                   ) {
                     const cleanInc = (incName || "").trim();
-                    setShiftInchargeName(cleanInc);
-                    setSavedShiftInchargeName(cleanInc);
+                    const pendingSup = pendingCheckInSupervisorRef.current;
+                    const expectedKey = `${selectedDate}|${selectedShift}|${selectedLine}`;
+                    const resolvedInc =
+                      cleanInc ||
+                      (pendingSup && pendingSup.key === expectedKey
+                        ? pendingSup.name
+                        : "");
+                    setShiftInchargeName(resolvedInc);
+                    setSavedShiftInchargeName(resolvedInc);
                     setShiftItemTotals(itemProd || []);
                   }
                 })
@@ -949,10 +1018,17 @@ export function DashboardShellProvider({
             activeShiftWorkingMinutes
           );
           const cleanInc = (freshIncharge || "").trim();
+          const pendingSup = pendingCheckInSupervisorRef.current;
+          const expectedKey = `${selectedDate}|${selectedShift}|${selectedLine}`;
+          const resolvedInc =
+            cleanInc ||
+            (pendingSup && pendingSup.key === expectedKey
+              ? pendingSup.name
+              : "");
           setCurrentShiftRows(reconciled);
           setShiftItemTotals(freshItemProd || []);
-          setShiftInchargeName(cleanInc);
-          setSavedShiftInchargeName(cleanInc);
+          setShiftInchargeName(resolvedInc);
+          setSavedShiftInchargeName(resolvedInc);
           setHasUnsavedDraft(false);
         }
         return freshRows;
@@ -1729,6 +1805,70 @@ export function DashboardShellProvider({
     [selectedDate, selectedShift, selectedLine, availableLines, router]
   );
 
+  const openPwaCheckInModal = useCallback(() => {
+    setIsPwaCheckInOpen(true);
+  }, []);
+
+  const handleConfirmPwaCheckIn = useCallback(
+    async ({
+      supervisorName,
+      date: nextDate,
+      shift: nextShift,
+      line: nextLine,
+    }: {
+      supervisorName: string;
+      date: string;
+      shift: ShiftType;
+      line: string;
+    }) => {
+      const cleanSup = supervisorName.trim();
+      const targetKey = `${nextDate}|${nextShift}|${nextLine}`;
+      pendingCheckInSupervisorRef.current = { key: targetKey, name: cleanSup };
+
+      const res = await saveShiftLineIncharge(
+        nextDate,
+        nextShift,
+        nextLine,
+        cleanSup
+      );
+      const savedName = (res?.inchargeName || cleanSup).trim();
+
+      setShiftInchargeName(savedName);
+      setSavedShiftInchargeName(savedName);
+      recordUsedShiftIncharge(savedName);
+
+      setSelectedDateState(nextDate);
+      setSelectedShiftState(nextShift);
+      setSelectedLineState(nextLine);
+      syncShiftUrl(nextDate, nextShift, nextLine);
+
+      try {
+        sessionStorage.setItem(PWA_SESSION_CHECKED_IN_KEY, "1");
+      } catch {
+        // ignore storage errors
+      }
+      setPwaSessionCheckedIn(true);
+      setIsPwaCheckInOpen(false);
+      setSaveVersion((v) => v + 1);
+
+      if (!pathname?.startsWith("/machines")) {
+        router.push(
+          withShiftParams(ROUTES.MACHINES, {
+            date: nextDate,
+            shift: nextShift,
+            line: nextLine,
+          })
+        );
+      }
+    },
+    [
+      pathname,
+      recordUsedShiftIncharge,
+      router,
+      syncShiftUrl,
+    ]
+  );
+
   const value: DashboardShellContextValue = {
     masterData,
     availableLines,
@@ -1752,6 +1892,8 @@ export function DashboardShellProvider({
     isAdmin,
     isShiftLocked,
     shiftLock,
+    isPwaMode,
+    openPwaCheckInModal,
     returnTab,
     setReturnTab,
     handleRowsChange,
@@ -1768,6 +1910,12 @@ export function DashboardShellProvider({
     handleResetDemo,
     handleOpenMachinePage,
     handleOpenShiftSheet,
+  };
+
+  const pwaQueryParams = {
+    date: selectedDate,
+    shift: selectedShift,
+    line: selectedLine,
   };
 
   return (
@@ -1799,8 +1947,70 @@ export function DashboardShellProvider({
             isAdmin={isAdmin}
             isShiftLocked={isShiftLocked}
             shiftLock={shiftLock}
+            isPwaMode={isPwaMode}
+            shiftInchargeName={shiftInchargeName}
+            onOpenPwaCheckIn={openPwaCheckInModal}
           />
-          <main className="w-full max-w-none px-2 xl:px-3 py-3">{children}</main>
+          <main
+            className={`w-full max-w-none px-2 xl:px-3 py-3 ${
+              isPwaMode ? "pb-20 md:pb-3" : ""
+            }`}
+          >
+            {children}
+          </main>
+
+          {/* Scoped Mobile PWA Fixed Bottom Navigation (Machines & Master Data ONLY) */}
+          {isPwaMode && (
+            <nav
+              aria-label="Mobile Shop-Floor Navigation"
+              className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900 border-t border-slate-800 pb-safe shadow-2xl"
+            >
+              <div className="grid grid-cols-2">
+                <Link
+                  href={withShiftParams(ROUTES.MACHINES, pwaQueryParams)}
+                  prefetch={true}
+                  className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-xs font-bold transition-colors ${
+                    activeTab === "kiosk"
+                      ? "text-emerald-400 bg-slate-800/70"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Monitor className="w-5 h-5" />
+                  <span>Machines</span>
+                </Link>
+                <Link
+                  href={ROUTES.MASTER_DATA_TAB("machines")}
+                  prefetch={true}
+                  className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-xs font-bold border-l border-slate-800 transition-colors ${
+                    activeTab === "settings"
+                      ? "text-emerald-400 bg-slate-800/70"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Sliders className="w-5 h-5" />
+                  <span>Master Data</span>
+                </Link>
+              </div>
+            </nav>
+          )}
+
+          {/* First-Time Onboarding & Every-Open Shift Check-In Modal in PWA Mode */}
+          {isPwaMode && isUrlHydrated && (
+            <PwaShiftCheckInModal
+              isOpen={isPwaCheckInOpen}
+              canDismiss={pwaSessionCheckedIn}
+              onClose={() => setIsPwaCheckInOpen(false)}
+              shiftIncharges={masterData.shiftIncharges ?? []}
+              usedShiftIncharges={masterData.usedShiftIncharges ?? []}
+              availableShifts={availableShifts}
+              availableLines={availableLines}
+              defaultDate={selectedDate || initialDate}
+              defaultShift={selectedShift || initialShift}
+              defaultLine={selectedLine || initialLine}
+              initialSupervisorName={shiftInchargeName}
+              onConfirmCheckIn={handleConfirmPwaCheckIn}
+            />
+          )}
         </div>
       </AnalyticsStateProvider>
     </DashboardShellContext.Provider>

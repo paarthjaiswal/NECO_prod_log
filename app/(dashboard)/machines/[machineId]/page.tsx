@@ -54,6 +54,7 @@ export default function MachineDetailPage() {
     isAdmin,
     isShiftLocked,
     shiftLock,
+    isPwaMode,
     returnTab,
     setReturnTab,
   } = useDashboardShell();
@@ -144,6 +145,7 @@ export default function MachineDetailPage() {
       isReadOnly={isShiftLocked}
       isShiftLocked={isShiftLocked}
       shiftLock={shiftLock}
+      isPwaMode={isPwaMode}
     />
   );
 }

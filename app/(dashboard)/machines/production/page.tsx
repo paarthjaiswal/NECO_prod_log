@@ -31,6 +31,7 @@ export default function MachinesProductionPage() {
     isAdmin,
     isShiftLocked,
     shiftLock,
+    isPwaMode,
   } = useDashboardShell();
 
   const handleSelectMachineId = useCallback(
@@ -83,6 +84,7 @@ export default function MachinesProductionPage() {
       isReadOnly={isShiftLocked}
       isShiftLocked={isShiftLocked}
       shiftLock={shiftLock}
+      isPwaMode={isPwaMode}
     />
   );
 }

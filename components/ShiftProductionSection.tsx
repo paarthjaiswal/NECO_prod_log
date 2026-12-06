@@ -323,7 +323,7 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                 onChange={(e) => {
                   if (e.target.value) handleAddManualItem(e.target.value);
                 }}
-                className="bg-slate-800 border border-slate-700 text-white text-xs rounded px-2.5 py-1.5 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                className="min-h-[44px] md:min-h-0 bg-slate-800 border border-slate-700 text-white text-base md:text-xs rounded px-2.5 py-1.5 focus:outline-none focus:border-emerald-500 cursor-pointer"
               >
                 <option value="" disabled>
                   + Add Item to Shift...
@@ -447,6 +447,7 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                         min="0"
                         step="1"
                         inputMode="numeric"
+                        pattern="[0-9]*"
                         disabled={isReadOnly}
                         value={
                           item.totalProduction > 0 ? item.totalProduction : ""
@@ -459,7 +460,7 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                             e.target.value
                           )
                         }
-                        className={`w-36 text-right font-mono font-bold text-sm px-2.5 py-1 rounded border focus:bg-white text-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 ${
+                        className={`w-36 min-h-[44px] md:min-h-0 text-right font-mono font-bold text-base md:text-sm px-2.5 py-1 rounded border focus:bg-white text-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 ${
                           isMissingQty && !isReadOnly
                             ? "border-amber-400 bg-amber-50/80 focus:border-amber-600 ring-1 ring-amber-200"
                             : "border-teal-400 bg-emerald-50/40 focus:border-teal-600"
@@ -475,6 +476,8 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                   <td className="py-2 px-3">
                     <input
                       type="text"
+                      inputMode="text"
+                      enterKeyHint="done"
                       disabled={isReadOnly}
                       value={item.remarks || ""}
                       placeholder="e.g. Packed for dispatch"
@@ -485,7 +488,7 @@ export const ShiftProductionSection: React.FC<ShiftProductionSectionProps> = ({
                           e.target.value
                         )
                       }
-                      className="w-full text-xs px-2.5 py-1 rounded border border-slate-200 focus:border-slate-600 bg-slate-50 focus:bg-white text-slate-800 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                      className="w-full min-h-[44px] md:min-h-0 text-base md:text-xs px-2.5 py-1 rounded border border-slate-200 focus:border-slate-600 bg-slate-50 focus:bg-white text-slate-800 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
                     />
                   </td>
 

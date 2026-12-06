@@ -16,6 +16,8 @@ import {
   Layers,
   LogOut,
   ShieldCheck,
+  Smartphone,
+  X,
 } from 'lucide-react';
 import { ActiveTab, ShiftType, ShiftLockInfo } from '@/types';
 import { SHIFTS } from '@/data/initialData';
@@ -23,6 +25,7 @@ import { logoutUnitHead } from '@/actions/authActions';
 import { useFeedback } from '@/context/FeedbackContext';
 import { ROUTES, withShiftParams } from '@/lib/routes';
 import { ENFORCE_SHIFT_TIME_LOCKS } from '@/lib/editLockConfig';
+import { usePwaInstallPrompt } from '@/lib/pwaInstall';
 
 interface HeaderProps {
   activeTab?: ActiveTab;
@@ -43,6 +46,9 @@ interface HeaderProps {
   isAdmin?: boolean;
   isShiftLocked?: boolean;
   shiftLock?: ShiftLockInfo;
+  isPwaMode?: boolean;
+  shiftInchargeName?: string;
+  onOpenPwaCheckIn?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -64,9 +70,13 @@ export const Header: React.FC<HeaderProps> = ({
   isAdmin = false,
   isShiftLocked: propShiftLocked = false,
   shiftLock: propShiftLock,
+  isPwaMode = false,
+  shiftInchargeName = '',
+  onOpenPwaCheckIn,
 }) => {
   const isShiftLocked = ENFORCE_SHIFT_TIME_LOCKS && propShiftLocked;
   const shiftLock = ENFORCE_SHIFT_TIME_LOCKS ? propShiftLock : undefined;
+  const { canInstall, promptInstall, dismissPrompt } = usePwaInstallPrompt();
   void _setActiveTab;
   const pathname = usePathname();
   const resolvedActiveTab: ActiveTab = pathname?.startsWith('/quality')
@@ -125,6 +135,11 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+  const compactShiftLabel = (() => {
+    const parts = (selectedShift || '').split(' ');
+    return parts.length >= 2 ? `${parts[0]} ${parts[1]}` : selectedShift;
+  })();
+
   return (
     <header className="bg-slate-900 border-b border-slate-800 text-white md:sticky md:top-0 z-40 shadow-sm">
       {/* Primary Top Bar */}
@@ -153,7 +168,7 @@ export const Header: React.FC<HeaderProps> = ({
                   NECO
                 </span>
                 <span className="text-[10px] sm:text-xs uppercase tracking-wider font-bold text-amber-400 bg-amber-950/60 border border-amber-500/40 px-1.5 py-0.5 rounded whitespace-nowrap">
-                  NECO AMD log
+                  {isPwaMode ? 'Floor App' : 'NECO AMD log'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 font-normal leading-none hidden sm:block">
@@ -162,122 +177,191 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* Zone 2: Navigation Tabs (Centered on mobile row 2 with tight pill sizing matching PC) */}
-          <div className="order-3 lg:order-2 w-full lg:w-auto flex justify-center">
-            <nav className="w-fit max-w-full flex flex-wrap items-center justify-center gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
-              <Link
-                href={withShiftParams(ROUTES.DAILY_SHEET, shiftQueryParams)}
-                prefetch={true}
-                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  resolvedActiveTab === 'sheet'
-                    ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                }`}
-              >
-                <TableProperties className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span>Daily Shift Sheet</span>
-              </Link>
-
-              <Link
-                href={withShiftParams(ROUTES.MACHINES, shiftQueryParams)}
-                prefetch={true}
-                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  resolvedActiveTab === 'kiosk'
-                    ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span>Machines</span>
-              </Link>
-
-              <Link
-                href={ROUTES.ANALYTICS_TAB('product')}
-                prefetch={true}
-                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  resolvedActiveTab === 'analytics'
-                    ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span>Analytics & Power BI</span>
-              </Link>
-
-              {/* Master Data Tab: Open for all users (destructive actions restricted inside) */}
-              <Link
-                href={ROUTES.MASTER_DATA_TAB('machines')}
-                prefetch={true}
-                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  resolvedActiveTab === 'settings'
-                    ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                }`}
-              >
-                <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span>Master Data</span>
-              </Link>
-
-              <Link
-                href={ROUTES.QUALITY}
-                prefetch={true}
-                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
-                  resolvedActiveTab === 'quality'
-                    ? 'bg-teal-950 text-teal-300 shadow-xs border border-teal-500/50'
-                    : 'text-teal-300/90 hover:text-teal-200 bg-teal-950/35 hover:bg-teal-950/70 border border-teal-700/40'
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-teal-400" />
-                <span>Quality QC</span>
-              </Link>
-            </nav>
-          </div>
-
-          {/* Zone 3: Global Actions & Admin Status */}
-          <div className="order-2 lg:order-3 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-            {/* Unit Head Override Badge & Exit Button */}
-            {isAdmin && (
-              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-medium shadow-xs">
-                <span className="flex items-center gap-1 font-bold whitespace-nowrap">
-                  <span>🔓 Unit Head Override</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  disabled={isLoggingOut}
-                  className="px-2 py-0.5 bg-emerald-800/80 hover:bg-rose-900 text-white rounded text-[11px] font-semibold transition-colors flex items-center gap-1 disabled:opacity-50 whitespace-nowrap"
-                  title="Exit Unit Head session and lock override"
+          {/* Zone 2: Navigation Tabs */}
+          {isPwaMode ? (
+            <div className="order-3 md:order-2 hidden md:flex justify-center">
+              <nav className="w-fit flex items-center gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
+                <Link
+                  href={withShiftParams(ROUTES.MACHINES, shiftQueryParams)}
+                  prefetch={true}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'kiosk'
+                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                  }`}
                 >
-                  <LogOut className="w-3 h-3" />
-                  <span>{isLoggingOut ? 'Exiting...' : 'Lock & Exit'}</span>
-                </button>
-              </div>
-            )}
+                  <Monitor className="w-4 h-4 shrink-0" />
+                  <span>Machines</span>
+                </Link>
+                <Link
+                  href={ROUTES.MASTER_DATA_TAB('machines')}
+                  prefetch={true}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'settings'
+                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Sliders className="w-4 h-4 shrink-0" />
+                  <span>Master Data</span>
+                </Link>
+              </nav>
+            </div>
+          ) : (
+            <div className="order-3 lg:order-2 w-full lg:w-auto flex justify-center">
+              <nav className="w-fit max-w-full flex flex-wrap items-center justify-center gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
+                <Link
+                  href={withShiftParams(ROUTES.DAILY_SHEET, shiftQueryParams)}
+                  prefetch={true}
+                  className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'sheet'
+                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <TableProperties className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span>Daily Shift Sheet</span>
+                </Link>
 
-            {onResetDemo && (
+                <Link
+                  href={withShiftParams(ROUTES.MACHINES, shiftQueryParams)}
+                  prefetch={true}
+                  className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'kiosk'
+                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span>Machines</span>
+                </Link>
+
+                <Link
+                  href={ROUTES.ANALYTICS_TAB('product')}
+                  prefetch={true}
+                  className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'analytics'
+                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span>Analytics & Power BI</span>
+                </Link>
+
+                {/* Master Data Tab: Open for all users (destructive actions restricted inside) */}
+                <Link
+                  href={ROUTES.MASTER_DATA_TAB('machines')}
+                  prefetch={true}
+                  className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'settings'
+                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span>Master Data</span>
+                </Link>
+
+                <Link
+                  href={ROUTES.QUALITY}
+                  prefetch={true}
+                  className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                    resolvedActiveTab === 'quality'
+                      ? 'bg-teal-950 text-teal-300 shadow-xs border border-teal-500/50'
+                      : 'text-teal-300/90 hover:text-teal-200 bg-teal-950/35 hover:bg-teal-950/70 border border-teal-700/40'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-teal-400" />
+                  <span>Quality QC</span>
+                </Link>
+              </nav>
+            </div>
+          )}
+
+          {/* Zone 3: Global Actions & PWA Shift Pill */}
+          <div className="order-2 lg:order-3 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
+            {isPwaMode ? (
               <button
-                onClick={onResetDemo}
-                title="Reset all logs and masters to sample baseline"
-                className="px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                type="button"
+                onClick={onOpenPwaCheckIn}
+                className="max-w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer truncate"
+                title="Tap to change Date, Shift, Line, or Supervisor"
               >
-                <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-                <span className="hidden xl:inline">Reset Demo</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <span className="truncate">
+                  {selectedDate} · {compactShiftLabel} · {selectedLine}
+                  {shiftInchargeName ? ` · ${shiftInchargeName}` : ''}
+                </span>
               </button>
-            )}
+            ) : (
+              <>
+                {canInstall && (
+                  <div className="flex items-center rounded bg-teal-950/80 border border-teal-500/50 text-teal-200 overflow-hidden shadow-xs">
+                    <button
+                      type="button"
+                      onClick={() => void promptInstall()}
+                      className="px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-bold hover:bg-teal-900/70 flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                      <span>Install App on Phone</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={dismissPrompt}
+                      className="px-1.5 py-1.5 hover:bg-teal-900/80 text-teal-300 hover:text-white border-l border-teal-500/30 cursor-pointer"
+                      aria-label="Dismiss install prompt"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
 
-            <button
-              onClick={onExportExcel}
-              className="px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium text-emerald-300 hover:text-emerald-200 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-600/40 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shadow-xs"
-            >
-              <Download className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Export .xlsx</span>
-            </button>
+                {/* Unit Head Override Badge & Exit Button */}
+                {isAdmin && (
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-medium shadow-xs">
+                    <span className="flex items-center gap-1 font-bold whitespace-nowrap">
+                      <span>🔓 Unit Head Override</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      disabled={isLoggingOut}
+                      className="px-2 py-0.5 bg-emerald-800/80 hover:bg-rose-900 text-white rounded text-[11px] font-semibold transition-colors flex items-center gap-1 disabled:opacity-50 whitespace-nowrap"
+                      title="Exit Unit Head session and lock override"
+                    >
+                      <LogOut className="w-3 h-3" />
+                      <span>{isLoggingOut ? 'Exiting...' : 'Lock & Exit'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {onResetDemo && (
+                  <button
+                    onClick={onResetDemo}
+                    title="Reset all logs and masters to sample baseline"
+                    className="px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="hidden xl:inline">Reset Demo</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={onExportExcel}
+                  className="px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium text-emerald-300 hover:text-emerald-200 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-600/40 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shadow-xs"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Export .xlsx</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Secondary Context Control Bar (Shown on Sheet & Kiosk views) */}
-      {(resolvedActiveTab === 'sheet' || resolvedActiveTab === 'kiosk') && (
+      {/* Secondary Context Control Bar (Shown on Desktop Sheet & Kiosk views; hidden in scoped PWA mode) */}
+      {!isPwaMode && (resolvedActiveTab === 'sheet' || resolvedActiveTab === 'kiosk') && (
         <div className="bg-slate-950 border-t border-slate-800/80 py-2 w-full px-2 sm:px-3">
           <div className="w-full flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs">
             <div className="flex items-center gap-2 sm:gap-3 lg:gap-4 flex-wrap w-full lg:w-auto">

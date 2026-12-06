@@ -17,6 +17,8 @@ import {
   Check,
   Search,
   Package,
+  History,
+  Loader2,
 } from "lucide-react";
 import {
   BreakdownKey,
@@ -52,6 +54,7 @@ import {
 } from "@/services/storageService";
 import {
   addOperatorMaster,
+  getPreviousSameShiftMachineSetup,
   upsertItemMaster,
   upsertMachineMaster,
   upsertMachineItemCycleTime,
@@ -69,6 +72,7 @@ import {
   resolveMachineGroupTwoMinuteBuffer,
 } from "@/lib/timeBuffer";
 import { useFeedback } from "@/context/FeedbackContext";
+import { detectPwaModeClient } from "./PwaRegistrar";
 
 export const PRODUCTION_STEP_ID = "__SHIFT_PRODUCTION__";
 
@@ -103,6 +107,7 @@ export interface OperatorKioskProps {
   isReadOnly?: boolean;
   isShiftLocked?: boolean;
   shiftLock?: ShiftLockInfo;
+  isPwaMode?: boolean;
 }
 
 interface BreakdownMeta {
@@ -609,10 +614,16 @@ export function OperatorKiosk({
   isReadOnly,
   isShiftLocked: externalShiftLocked = false,
   shiftLock,
+  isPwaMode: propIsPwaMode,
 }: OperatorKioskProps) {
   const rawIsShiftLocked = isReadOnly !== undefined ? isReadOnly : externalShiftLocked;
   const isShiftLocked = ENFORCE_SHIFT_TIME_LOCKS ? rawIsShiftLocked : false;
-  const { runWithFeedback } = useFeedback();
+  const [detectedPwaMode, setDetectedPwaMode] = useState(false);
+  useEffect(() => {
+    setDetectedPwaMode(detectPwaModeClient());
+  }, []);
+  const effectivePwaMode = propIsPwaMode ?? detectedPwaMode;
+  const { runWithFeedback, notifySuccess, notifyError } = useFeedback();
   const { machines, operators, items } = masterData;
   const cycleTimes = useMemo(() => masterData.cycleTimes ?? [], [masterData.cycleTimes]);
   const uniqueItems = useMemo(() => getUniqueItems(items ?? []), [items]);
@@ -659,6 +670,19 @@ export function OperatorKiosk({
 
   const [isInlineSaving, setIsInlineSaving] = useState(false);
   const [quickAddError, setQuickAddError] = useState<string | null>(null);
+  const [isAutoFilling, setIsAutoFilling] = useState(false);
+  const [pendingAutoFill, setPendingAutoFill] = useState<{
+    sourceDate: string;
+    runs: Array<{
+      runNo: number;
+      operatorName: string;
+      itemId: string;
+      itemName: string;
+      operation: string;
+      cycleTime: number;
+      isMergedDt: boolean;
+    }>;
+  } | null>(null);
 
   // Controlled/uncontrolled machine selection
   const [internalMachineId, setInternalMachineId] = useState<string | null>(null);
@@ -1192,6 +1216,205 @@ export function OperatorKiosk({
       }
     }
   };
+
+  useEffect(() => {
+    setPendingAutoFill(null);
+  }, [selectedMachineId, selectedDate, selectedShift, selectedLine]);
+
+  const shortShiftCode = useMemo(() => {
+    const parts = (selectedShift || "Shift A").trim().split(/\s+/);
+    return parts.length >= 2 ? `${parts[0]} ${parts[1]}` : selectedShift;
+  }, [selectedShift]);
+
+  const applyAutoFillRuns = useCallback(
+    (
+      sourceDate: string,
+      sourceRuns: Array<{
+        runNo: number;
+        operatorName: string;
+        itemId: string;
+        itemName: string;
+        operation: string;
+        cycleTime: number;
+        isMergedDt: boolean;
+      }>
+    ) => {
+      if (!selectedMachineId || sourceRuns.length === 0) return;
+      const baseRun =
+        draft ||
+        currentMachineRuns[0] ||
+        rows.find((r) => r.machineId === selectedMachineId);
+      if (!baseRun) return;
+
+      const baseShiftMins = getBaseShiftMins(baseRun);
+      const isMultiRun = sourceRuns.length > 1;
+      const makeMerged = isMultiRun && sourceRuns.some((r) => r.isMergedDt);
+      const zeroBd = {
+        noDisc: 0,
+        change: 0,
+        toolFixing: 0,
+        power: 0,
+        operator: 0,
+        machineBreakdown: 0,
+        fixProgSettings: 0,
+        rework: 0,
+        miscellaneous: 0,
+      };
+
+      const mappedGroup: MachineShiftRow[] = sourceRuns.map((sr, idx) => {
+        const runNo = idx + 1;
+        const matchedItem =
+          (sr.itemId ? (items || []).find((it) => it.id === sr.itemId) : undefined) ||
+          (sr.itemName
+            ? (items || []).find(
+                (it) =>
+                  (it.itemName || "").trim().toLowerCase() ===
+                  sr.itemName.trim().toLowerCase()
+              )
+            : undefined);
+        const resolvedItemId = matchedItem?.id || sr.itemId || "";
+        const resolvedItemName = matchedItem?.itemName || sr.itemName || "";
+        const ct = Number(sr.cycleTime) || 0;
+
+        // Fresh shift: Actual Output = 0, OT = 0, all 9 DTs = 0, Remarks = ""
+        return {
+          id:
+            runNo === 1
+              ? `${selectedDate}_${selectedShift}_${selectedLine}_${selectedMachineId}`
+              : `${selectedDate}_${selectedShift}_${selectedLine}_${selectedMachineId}_r${runNo}`,
+          date: selectedDate,
+          shift: selectedShift,
+          line: selectedLine,
+          productionLine: selectedLine,
+          srNo: baseRun.srNo,
+          runNo,
+          isTempMachine: Boolean(
+            baseRun.isTempMachine || baseRun.machineId?.startsWith("temp_")
+          ),
+          isMergedDt: makeMerged,
+          isManualStd: false,
+          machineId: selectedMachineId,
+          machineName: baseRun.machineName,
+          machineCode: baseRun.machineCode,
+          operatorName: sr.operatorName || "",
+          itemId: resolvedItemId,
+          itemName: resolvedItemName,
+          operation: sr.operation || "",
+          cycleTime: ct,
+          stdOutput:
+            !isMultiRun && ct > 0
+              ? Math.floor(baseShiftMins / ct)
+              : isMultiRun && !makeMerged && ct > 0
+                ? Math.round(baseShiftMins / sourceRuns.length / ct)
+                : 0,
+          actualOutput: 0,
+          rework: 0,
+          overtimeMinutes: 0,
+          shiftWorkingMinutes: baseShiftMins,
+          totalWorkingMinutes: makeMerged ? 0 : baseShiftMins,
+          breakdown: { ...zeroBd },
+          remarks: "",
+        };
+      });
+
+      const finalGroup = makeMerged
+        ? allocateMergedSplitGroup(
+            mappedGroup,
+            {
+              overtimeMinutes: 0,
+              ...zeroBd,
+            },
+            baseShiftMins
+          )
+        : mappedGroup;
+
+      applyMachineGroupUpdate(finalGroup, 1);
+      setPendingAutoFill(null);
+      notifySuccess(
+        "Auto-Fill Applied",
+        `Auto-filled ${finalGroup.length} run(s) from ${shortShiftCode} · ${sourceDate}`
+      );
+    },
+    [
+      selectedMachineId,
+      draft,
+      currentMachineRuns,
+      rows,
+      getBaseShiftMins,
+      items,
+      selectedDate,
+      selectedShift,
+      selectedLine,
+      applyMachineGroupUpdate,
+      notifySuccess,
+      shortShiftCode,
+    ]
+  );
+
+  const handleAutoFillFromPreviousShift = useCallback(async () => {
+    if (!selectedMachineId || isShiftLocked || isAutoFilling) return;
+    if (!ensureSupervisorForAction("auto-fill setup from previous shift")) {
+      return;
+    }
+
+    setIsAutoFilling(true);
+    setValidationError(null);
+    try {
+      const res = await getPreviousSameShiftMachineSetup(
+        selectedMachineId,
+        selectedShift,
+        selectedDate
+      );
+      if (!res.found || !res.runs || res.runs.length === 0 || !res.sourceDate) {
+        notifyError(
+          "No Previous Setup Found",
+          `No previous ${shortShiftCode} setup found for ${draft?.machineName || "this machine"}.`
+        );
+        return;
+      }
+
+      const hasExistingData = currentMachineRuns.some(
+        (r) =>
+          (r.operatorName || "").trim() !== "" ||
+          (r.itemName || "").trim() !== "" ||
+          (r.operation || "").trim() !== "" ||
+          (Number(r.cycleTime) || 0) > 0 ||
+          (Number(r.actualOutput) || 0) > 0 ||
+          (Number(r.overtimeMinutes) || 0) > 0 ||
+          calculateTotalBreakdown(r.breakdown) > 0
+      );
+
+      if (hasExistingData) {
+        setPendingAutoFill({
+          sourceDate: res.sourceDate,
+          runs: res.runs,
+        });
+      } else {
+        applyAutoFillRuns(res.sourceDate, res.runs);
+      }
+    } catch (err) {
+      notifyError(
+        "Auto-Fill Failed",
+        err instanceof Error
+          ? err.message
+          : "Could not load previous shift setup."
+      );
+    } finally {
+      setIsAutoFilling(false);
+    }
+  }, [
+    selectedMachineId,
+    isShiftLocked,
+    isAutoFilling,
+    ensureSupervisorForAction,
+    selectedShift,
+    selectedDate,
+    shortShiftCode,
+    draft?.machineName,
+    currentMachineRuns,
+    applyAutoFillRuns,
+    notifyError,
+  ]);
 
   // Update a specific split run inside a Combined-DT group and re-allocate immediately
   const updateSplitRun = useCallback(
@@ -2510,12 +2733,14 @@ export function OperatorKiosk({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
                   autoFocus
                   required
                   value={newOperatorName}
                   onChange={(e) => setNewOperatorName(e.target.value)}
                   placeholder="e.g. Ramesh Kumar"
-                  className="w-full text-sm px-3 py-2 border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 text-base md:text-sm px-3 py-2 border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
                 />
               </div>
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -2558,12 +2783,14 @@ export function OperatorKiosk({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   autoFocus
                   required
                   value={newItemCode}
                   onChange={(e) => setNewItemCode(e.target.value)}
                   placeholder="e.g. DRG-101"
-                  className="w-full text-sm px-3 py-2 border border-slate-300 rounded font-mono focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 text-base md:text-sm px-3 py-2 border border-slate-300 rounded font-mono focus:border-slate-800 focus:outline-none"
                 />
               </div>
               <div>
@@ -2572,11 +2799,13 @@ export function OperatorKiosk({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   required
                   value={newItemName}
                   onChange={(e) => setNewItemName(e.target.value)}
                   placeholder="e.g. Differential Housing"
-                  className="w-full text-sm px-3 py-2 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 text-base md:text-sm px-3 py-2 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
               </div>
               <div>
@@ -2585,11 +2814,13 @@ export function OperatorKiosk({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
                   required
                   value={newItemOperation}
                   onChange={(e) => setNewItemOperation(e.target.value)}
                   placeholder="e.g. OP-10 Turning"
-                  className="w-full text-sm px-3 py-2 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 text-base md:text-sm px-3 py-2 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
               </div>
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -2671,7 +2902,11 @@ export function OperatorKiosk({
   // ============================================================================
   if (isProductionStep && !isSupervisorBlocked) {
     return (
-      <div className="w-full space-y-3 pb-24 lg:pb-6">
+      <div
+        className={`w-full space-y-3 ${
+          effectivePwaMode ? "pb-36 md:pb-16 lg:pb-6" : "pb-24 lg:pb-6"
+        }`}
+      >
         {/* Shift Lock Banner */}
         {isShiftLocked && (
           <div className="bg-rose-950 border border-rose-500/60 rounded-lg p-2.5 sm:p-3 text-rose-100 flex flex-wrap items-center justify-between gap-2 shadow-xs text-xs font-semibold">
@@ -2825,7 +3060,11 @@ export function OperatorKiosk({
         </div>
 
         {/* Mobile Sticky Bottom Bar */}
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 py-2 shadow-lg flex items-center justify-between gap-2">
+        <div
+          className={`lg:hidden fixed left-0 right-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 py-2 shadow-lg flex items-center justify-between gap-2 ${
+            effectivePwaMode ? "bottom-[56px] md:bottom-0" : "bottom-0"
+          }`}
+        >
           <button
             type="button"
             onClick={handlePrevMachine}
@@ -2936,10 +3175,12 @@ export function OperatorKiosk({
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
+              inputMode="search"
+              enterKeyHint="search"
               placeholder="Filter machine, part, operator..."
               value={gridSearchQuery}
               onChange={(e) => setGridSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-800 focus:outline-none"
+              className="w-full min-h-[44px] md:min-h-0 pl-8 pr-3 py-1.5 text-base md:text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-800 focus:outline-none"
             />
           </div>
 
@@ -3090,17 +3331,21 @@ export function OperatorKiosk({
             </span>
             <input
               type="text"
+              inputMode="text"
+              enterKeyHint="next"
               placeholder="Machine Name (e.g. MAKINO-130)"
               value={newMachineName}
               onChange={(e) => setNewMachineName(e.target.value)}
-              className="px-2 py-1 text-xs border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:border-slate-800"
+              className="min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:border-slate-800"
             />
             <input
               type="text"
+              inputMode="text"
+              enterKeyHint="done"
               placeholder="Code (e.g. MC-130)"
               value={newMachineCode}
               onChange={(e) => setNewMachineCode(e.target.value)}
-              className="px-2 py-1 text-xs border border-slate-300 rounded bg-white text-slate-900 w-24 font-mono focus:outline-none focus:border-slate-800"
+              className="min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs border border-slate-300 rounded bg-white text-slate-900 w-28 md:w-24 font-mono focus:outline-none focus:border-slate-800"
             />
             <select
               value={newMachineType}
@@ -3141,17 +3386,21 @@ export function OperatorKiosk({
             </span>
             <input
               type="text"
+              inputMode="text"
+              enterKeyHint="next"
               placeholder="Machine Name * (e.g. EXTRA-CNC-01)"
               value={tempMachineName}
               onChange={(e) => setTempMachineName(e.target.value)}
-              className="px-2 py-1 text-xs border border-amber-300 rounded bg-white text-slate-900 font-medium placeholder-slate-400 focus:outline-none focus:border-amber-600"
+              className="min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs border border-amber-300 rounded bg-white text-slate-900 font-medium placeholder-slate-400 focus:outline-none focus:border-amber-600"
             />
             <input
               type="text"
+              inputMode="text"
+              enterKeyHint="done"
               placeholder="Code (Optional)"
               value={tempMachineCode}
               onChange={(e) => setTempMachineCode(e.target.value)}
-              className="px-2 py-1 text-xs border border-amber-300 rounded bg-white text-slate-900 font-mono placeholder-slate-400 w-28 focus:outline-none focus:border-amber-600"
+              className="min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs border border-amber-300 rounded bg-white text-slate-900 font-mono placeholder-slate-400 w-32 md:w-28 focus:outline-none focus:border-amber-600"
             />
             <button
               type="button"
@@ -3750,7 +3999,7 @@ export function OperatorKiosk({
               <div className="my-1">
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   inputMode="decimal"
                   disabled={isShiftLocked}
@@ -3794,7 +4043,7 @@ export function OperatorKiosk({
                     setEditingBdText("");
                   }}
                   placeholder="0"
-                  className="w-full min-h-[40px] lg:min-h-[32px] text-base lg:text-sm font-semibold font-mono text-center bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-[32px] text-base md:text-sm font-semibold font-mono text-center bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
                 />
               </div>
 
@@ -3846,7 +4095,11 @@ export function OperatorKiosk({
   );
 
   return (
-    <div className="w-full space-y-2">
+    <div
+      className={`w-full space-y-2 ${
+        effectivePwaMode ? "pb-44 md:pb-20 lg:pb-4" : ""
+      }`}
+    >
       {/* Shift Lock Banner (Compact) */}
       {isShiftLocked && (
         <div className="bg-rose-950 border border-rose-500/60 rounded-md p-2 text-rose-100 flex items-center justify-between text-xs">
@@ -3916,16 +4169,20 @@ export function OperatorKiosk({
             <div className="flex items-center gap-1 bg-slate-800 p-1 rounded border border-slate-700">
               <input
                 type="text"
+                inputMode="text"
+                enterKeyHint="next"
                 value={editMachineName}
                 onChange={(e) => setEditMachineName(e.target.value)}
-                className="px-1.5 py-0.5 text-xs bg-slate-900 border border-slate-600 rounded text-white font-bold w-28"
+                className="px-1.5 py-0.5 text-base md:text-xs bg-slate-900 border border-slate-600 rounded text-white font-bold w-28"
                 placeholder="Name"
               />
               <input
                 type="text"
+                inputMode="text"
+                enterKeyHint="done"
                 value={editMachineCode}
                 onChange={(e) => setEditMachineCode(e.target.value)}
-                className="px-1.5 py-0.5 text-xs bg-slate-900 border border-slate-600 rounded text-white font-mono w-16"
+                className="px-1.5 py-0.5 text-base md:text-xs bg-slate-900 border border-slate-600 rounded text-white font-mono w-20 md:w-16"
                 placeholder="Code"
               />
               <select
@@ -4018,6 +4275,23 @@ export function OperatorKiosk({
 
             <span className="h-4 w-px bg-slate-700" />
 
+            {!isShiftLocked && (
+              <button
+                type="button"
+                disabled={isAutoFilling}
+                onClick={() => void handleAutoFillFromPreviousShift()}
+                className="min-h-[38px] md:min-h-0 px-2.5 py-1 md:py-0.5 rounded text-[11px] font-bold flex items-center gap-1.5 border border-sky-400/50 bg-sky-950/90 hover:bg-sky-900 text-sky-200 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                title={`Copy Operator, Item, Operation, Cycle Time & Split Setup from last ${shortShiftCode} (keeps today's output & DT at 0)`}
+              >
+                {isAutoFilling ? (
+                  <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin shrink-0" />
+                ) : (
+                  <History className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                )}
+                <span>Auto-Fill Last {shortShiftCode}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => attemptSelectMachine(PRODUCTION_STEP_ID, "open Shift Production")}
@@ -4053,6 +4327,7 @@ export function OperatorKiosk({
             min="0"
             step="1"
             inputMode="numeric"
+            pattern="[0-9]*"
             disabled={isShiftLocked}
             value={activeOvertimeMins > 0 ? activeOvertimeMins : ""}
             onChange={(e) => {
@@ -4069,7 +4344,7 @@ export function OperatorKiosk({
               });
             }}
             placeholder="0"
-            className="w-14 px-1.5 py-0.5 text-center font-mono font-bold text-xs rounded bg-slate-900 border border-amber-500/60 text-amber-200 focus:outline-none focus:border-amber-400 disabled:opacity-50"
+            className="w-16 md:w-14 min-h-[38px] md:min-h-0 px-1.5 py-0.5 text-center font-mono font-bold text-base md:text-xs rounded bg-slate-900 border border-amber-500/60 text-amber-200 focus:outline-none focus:border-amber-400 disabled:opacity-50"
           />
           {!isShiftLocked && (
             <div className="flex items-center gap-1">
@@ -4244,6 +4519,40 @@ export function OperatorKiosk({
           </div>
         </div>
       </div>
+
+      {pendingAutoFill && (
+        <div className="bg-sky-50 border border-sky-300 rounded-lg p-2.5 text-xs text-sky-950 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-center gap-2 font-semibold">
+            <History className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>
+              Replace current setup with {shortShiftCode} ({pendingAutoFill.sourceDate} ·{" "}
+              {pendingAutoFill.runs.length}{" "}
+              {pendingAutoFill.runs.length === 1 ? "run" : "runs"})?{" "}
+              <span className="font-normal text-sky-800">
+                (Actual Output &amp; Downtime will be reset to 0)
+              </span>
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                applyAutoFillRuns(pendingAutoFill.sourceDate, pendingAutoFill.runs)
+              }
+              className="min-h-[36px] px-3 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white font-bold cursor-pointer"
+            >
+              Replace Setup
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingAutoFill(null)}
+              className="min-h-[36px] px-2.5 py-1 rounded border border-sky-300 bg-white hover:bg-sky-100 text-sky-900 font-semibold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 2. Persistent Shift / Line Incharge Bar + Unified Split Control Bar */}
       {renderShiftInchargeStrip()}
@@ -4677,7 +4986,7 @@ export function OperatorKiosk({
                                   onChange={(e) =>
                                     handleSplitOperationSelect(runNum, e.target.value)
                                   }
-                                  className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                  className={`w-full min-h-[44px] md:min-h-[32px] text-base md:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
                                     splitMissingOperation && !isShiftLocked
                                       ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
                                       : "bg-white border-sky-200 text-slate-900"
@@ -4696,13 +5005,15 @@ export function OperatorKiosk({
                                     splitFieldRefs.current[`${runNum}_operation`] = el;
                                   }}
                                   type="text"
+                                  inputMode="text"
+                                  enterKeyHint="next"
                                   disabled={isShiftLocked}
                                   placeholder="e.g. OP-10"
                                   value={run.operation || ""}
                                   onChange={(e) =>
                                     updateSplitRun(runNum, { operation: e.target.value })
                                   }
-                                  className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                                  className={`w-full min-h-[44px] md:min-h-[32px] text-base md:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
                                     splitMissingOperation && !isShiftLocked
                                       ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
                                       : "bg-white border-sky-200 text-slate-900"
@@ -4716,7 +5027,7 @@ export function OperatorKiosk({
                                     setSplitAddOpRunNo(runNum);
                                     setShowAddOpInput(true);
                                   }}
-                                  className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0"
+                                  className="min-h-[44px] md:min-h-0 px-2.5 md:p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0"
                                   title="Add Operation"
                                 >
                                   <Plus className="w-3.5 h-3.5" />
@@ -4738,7 +5049,7 @@ export function OperatorKiosk({
                                 splitFieldRefs.current[`${runNum}_cycleTime`] = el;
                               }}
                               type="number"
-                              step="0.01"
+                              step="any"
                               min="0"
                               inputMode="decimal"
                               disabled={isShiftLocked}
@@ -4769,7 +5080,7 @@ export function OperatorKiosk({
                               }}
                               onBlur={() => setEditingSplitCt(null)}
                               placeholder="e.g. 1.25"
-                              className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs px-2 py-1 font-mono font-semibold border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                              className={`w-full min-h-[44px] md:min-h-[32px] text-base md:text-xs px-2 py-1 font-mono font-semibold border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
                                 splitMissingCt && !isShiftLocked
                                   ? "bg-amber-50/90 border-amber-400 text-amber-950"
                                   : "bg-white border-sky-200 text-slate-900"
@@ -4782,10 +5093,12 @@ export function OperatorKiosk({
                           <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200">
                             <input
                               type="text"
+                              inputMode="text"
+                              enterKeyHint="done"
                               placeholder="New Operation (e.g. OP-20 Milling)"
                               value={newOperationName}
                               onChange={(e) => setNewOperationName(e.target.value)}
-                              className="flex-1 text-xs px-2 py-1 border border-slate-300 rounded bg-white focus:border-slate-800 focus:outline-none"
+                              className="flex-1 min-h-[44px] md:min-h-0 text-base md:text-xs px-2 py-1 border border-slate-300 rounded bg-white focus:border-slate-800 focus:outline-none"
                             />
                             <button
                               type="button"
@@ -4847,13 +5160,14 @@ export function OperatorKiosk({
                               type="number"
                               min="0"
                               inputMode="numeric"
+                              pattern="[0-9]*"
                               disabled={isShiftLocked}
                               value={run.stdOutput || ""}
                               onChange={(e) =>
                                 handleManualSplitStdChange(runNum, e.target.value)
                               }
                               placeholder="0"
-                              className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-xs text-center font-mono font-bold rounded-md focus:outline-none ${
+                              className={`w-full min-h-[44px] md:min-h-[32px] text-base md:text-xs text-center font-mono font-bold rounded-md focus:outline-none ${
                                 run.isManualStd
                                   ? "bg-amber-50 border border-amber-400 text-amber-950 focus:border-amber-600"
                                   : "bg-blue-50/40 border border-blue-300 text-slate-900 focus:border-blue-600"
@@ -4870,6 +5184,7 @@ export function OperatorKiosk({
                               type="number"
                               min="0"
                               inputMode="numeric"
+                              pattern="[0-9]*"
                               disabled={isShiftLocked}
                               value={run.actualOutput > 0 ? run.actualOutput : ""}
                               onChange={(e) =>
@@ -4881,7 +5196,7 @@ export function OperatorKiosk({
                                 })
                               }
                               placeholder="0"
-                              className={`w-full min-h-[40px] lg:min-h-[32px] text-sm lg:text-sm text-center font-mono font-black text-slate-900 border-2 rounded-md focus:border-emerald-600 focus:outline-none ${
+                              className={`w-full min-h-[44px] md:min-h-[32px] text-base md:text-sm text-center font-mono font-black text-slate-900 border-2 rounded-md focus:border-emerald-600 focus:outline-none ${
                                 splitMissingActual && !isShiftLocked
                                   ? "bg-amber-50/90 border-amber-400"
                                   : "bg-white border-emerald-400"
@@ -4897,13 +5212,15 @@ export function OperatorKiosk({
                           </label>
                           <input
                             type="text"
+                            inputMode="text"
+                            enterKeyHint="done"
                             disabled={isShiftLocked}
                             placeholder={`Remarks for Run ${runNum}...`}
                             value={run.remarks || ""}
                             onChange={(e) =>
                               updateSplitRun(runNum, { remarks: e.target.value })
                             }
-                            className="w-full min-h-[36px] lg:min-h-[30px] text-sm lg:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+                            className="w-full min-h-[44px] md:min-h-[30px] text-base md:text-xs px-2 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
                           />
                         </div>
                       </div>
@@ -5091,11 +5408,13 @@ export function OperatorKiosk({
                     <input
                       ref={operationTextRef}
                       type="text"
+                      inputMode="text"
+                      enterKeyHint="next"
                       disabled={isShiftLocked}
                       placeholder="e.g. OP-10"
                       value={draft.operation || ""}
                       onChange={(e) => updateDraft({ operation: e.target.value })}
-                      className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                      className={`w-full min-h-[44px] md:min-h-[34px] text-base md:text-xs px-2 py-1 border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
                         draftMissingOperation && !isShiftLocked
                           ? "bg-amber-50/90 border-amber-400 text-amber-950 font-semibold"
                           : "bg-white border-sky-200 text-slate-900"
@@ -5106,7 +5425,7 @@ export function OperatorKiosk({
                     <button
                       type="button"
                       onClick={() => setShowAddOpInput(true)}
-                      className="p-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 shrink-0"
+                      className="min-h-[44px] md:min-h-0 px-2.5 md:p-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 shrink-0"
                       title="Add Operation"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -5126,7 +5445,7 @@ export function OperatorKiosk({
                 <input
                   ref={cycleTimeInputRef}
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   inputMode="decimal"
                   disabled={isShiftLocked}
@@ -5158,7 +5477,7 @@ export function OperatorKiosk({
                   }}
                   onBlur={() => setEditingCtText(null)}
                   placeholder="e.g. 1.25"
-                  className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs px-2 py-1 font-mono font-semibold border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
+                  className={`w-full min-h-[44px] md:min-h-[34px] text-base md:text-xs px-2 py-1 font-mono font-semibold border rounded-md focus:border-sky-700 focus:outline-none disabled:bg-slate-100 ${
                     draftMissingCt && !isShiftLocked
                       ? "bg-amber-50/90 border-amber-400 text-amber-950"
                       : "bg-white border-sky-200 text-slate-900"
@@ -5172,10 +5491,12 @@ export function OperatorKiosk({
               <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
                   placeholder="New Operation (e.g. OP-20 Milling)"
                   value={newOperationName}
                   onChange={(e) => setNewOperationName(e.target.value)}
-                  className="flex-1 text-xs px-2 py-1 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="flex-1 min-h-[44px] md:min-h-0 text-base md:text-xs px-2 py-1 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -5242,6 +5563,7 @@ export function OperatorKiosk({
                     type="number"
                     min="0"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     disabled={isShiftLocked}
                     value={draft.stdOutput || ""}
                     onChange={(e) =>
@@ -5250,7 +5572,7 @@ export function OperatorKiosk({
                       })
                     }
                     placeholder="0"
-                    className="w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-xs text-center font-mono font-bold bg-blue-50/40 border border-blue-300 rounded-md focus:border-blue-600 focus:outline-none"
+                    className="w-full min-h-[44px] md:min-h-[34px] text-base md:text-xs text-center font-mono font-bold bg-blue-50/40 border border-blue-300 rounded-md focus:border-blue-600 focus:outline-none"
                   />
                 )}
                 {currentMachineRuns.length > 1 && draft.stdOutput > 0 && draft.cycleTime > 0 && (
@@ -5278,6 +5600,7 @@ export function OperatorKiosk({
                     type="number"
                     min="0"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     disabled={isShiftLocked}
                     value={draft.actualOutput > 0 ? draft.actualOutput : draft.actualOutput === 0 ? "" : ""}
                     onChange={(e) =>
@@ -5286,7 +5609,7 @@ export function OperatorKiosk({
                       })
                     }
                     placeholder="0"
-                    className={`w-full min-h-[44px] lg:min-h-[34px] text-base lg:text-sm text-center font-mono font-black text-slate-900 border-2 rounded-md focus:border-emerald-600 focus:outline-none ${
+                    className={`w-full min-h-[44px] md:min-h-[34px] text-base md:text-sm text-center font-mono font-black text-slate-900 border-2 rounded-md focus:border-emerald-600 focus:outline-none ${
                       (Number(draft.actualOutput) || 0) <= 0 && totalBreakdown <= 0 && !isShiftLocked
                         ? "bg-amber-50/90 border-amber-400"
                         : "bg-white border-emerald-400"
@@ -5325,11 +5648,13 @@ export function OperatorKiosk({
             </label>
             <input
               type="text"
+              inputMode="text"
+              enterKeyHint="done"
               disabled={isShiftLocked}
               placeholder="e.g. Insert changed at 11am; disc variation"
               value={draft.remarks || ""}
               onChange={(e) => updateDraft({ remarks: e.target.value })}
-              className="w-full min-h-[40px] lg:min-h-[32px] text-base lg:text-xs px-2.5 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+              className="w-full min-h-[44px] md:min-h-[32px] text-base md:text-xs px-2.5 py-1 bg-white border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
             />
             {/* Quick Chips */}
             {!isShiftLocked && (
@@ -5459,7 +5784,11 @@ export function OperatorKiosk({
       </div>
 
       {/* 4. Mobile Sticky Bottom Action Bar (< 1024px) */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 py-2 shadow-lg space-y-2">
+      <div
+        className={`lg:hidden fixed left-0 right-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 py-2 shadow-lg space-y-2 ${
+          effectivePwaMode ? "bottom-[56px] md:bottom-0" : "bottom-0"
+        }`}
+      >
         {/* Mobile Machine Navigation Row */}
         <div className="flex items-center justify-between gap-2">
           <button

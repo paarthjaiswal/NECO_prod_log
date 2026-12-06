@@ -1137,10 +1137,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   placeholder="e.g. MAZAK-122"
                   value={newMachineName}
                   onChange={(e) => setNewMachineName(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                   required
                 />
               </div>
@@ -1152,7 +1154,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 <select
                   value={newMachineLine}
                   onChange={(e) => setNewMachineLine(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
                 >
                   {lineOptions.map((line) => (
                     <option key={line.id} value={line.name}>
@@ -1168,10 +1170,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   placeholder="e.g. MZ-122"
                   value={newMachineCode}
                   onChange={(e) => setNewMachineCode(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
               </div>
 
@@ -1181,11 +1185,13 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
                   list="machine-category-options"
                   placeholder="e.g. CNC Turning, VMC"
                   value={newMachineType}
                   onChange={(e) => setNewMachineType(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
                 <datalist id="machine-category-options">
                   {machineCategoryOptions.map((cat) => (
@@ -1365,10 +1371,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
             <div className="flex items-center gap-3">
               <input
                 type="text"
+                inputMode="text"
+                enterKeyHint="done"
                 placeholder="Full Name (e.g. Kailash Chand)"
                 value={newOperatorName}
                 onChange={(e) => setNewOperatorName(e.target.value)}
-                className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                className="flex-1 min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 required
               />
               <button
@@ -1393,6 +1401,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                     <div className="flex items-center gap-1.5 flex-1 min-w-0">
                       <input
                         type="text"
+                        inputMode="text"
+                        enterKeyHint="done"
                         value={editOperatorName}
                         onChange={(e) => setEditOperatorName(e.target.value)}
                         onKeyDown={(e) => {
@@ -1404,7 +1414,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                           }
                         }}
                         autoFocus
-                        className="flex-1 px-2 py-1 text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                        className="flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
                         placeholder="Operator Name"
                       />
                       <button
@@ -1486,10 +1496,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
             <div className="flex items-center gap-3">
               <input
                 type="text"
+                inputMode="text"
+                enterKeyHint="done"
                 placeholder="e.g., Ramesh Kumar or Unit Head"
                 value={newInchargeName}
                 onChange={(e) => setNewInchargeName(e.target.value)}
-                className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                className="flex-1 min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 required
               />
               <button
@@ -1521,6 +1533,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                       <div className="flex items-center gap-1.5 flex-1 min-w-0">
                         <input
                           type="text"
+                          inputMode="text"
+                          enterKeyHint="done"
                           value={editInchargeName}
                           onChange={(e) => setEditInchargeName(e.target.value)}
                           onKeyDown={(e) => {
@@ -1532,7 +1546,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                             }
                           }}
                           autoFocus
-                          className="flex-1 px-2 py-1 text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                          className="flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
                           placeholder="Incharge Name"
                         />
                         <button
@@ -1644,10 +1658,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   placeholder="e.g. Pinion Gear PG-90"
                   value={newItemName}
                   onChange={(e) => setNewItemName(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                   required
                 />
               </div>
@@ -1658,10 +1674,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   placeholder="e.g. PG-90"
                   value={newItemCode}
                   onChange={(e) => setNewItemCode(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                 />
               </div>
 
@@ -1671,10 +1689,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
                   placeholder="e.g. OP-10 Turning (or OP-10, OP-20)"
                   value={newOperation}
                   onChange={(e) => setNewOperation(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                   required
                 />
               </div>
@@ -1710,6 +1730,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                         {isEditing ? (
                           <input
                             type="text"
+                            inputMode="text"
+                            enterKeyHint="next"
                             value={editItemCode}
                             onChange={(e) => setEditItemCode(e.target.value)}
                             onKeyDown={(e) => {
@@ -1720,7 +1742,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                                 setEditingItemId(null);
                               }
                             }}
-                            className="w-full max-w-[140px] px-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                            className="w-full max-w-[140px] min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs font-mono font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
                             placeholder="Part Code"
                           />
                         ) : (
@@ -1731,6 +1753,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                         {isEditing ? (
                           <input
                             type="text"
+                            inputMode="text"
+                            enterKeyHint="next"
                             value={editItemName}
                             onChange={(e) => setEditItemName(e.target.value)}
                             onKeyDown={(e) => {
@@ -1742,7 +1766,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                               }
                             }}
                             autoFocus
-                            className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                            className="w-full min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
                             placeholder="Component / Item Name"
                           />
                         ) : (
@@ -1761,6 +1785,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                                   >
                                     <input
                                       type="text"
+                                      inputMode="text"
+                                      enterKeyHint="done"
                                       value={entry.current}
                                       onChange={(e) => {
                                         const val = e.target.value;
@@ -1821,6 +1847,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                             <div className="flex items-center gap-1.5">
                               <input
                                 type="text"
+                                inputMode="text"
+                                enterKeyHint="done"
                                 value={editSingleOp}
                                 onChange={(e) => setEditSingleOp(e.target.value)}
                                 onKeyDown={(e) => {
@@ -1831,7 +1859,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                                     setEditingItemId(null);
                                   }
                                 }}
-                                className="w-full px-2 py-1 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                                className="w-full min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
                                 placeholder="Operation (e.g. OP-10 Turning)"
                               />
                               <button
@@ -1967,7 +1995,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   onChange={(e) =>
                     handleSelectCycleTimeTriple(e.target.value, ctItemId)
                   }
-                  className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-sm bg-white"
+                  className="w-full min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-sm bg-white"
                   required
                 >
                   <option value="">Select Machine...</option>
@@ -1989,7 +2017,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   onChange={(e) =>
                     handleSelectCycleTimeTriple(ctMachineId, e.target.value)
                   }
-                  className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-sm bg-white"
+                  className="w-full min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-sm bg-white"
                   required
                 >
                   <option value="">Select Item...</option>
@@ -2031,7 +2059,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                         e.target.value
                       )
                     }
-                    className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-sm bg-white font-medium"
+                    className="w-full min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-sm bg-white font-medium"
                     required
                   >
                     {availableOperations.map((op) => (
@@ -2043,10 +2071,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 ) : (
                   <input
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="next"
                     value={ctOperation}
                     onChange={(e) => setCtOperation(e.target.value)}
                     placeholder="e.g. OP-10 Turning"
-                    className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-sm"
+                    className="w-full min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-sm"
                     required
                   />
                 )}
@@ -2060,13 +2090,14 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 <div className="flex gap-2">
                   <input
                     type="number"
-                    step="0.01"
+                    inputMode="decimal"
+                    step="any"
                     min="0.01"
                     placeholder="e.g. 54"
                     value={ctCycleTime}
                     onChange={(e) => setCtCycleTime(e.target.value)}
                     onFocus={(e) => e.target.select()}
-                    className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-sm font-mono"
+                    className="w-full min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-sm font-mono"
                     required
                   />
                   <button
@@ -2074,7 +2105,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                     disabled={
                       isSubmitting || !ctMachineId || !ctItemId || !ctCycleTime
                     }
-                    className="bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white px-4 py-1.5 rounded text-xs font-semibold shrink-0"
+                    className="min-h-[44px] md:min-h-0 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white px-4 py-1.5 rounded text-xs font-semibold shrink-0"
                   >
                     {isSubmitting ? "Saving..." : "Save"}
                   </button>
@@ -2246,6 +2277,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                             type="number"
                             min="1"
                             step="1"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
                             disabled={!isAdmin}
                             value={currentMinsStr}
                             onChange={(e) =>
@@ -2254,7 +2287,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                                 [line.id]: e.target.value,
                               }))
                             }
-                            className={`w-28 border border-slate-300 rounded px-2 py-1 text-xs font-mono ${
+                            className={`w-28 min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2 py-1 text-base md:text-xs font-mono ${
                               !isAdmin ? "bg-slate-100 text-slate-500 cursor-not-allowed" : ""
                             }`}
                           />
@@ -2301,10 +2334,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   value={newLineName}
                   onChange={(e) => setNewLineName(e.target.value)}
                   placeholder="e.g. Line 4"
-                  className="border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+                  className="min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-xs"
                   required
                 />
               </div>
@@ -2314,10 +2349,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
                   value={newLineDesc}
                   onChange={(e) => setNewLineDesc(e.target.value)}
                   placeholder="Heavy CNC Bay"
-                  className="border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+                  className="min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-xs"
                 />
               </div>
               <div>
@@ -2326,9 +2363,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   value={newLineMinutes}
                   onChange={(e) => setNewLineMinutes(e.target.value)}
-                  className="w-28 border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono"
+                  className="w-28 min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-xs font-mono"
                   required
                 />
               </div>
@@ -2419,6 +2458,8 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                         <td className="py-2 px-3">
                           <input
                             type="number"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
                             disabled={!isAdmin}
                             value={current.shiftWorkingMinutes}
                             onChange={(e) =>
@@ -2426,7 +2467,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                                 shiftWorkingMinutes: e.target.value,
                               })
                             }
-                            className={`w-24 border border-slate-300 rounded px-2 py-1 text-xs font-mono ${
+                            className={`w-24 min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2 py-1 text-base md:text-xs font-mono ${
                               !isAdmin ? "bg-slate-100 text-slate-500 cursor-not-allowed" : ""
                             }`}
                           />
@@ -2473,10 +2514,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="next"
                     value={newShiftCode}
                     onChange={(e) => setNewShiftCode(e.target.value)}
                     placeholder="e.g. Shift D"
-                    className="w-28 border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+                    className="w-28 min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-xs"
                     required
                   />
                 </div>
@@ -2486,10 +2529,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="next"
                     value={newShiftDisplay}
                     onChange={(e) => setNewShiftDisplay(e.target.value)}
                     placeholder="e.g. Shift D (General)"
-                    className="w-44 border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+                    className="w-44 min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-xs"
                   />
                 </div>
                 <div>
@@ -2522,9 +2567,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     value={newShiftMins}
                     onChange={(e) => setNewShiftMins(e.target.value)}
-                    className="w-24 border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono"
+                    className="w-24 min-h-[44px] md:min-h-0 border border-slate-300 rounded px-2.5 py-1.5 text-base md:text-xs font-mono"
                     required
                   />
                 </div>
@@ -2582,10 +2629,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="next"
                     value={editMachineName}
                     onChange={(e) => setEditMachineName(e.target.value)}
                     placeholder="e.g. MAZAK-122"
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                     required
                     disabled={isSavingMachine}
                   />
@@ -2597,10 +2646,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="next"
                     value={editMachineCode}
                     onChange={(e) => setEditMachineCode(e.target.value)}
                     placeholder="e.g. MZ-122"
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none font-mono"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none font-mono"
                     required
                     disabled={isSavingMachine}
                   />
@@ -2613,7 +2664,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   <select
                     value={editMachineLine}
                     onChange={(e) => setEditMachineLine(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
                     disabled={isSavingMachine}
                   >
                     {lineOptions.map((line) => (
@@ -2634,11 +2685,13 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="next"
                     list="machine-category-options"
                     value={editMachineType}
                     onChange={(e) => setEditMachineType(e.target.value)}
                     placeholder="e.g. VMC, CNC Turning, HMC"
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
                     disabled={isSavingMachine}
                   />
                   <p className="text-[10px] text-slate-500 mt-1">
@@ -2657,7 +2710,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                         e.target.value as "active" | "inactive" | "maintenance"
                       )
                     }
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-white font-medium"
                     disabled={isSavingMachine}
                   >
                     <option value="active">Operational (active)</option>
@@ -2672,10 +2725,12 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     value={editMachineSortOrder}
                     onChange={(e) => setEditMachineSortOrder(e.target.value)}
                     placeholder="e.g. 1"
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none font-mono"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none font-mono"
                     disabled={isSavingMachine}
                   />
                 </div>

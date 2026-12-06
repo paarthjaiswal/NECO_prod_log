@@ -3158,3 +3158,118 @@ export async function getAnalyticsShiftLineIncharges(
     updatedAt: row.updated_at || undefined,
   }));
 }
+
+export async function getPreviousSameShiftMachineSetup(
+  machineId: string,
+  shift: string,
+  currentDate: string
+): Promise<{
+  found: boolean;
+  sourceDate?: string;
+  runs?: Array<{
+    runNo: number;
+    operatorName: string;
+    itemId: string;
+    itemName: string;
+    operation: string;
+    cycleTime: number;
+    isMergedDt: boolean;
+  }>;
+}> {
+  const cleanMachineId = (machineId || "").trim();
+  const cleanDate = (currentDate || "").trim();
+  if (!cleanMachineId || !cleanDate) {
+    return { found: false };
+  }
+
+  const supabase = createAdminClient();
+  const targetShiftCode = extractShiftCode(shift).trim().toLowerCase();
+  const targetShiftLower = (shift || "").trim().toLowerCase();
+
+  let query = supabase
+    .from("shift_logs")
+    .select(
+      "log_date, shift, run_no, operator_name, item_id, item_name, operation, cycle_time, is_merged_dt"
+    )
+    .eq("machine_id", cleanMachineId)
+    .lt("log_date", cleanDate)
+    .order("log_date", { ascending: false })
+    .order("run_no", { ascending: true })
+    .limit(40);
+
+  if (targetShiftCode) {
+    query = query.ilike("shift", `${targetShiftCode}%`);
+  }
+
+  const { data, error } = await query;
+  if (error || !data || data.length === 0) {
+    return { found: false };
+  }
+
+  // Group rows by log_date descending, filtering exact shift match
+  const rowsByDate = new Map<
+    string,
+    Array<{
+      log_date: string;
+      shift: string | null;
+      run_no: number | null;
+      operator_name: string | null;
+      item_id: string | null;
+      item_name: string | null;
+      operation: string | null;
+      cycle_time: number | null;
+      is_merged_dt: boolean | null;
+    }>
+  >();
+
+  for (const row of data) {
+    const rowShift = (row.shift || "").trim();
+    const rowShiftCode = extractShiftCode(rowShift).trim().toLowerCase();
+    const matchesShift =
+      rowShift.toLowerCase() === targetShiftLower ||
+      (targetShiftCode && rowShiftCode === targetShiftCode);
+    if (!matchesShift) continue;
+
+    const d = (row.log_date || "").trim();
+    if (!d) continue;
+    const list = rowsByDate.get(d) || [];
+    list.push(row);
+    rowsByDate.set(d, list);
+  }
+
+  const hasRealSetup = (r: {
+    operator_name: string | null;
+    item_name: string | null;
+    operation: string | null;
+    cycle_time: number | null;
+  }) =>
+    (r.operator_name || "").trim() !== "" ||
+    (r.item_name || "").trim() !== "" ||
+    (r.operation || "").trim() !== "" ||
+    (Number(r.cycle_time) || 0) > 0;
+
+  // Pick the most recent date containing real setup data (skip blank DT-only dates)
+  for (const [sourceDate, dateRows] of rowsByDate.entries()) {
+    const setupRows = dateRows
+      .filter(hasRealSetup)
+      .sort((a, b) => (Number(a.run_no) || 1) - (Number(b.run_no) || 1));
+
+    if (setupRows.length === 0) continue;
+
+    return {
+      found: true,
+      sourceDate,
+      runs: setupRows.map((r, idx) => ({
+        runNo: idx + 1,
+        operatorName: (r.operator_name || "").trim(),
+        itemId: (r.item_id || "").trim(),
+        itemName: (r.item_name || "").trim(),
+        operation: (r.operation || "").trim(),
+        cycleTime: Number(r.cycle_time) || 0,
+        isMergedDt: Boolean(r.is_merged_dt),
+      })),
+    };
+  }
+
+  return { found: false };
+}
