@@ -3234,6 +3234,15 @@ export function OperatorKiosk({
         {/* Top Control Strip */}
         {renderShiftInchargeStrip()}
 
+        {(isShiftLoading || isSwitchingContext) && (
+          <div className="bg-amber-50/90 border border-amber-300 rounded-lg px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-bold text-amber-900 shadow-2xs">
+            <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
+            <span>
+              Loading {selectedLine} · {shortShiftCode} ({selectedDate})...
+            </span>
+          </div>
+        )}
+
         {isSupervisorBlocked && !isShiftLoading && (
           <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-rose-500 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-2xs">
             <div className="flex items-center gap-2 font-semibold">

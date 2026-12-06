@@ -1948,13 +1948,21 @@ export function DashboardShellProvider({
       }
 
       try {
-        const result = await switchPwaShiftContext({
-          date: nextDate,
-          shift: nextShift,
-          line: nextLine,
-          supervisorName: resolvedSupervisor,
-        });
-        if (fetchId !== shiftFetchIdRef.current) return;
+        const result = await runWithFeedback(
+          () =>
+            switchPwaShiftContext({
+              date: nextDate,
+              shift: nextShift,
+              line: nextLine,
+              supervisorName: resolvedSupervisor,
+            }),
+          {
+            loadingMessage: `Loading ${nextLine} (${nextShift})...`,
+            errorTitle: "Could Not Switch Shift / Line",
+            taskKey: "shift-sheet-fetch",
+          }
+        );
+        if (!result || fetchId !== shiftFetchIdRef.current) return;
 
         const reconciled = ensureAllLineMachinesInRows(
           result.rows || [],
@@ -1975,15 +1983,6 @@ export function DashboardShellProvider({
           recordUsedShiftIncharge(finalSupervisor);
         }
         setSaveVersion((v) => v + 1);
-      } catch (err) {
-        if (fetchId === shiftFetchIdRef.current) {
-          notifyError(
-            "Could Not Switch Shift / Line",
-            err instanceof Error
-              ? err.message
-              : "Failed to load selected shift data."
-          );
-        }
       } finally {
         if (fetchId === shiftFetchIdRef.current) {
           setIsShiftLoading(false);
@@ -2001,7 +2000,7 @@ export function DashboardShellProvider({
       pathname,
       router,
       syncShiftUrl,
-      notifyError,
+      runWithFeedback,
     ]
   );
 
