@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Calendar,
@@ -70,6 +70,7 @@ export function PwaShiftCheckInModal({
   const [line, setLine] = useState<string>(defaultLine);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const wasOpenRef = useRef<boolean>(false);
 
   const supervisorOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -85,9 +86,15 @@ export function PwaShiftCheckInModal({
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
   }, [shiftIncharges, usedShiftIncharges]);
 
-  // Hydrate onboarding / check-in state whenever modal opens
+  // Hydrate onboarding / check-in state cleanly ONLY when modal transitions closed -> open
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setErrorMsg(null);
     setIsEditingName(false);
 
@@ -106,10 +113,7 @@ export function PwaShiftCheckInModal({
       }
     }
 
-    const effectiveName =
-      mode === "switch"
-        ? initialSupervisorName.trim() || storedName
-        : storedName || initialSupervisorName.trim();
+    const effectiveName = initialSupervisorName.trim() || storedName;
     setSavedNameOnPhone(effectiveName);
 
     if (effectiveName) {
@@ -214,12 +218,6 @@ export function PwaShiftCheckInModal({
     setErrorMsg(null);
     setIsSubmitting(true);
     try {
-      try {
-        localStorage.setItem(PWA_SUPERVISOR_STORAGE_KEY, activeSupervisor);
-        if (line) localStorage.setItem(PWA_LAST_LINE_STORAGE_KEY, line);
-      } catch {
-        // ignore storage errors
-      }
       await onConfirmCheckIn({
         supervisorName: activeSupervisor,
         date,

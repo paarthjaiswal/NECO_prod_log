@@ -627,6 +627,7 @@ export function OperatorKiosk({
   }, []);
   const effectivePwaMode = propIsPwaMode ?? shellCtx?.isPwaMode ?? detectedPwaMode;
   const openPwaCheckInModal = shellCtx?.openPwaCheckInModal;
+  const isSwitchingContext = shellCtx?.isSwitchingContext ?? false;
   const hasShellUnsavedDraft = shellCtx?.hasUnsavedDraft ?? false;
   const { runWithFeedback, notifySuccess, notifyError } = useFeedback();
   const { machines, operators, items } = masterData;
@@ -769,6 +770,7 @@ export function OperatorKiosk({
     if (
       isSupervisorBlocked &&
       !isShiftLoading &&
+      !isSwitchingContext &&
       selectedMachineId !== null &&
       !keepRouteOnSupervisorBlock
     ) {
@@ -777,6 +779,7 @@ export function OperatorKiosk({
   }, [
     isSupervisorBlocked,
     isShiftLoading,
+    isSwitchingContext,
     selectedMachineId,
     keepRouteOnSupervisorBlock,
     onSelectMachineId,

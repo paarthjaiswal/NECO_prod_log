@@ -17,7 +17,9 @@ import Header from "@/components/Header";
 import { AnalyticsStateProvider } from "@/components/AnalyticsStateContext";
 import { detectPwaModeClient } from "@/components/PwaRegistrar";
 import {
+  PWA_LAST_LINE_STORAGE_KEY,
   PWA_SESSION_CHECKED_IN_KEY,
+  PWA_SUPERVISOR_STORAGE_KEY,
   PwaShiftCheckInModal,
 } from "@/components/PwaShiftCheckInModal";
 import {
@@ -41,6 +43,7 @@ import {
   saveShiftItemProduction,
   saveShiftLineIncharge,
   saveShiftSheetRows,
+  switchPwaShiftContext,
   updateSingleMachineLog,
 } from "@/actions/shiftActions";
 import { PRODUCTION_LINES, SHIFTS } from "@/data/initialData";
@@ -366,6 +369,7 @@ export interface DashboardShellContextValue {
   isShiftLocked: boolean;
   shiftLock: ShiftLockInfo;
   isPwaMode: boolean;
+  isSwitchingContext: boolean;
   openPwaCheckInModal: () => void;
   returnTab: ActiveTab | "master" | string | null;
   setReturnTab: React.Dispatch<
@@ -480,6 +484,7 @@ export function DashboardShellProvider({
 
   // Scoped Mobile PWA Mode (?pwa=1 or standalone installed app)
   const [isPwaMode, setIsPwaMode] = useState<boolean>(false);
+  const [isSwitchingContext, setIsSwitchingContext] = useState<boolean>(false);
   const [isPwaCheckInOpen, setIsPwaCheckInOpen] = useState<boolean>(false);
   const [isManualPwaCheckInOpen, setIsManualPwaCheckInOpen] =
     useState<boolean>(false);
@@ -488,6 +493,8 @@ export function DashboardShellProvider({
     key: string;
     name: string;
   } | null>(null);
+  const skipNextShiftFetchKeyRef = useRef<string | null>(null);
+  const isSwitchingContextRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -623,6 +630,7 @@ export function DashboardShellProvider({
   // Re-sync context filters when browser Back/Forward lands on a route with explicit ?date=&shift=&line=
   const applyUrlQueryIfPresent = useCallback(() => {
     if (typeof window === "undefined") return;
+    if (isSwitchingContextRef.current) return;
     const curPath = window.location.pathname;
     if (
       !curPath.startsWith("/daily-sheet") &&
@@ -900,6 +908,11 @@ export function DashboardShellProvider({
   useEffect(() => {
     if (!isUrlHydrated) return;
     const shiftKey = `${selectedDate}|${selectedShift}|${selectedLine}`;
+    if (skipNextShiftFetchKeyRef.current === shiftKey) {
+      skipNextShiftFetchKeyRef.current = null;
+      fetchedShiftKeyRef.current = shiftKey;
+      return;
+    }
     if (fetchedShiftKeyRef.current === shiftKey) return;
     fetchedShiftKeyRef.current = shiftKey;
 
@@ -1050,7 +1063,6 @@ export function DashboardShellProvider({
 
     return () => {
       isMounted = false;
-      shiftFetchIdRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUrlHydrated, selectedDate, selectedShift, selectedLine]);
@@ -1819,7 +1831,7 @@ export function DashboardShellProvider({
     setIsPwaCheckInOpen(false);
   }, []);
 
-  const handleConfirmPwaCheckIn = useCallback(
+  const applyPwaShiftSwitch = useCallback(
     async ({
       supervisorName,
       date: nextDate,
@@ -1831,59 +1843,165 @@ export function DashboardShellProvider({
       shift: ShiftType;
       line: string;
     }) => {
-      const cleanSup = supervisorName.trim();
+      let storedSup = "";
+      if (typeof window !== "undefined") {
+        try {
+          storedSup = (
+            localStorage.getItem(PWA_SUPERVISOR_STORAGE_KEY) || ""
+          ).trim();
+        } catch {
+          // ignore
+        }
+      }
+      const resolvedSupervisor =
+        supervisorName.trim() || shiftInchargeName.trim() || storedSup;
+
+      if (typeof window !== "undefined") {
+        try {
+          if (resolvedSupervisor) {
+            localStorage.setItem(
+              PWA_SUPERVISOR_STORAGE_KEY,
+              resolvedSupervisor
+            );
+          }
+          if (nextLine) {
+            localStorage.setItem(PWA_LAST_LINE_STORAGE_KEY, nextLine);
+          }
+          sessionStorage.setItem(PWA_SESSION_CHECKED_IN_KEY, "1");
+        } catch {
+          // ignore storage errors
+        }
+      }
+
       const targetKey = `${nextDate}|${nextShift}|${nextLine}`;
-      pendingCheckInSupervisorRef.current = { key: targetKey, name: cleanSup };
-      const lineChanged =
-        nextLine.trim().toLowerCase() !== selectedLine.trim().toLowerCase();
+      skipNextShiftFetchKeyRef.current = targetKey;
+      fetchedShiftKeyRef.current = targetKey;
+      isSwitchingContextRef.current = true;
+      setIsSwitchingContext(true);
+      const fetchId = ++shiftFetchIdRef.current;
+      pendingCheckInSupervisorRef.current = {
+        key: targetKey,
+        name: resolvedSupervisor,
+      };
+      cancelLoadingKey("shift-sheet-fetch");
 
-      const res = await saveShiftLineIncharge(
-        nextDate,
-        nextShift,
-        nextLine,
-        cleanSup
+      const targetLineLower = (nextLine || "Line 1").trim().toLowerCase();
+      const targetLineMachines = (masterData.machines || [])
+        .filter((m) => {
+          const mLine = (m.line || "Line 1").trim().toLowerCase();
+          if (mLine !== targetLineLower) return false;
+          return (m.status || "").trim().toLowerCase() !== "disabled";
+        })
+        .sort((a, b) => {
+          const orderA = typeof a.sortOrder === "number" ? a.sortOrder : 9999;
+          const orderB = typeof b.sortOrder === "number" ? b.sortOrder : 9999;
+          if (orderA !== orderB) return orderA - orderB;
+          return (a.name || "").localeCompare(b.name || "");
+        });
+
+      const nextShiftCode = nextShift.startsWith("Shift")
+        ? nextShift.split(" ")[0] + " " + nextShift.split(" ")[1]
+        : nextShift;
+      const nextShiftMins =
+        masterData.shifts?.find(
+          (s) =>
+            s.displayName === nextShift ||
+            s.shiftCode === nextShift ||
+            s.shiftCode === nextShiftCode
+        )?.shiftWorkingMinutes ?? 1305;
+
+      // Optimistic instant UI state + close modal immediately
+      setCurrentShiftRows(
+        ensureAllLineMachinesInRows(
+          [],
+          targetLineMachines,
+          nextDate,
+          nextShift,
+          nextLine,
+          nextShiftMins
+        )
       );
-      const savedName = (res?.inchargeName || cleanSup).trim();
-
-      setShiftInchargeName(savedName);
-      setSavedShiftInchargeName(savedName);
-      recordUsedShiftIncharge(savedName);
-
+      setHasUnsavedDraft(false);
+      setShiftInchargeName(resolvedSupervisor);
+      if (resolvedSupervisor) {
+        setSavedShiftInchargeName(resolvedSupervisor);
+        recordUsedShiftIncharge(resolvedSupervisor);
+      }
       setSelectedDateState(nextDate);
       setSelectedShiftState(nextShift);
       setSelectedLineState(nextLine);
-      syncShiftUrl(nextDate, nextShift, nextLine);
-
-      try {
-        sessionStorage.setItem(PWA_SESSION_CHECKED_IN_KEY, "1");
-      } catch {
-        // ignore storage errors
-      }
+      setIsShiftLoading(true);
       setPwaSessionCheckedIn(true);
       setIsManualPwaCheckInOpen(false);
       setIsPwaCheckInOpen(false);
-      setSaveVersion((v) => v + 1);
 
-      const isOnSingleMachineDetail = Boolean(
-        pathname?.startsWith("/machines/") &&
-          !pathname.startsWith("/machines/production")
-      );
-      if (!pathname?.startsWith("/machines") || (lineChanged && isOnSingleMachineDetail)) {
-        router.push(
+      if (pathname !== ROUTES.MACHINES) {
+        router.replace(
           withShiftParams(ROUTES.MACHINES, {
             date: nextDate,
             shift: nextShift,
             line: nextLine,
           })
         );
+      } else {
+        syncShiftUrl(nextDate, nextShift, nextLine);
+      }
+
+      try {
+        const result = await switchPwaShiftContext({
+          date: nextDate,
+          shift: nextShift,
+          line: nextLine,
+          supervisorName: resolvedSupervisor,
+        });
+        if (fetchId !== shiftFetchIdRef.current) return;
+
+        const reconciled = ensureAllLineMachinesInRows(
+          result.rows || [],
+          targetLineMachines,
+          nextDate,
+          nextShift,
+          nextLine,
+          nextShiftMins
+        );
+        const finalSupervisor =
+          (result.shiftInchargeName || "").trim() || resolvedSupervisor;
+
+        setCurrentShiftRows(reconciled);
+        setShiftItemTotals(result.shiftItemTotals || []);
+        setShiftInchargeName(finalSupervisor);
+        setSavedShiftInchargeName(finalSupervisor);
+        if (finalSupervisor) {
+          recordUsedShiftIncharge(finalSupervisor);
+        }
+        setSaveVersion((v) => v + 1);
+      } catch (err) {
+        if (fetchId === shiftFetchIdRef.current) {
+          notifyError(
+            "Could Not Switch Shift / Line",
+            err instanceof Error
+              ? err.message
+              : "Failed to load selected shift data."
+          );
+        }
+      } finally {
+        if (fetchId === shiftFetchIdRef.current) {
+          setIsShiftLoading(false);
+        }
+        isSwitchingContextRef.current = false;
+        setIsSwitchingContext(false);
       }
     },
     [
-      pathname,
-      selectedLine,
+      shiftInchargeName,
+      cancelLoadingKey,
+      masterData.machines,
+      masterData.shifts,
       recordUsedShiftIncharge,
+      pathname,
       router,
       syncShiftUrl,
+      notifyError,
     ]
   );
 
@@ -1911,6 +2029,7 @@ export function DashboardShellProvider({
     isShiftLocked,
     shiftLock,
     isPwaMode,
+    isSwitchingContext,
     openPwaCheckInModal,
     returnTab,
     setReturnTab,
@@ -2027,7 +2146,7 @@ export function DashboardShellProvider({
               defaultShift={selectedShift || initialShift}
               defaultLine={selectedLine || initialLine}
               initialSupervisorName={shiftInchargeName}
-              onConfirmCheckIn={handleConfirmPwaCheckIn}
+              onConfirmCheckIn={applyPwaShiftSwitch}
             />
           )}
         </div>

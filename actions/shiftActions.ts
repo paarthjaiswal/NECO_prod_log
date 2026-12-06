@@ -3127,8 +3127,70 @@ export async function saveShiftLineIncharge(
     );
 
   if (error) throw new Error(error.message);
-  revalidateTag(MASTER_DATA_CACHE_TAG);
   return { success: true, inchargeName: cleanName };
+}
+
+export async function switchPwaShiftContext(input: {
+  date: string;
+  shift: string;
+  line: string;
+  supervisorName: string;
+}): Promise<{
+  rows: MachineShiftRow[];
+  shiftItemTotals: ShiftItemProductionRow[];
+  shiftInchargeName: string;
+}> {
+  const date = (input.date || "").trim();
+  const shift = (input.shift || "").trim() as ShiftType;
+  const line = (input.line || "Line 1").trim();
+  const cleanSup = (input.supervisorName || "").trim();
+
+  if (!date || !shift || !line) {
+    return { rows: [], shiftItemTotals: [], shiftInchargeName: cleanSup };
+  }
+
+  const supabase = createAdminClient();
+
+  const supervisorTask: Promise<string> = (async () => {
+    if (cleanSup) {
+      const { error } = await supabase
+        .from("shift_line_incharges")
+        .upsert(
+          {
+            log_date: date,
+            shift,
+            line,
+            incharge_name: cleanSup,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "log_date,shift,line" }
+        );
+      if (error) {
+        console.warn("switchPwaShiftContext upsert incharge warning:", error.message);
+      }
+      return cleanSup;
+    }
+    const { data } = await supabase
+      .from("shift_line_incharges")
+      .select("incharge_name")
+      .eq("log_date", date)
+      .eq("shift", shift)
+      .eq("line", line)
+      .maybeSingle();
+    return (data?.incharge_name || "").trim();
+  })();
+
+  const [rows, shiftItemTotals, resolvedIncharge] = await Promise.all([
+    getShiftSheetRows(date, shift, line),
+    getShiftItemProduction(date, shift, line),
+    supervisorTask,
+  ]);
+
+  return {
+    rows,
+    shiftItemTotals,
+    shiftInchargeName: resolvedIncharge || cleanSup,
+  };
 }
 
 export async function getAnalyticsShiftLineIncharges(
