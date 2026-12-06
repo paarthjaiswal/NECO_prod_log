@@ -19,6 +19,7 @@ import {
   Package,
   History,
   Loader2,
+  ArrowLeftRight,
 } from "lucide-react";
 import {
   BreakdownKey,
@@ -73,6 +74,7 @@ import {
 } from "@/lib/timeBuffer";
 import { useFeedback } from "@/context/FeedbackContext";
 import { detectPwaModeClient } from "./PwaRegistrar";
+import { useOptionalDashboardShell } from "./DashboardShellContext";
 
 export const PRODUCTION_STEP_ID = "__SHIFT_PRODUCTION__";
 
@@ -618,11 +620,14 @@ export function OperatorKiosk({
 }: OperatorKioskProps) {
   const rawIsShiftLocked = isReadOnly !== undefined ? isReadOnly : externalShiftLocked;
   const isShiftLocked = ENFORCE_SHIFT_TIME_LOCKS ? rawIsShiftLocked : false;
+  const shellCtx = useOptionalDashboardShell();
   const [detectedPwaMode, setDetectedPwaMode] = useState(false);
   useEffect(() => {
     setDetectedPwaMode(detectPwaModeClient());
   }, []);
-  const effectivePwaMode = propIsPwaMode ?? detectedPwaMode;
+  const effectivePwaMode = propIsPwaMode ?? shellCtx?.isPwaMode ?? detectedPwaMode;
+  const openPwaCheckInModal = shellCtx?.openPwaCheckInModal;
+  const hasShellUnsavedDraft = shellCtx?.hasUnsavedDraft ?? false;
   const { runWithFeedback, notifySuccess, notifyError } = useFeedback();
   const { machines, operators, items } = masterData;
   const cycleTimes = useMemo(() => masterData.cycleTimes ?? [], [masterData.cycleTimes]);
@@ -671,6 +676,7 @@ export function OperatorKiosk({
   const [isInlineSaving, setIsInlineSaving] = useState(false);
   const [quickAddError, setQuickAddError] = useState<string | null>(null);
   const [isAutoFilling, setIsAutoFilling] = useState(false);
+  const [hasUnsavedMachineEdits, setHasUnsavedMachineEdits] = useState(false);
   const [pendingAutoFill, setPendingAutoFill] = useState<{
     sourceDate: string;
     runs: Array<{
@@ -1158,6 +1164,7 @@ export function OperatorKiosk({
       if (preferredRunNo !== undefined) {
         setActiveRunNo(preferredRunNo);
       }
+      setHasUnsavedMachineEdits(true);
     },
     [selectedMachineId, rows, onRowsChange, draft?.runNo]
   );
@@ -1215,16 +1222,40 @@ export function OperatorKiosk({
         onRowsChange(balanced);
       }
     }
+    setHasUnsavedMachineEdits(true);
   };
 
   useEffect(() => {
     setPendingAutoFill(null);
+    setHasUnsavedMachineEdits(false);
   }, [selectedMachineId, selectedDate, selectedShift, selectedLine]);
 
   const shortShiftCode = useMemo(() => {
     const parts = (selectedShift || "Shift A").trim().split(/\s+/);
     return parts.length >= 2 ? `${parts[0]} ${parts[1]}` : selectedShift;
   }, [selectedShift]);
+
+  const handleOpenShiftLineSwitch = useCallback(
+    (checkUnsavedChanges: boolean) => {
+      if (!openPwaCheckInModal) return;
+      const isDirty =
+        hasUnsavedMachineEdits ||
+        (selectedMachineId === PRODUCTION_STEP_ID && hasShellUnsavedDraft);
+      if (checkUnsavedChanges && isDirty) {
+        const proceed = window.confirm(
+          "You have unsaved changes on this machine. Switch shift/line anyway?"
+        );
+        if (!proceed) return;
+      }
+      openPwaCheckInModal();
+    },
+    [
+      openPwaCheckInModal,
+      hasUnsavedMachineEdits,
+      selectedMachineId,
+      hasShellUnsavedDraft,
+    ]
+  );
 
   const applyAutoFillRuns = useCallback(
     (
@@ -2516,6 +2547,7 @@ export function OperatorKiosk({
       );
     }
 
+    setHasUnsavedMachineEdits(false);
     setSaveSuccessMsg(true);
     setTimeout(() => setSaveSuccessMsg(false), 2500);
     return true;
@@ -2960,6 +2992,18 @@ export function OperatorKiosk({
               </button>
             )}
 
+            {effectivePwaMode && openPwaCheckInModal && (
+              <button
+                type="button"
+                onClick={() => handleOpenShiftLineSwitch(true)}
+                className="min-h-[38px] md:min-h-0 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 hover:text-emerald-200 text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+                title="Switch Date, Shift, Line, or Supervisor"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                <span>Shift / Line</span>
+              </button>
+            )}
+
             <div className="flex items-center gap-2 flex-wrap min-w-0 pl-1">
               <Package className="w-4 h-4 text-emerald-400 shrink-0" />
               <h2 className="text-sm sm:text-base font-extrabold text-white tracking-tight">
@@ -3145,6 +3189,42 @@ export function OperatorKiosk({
             <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-800 text-amber-100 px-2 py-0.5 rounded border border-amber-600">
               Grace Active
             </span>
+          </div>
+        )}
+
+        {/* PWA Active Shift Context Bar with Change Shift / Line Trigger */}
+        {effectivePwaMode && openPwaCheckInModal && (
+          <div className="bg-white rounded-lg border border-slate-200 px-3 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 leading-none mb-1">
+                Active Shift
+              </div>
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 flex flex-wrap items-center gap-1.5">
+                <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                  {selectedLine}
+                </span>
+                <span>·</span>
+                <span>{shortShiftCode}</span>
+                <span>·</span>
+                <span className="font-mono text-slate-700">{selectedDate}</span>
+                {shiftInchargeName?.trim() && (
+                  <>
+                    <span>·</span>
+                    <span className="text-slate-600 font-semibold truncate">
+                      {shiftInchargeName.trim()}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenShiftLineSwitch(false)}
+              className="min-h-[44px] px-3.5 py-2 text-sm font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white active:scale-[0.98] transition-all flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
+            >
+              <ArrowLeftRight className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Change Shift / Line</span>
+            </button>
           </div>
         )}
 
@@ -4161,6 +4241,18 @@ export function OperatorKiosk({
             >
               <ArrowLeft className="w-3 h-3" />
               <span>Back to {returnTabLabel}</span>
+            </button>
+          )}
+
+          {effectivePwaMode && openPwaCheckInModal && (
+            <button
+              type="button"
+              onClick={() => handleOpenShiftLineSwitch(true)}
+              className="min-h-[38px] md:min-h-0 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 hover:text-emerald-200 text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+              title="Switch Date, Shift, Line, or Supervisor"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+              <span>Shift / Line</span>
             </button>
           )}
 

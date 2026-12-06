@@ -481,6 +481,8 @@ export function DashboardShellProvider({
   // Scoped Mobile PWA Mode (?pwa=1 or standalone installed app)
   const [isPwaMode, setIsPwaMode] = useState<boolean>(false);
   const [isPwaCheckInOpen, setIsPwaCheckInOpen] = useState<boolean>(false);
+  const [isManualPwaCheckInOpen, setIsManualPwaCheckInOpen] =
+    useState<boolean>(false);
   const [pwaSessionCheckedIn, setPwaSessionCheckedIn] = useState<boolean>(false);
   const pendingCheckInSupervisorRef = useRef<{
     key: string;
@@ -498,9 +500,11 @@ export function DashboardShellProvider({
             sessionStorage.getItem(PWA_SESSION_CHECKED_IN_KEY) === "1";
           setPwaSessionCheckedIn(checked);
           if (!checked) {
+            setIsManualPwaCheckInOpen(false);
             setIsPwaCheckInOpen(true);
           }
         } catch {
+          setIsManualPwaCheckInOpen(false);
           setIsPwaCheckInOpen(true);
         }
       }
@@ -1806,7 +1810,13 @@ export function DashboardShellProvider({
   );
 
   const openPwaCheckInModal = useCallback(() => {
+    setIsManualPwaCheckInOpen(true);
     setIsPwaCheckInOpen(true);
+  }, []);
+
+  const closePwaCheckInModal = useCallback(() => {
+    setIsManualPwaCheckInOpen(false);
+    setIsPwaCheckInOpen(false);
   }, []);
 
   const handleConfirmPwaCheckIn = useCallback(
@@ -1824,6 +1834,8 @@ export function DashboardShellProvider({
       const cleanSup = supervisorName.trim();
       const targetKey = `${nextDate}|${nextShift}|${nextLine}`;
       pendingCheckInSupervisorRef.current = { key: targetKey, name: cleanSup };
+      const lineChanged =
+        nextLine.trim().toLowerCase() !== selectedLine.trim().toLowerCase();
 
       const res = await saveShiftLineIncharge(
         nextDate,
@@ -1848,10 +1860,15 @@ export function DashboardShellProvider({
         // ignore storage errors
       }
       setPwaSessionCheckedIn(true);
+      setIsManualPwaCheckInOpen(false);
       setIsPwaCheckInOpen(false);
       setSaveVersion((v) => v + 1);
 
-      if (!pathname?.startsWith("/machines")) {
+      const isOnSingleMachineDetail = Boolean(
+        pathname?.startsWith("/machines/") &&
+          !pathname.startsWith("/machines/production")
+      );
+      if (!pathname?.startsWith("/machines") || (lineChanged && isOnSingleMachineDetail)) {
         router.push(
           withShiftParams(ROUTES.MACHINES, {
             date: nextDate,
@@ -1863,6 +1880,7 @@ export function DashboardShellProvider({
     },
     [
       pathname,
+      selectedLine,
       recordUsedShiftIncharge,
       router,
       syncShiftUrl,
@@ -1998,8 +2016,9 @@ export function DashboardShellProvider({
           {isPwaMode && isUrlHydrated && (
             <PwaShiftCheckInModal
               isOpen={isPwaCheckInOpen}
-              canDismiss={pwaSessionCheckedIn}
-              onClose={() => setIsPwaCheckInOpen(false)}
+              mode={isManualPwaCheckInOpen ? "switch" : "startup"}
+              canCancel={isManualPwaCheckInOpen || pwaSessionCheckedIn}
+              onClose={closePwaCheckInModal}
               shiftIncharges={masterData.shiftIncharges ?? []}
               usedShiftIncharges={masterData.usedShiftIncharges ?? []}
               availableShifts={availableShifts}
@@ -2015,6 +2034,10 @@ export function DashboardShellProvider({
       </AnalyticsStateProvider>
     </DashboardShellContext.Provider>
   );
+}
+
+export function useOptionalDashboardShell(): DashboardShellContextValue | null {
+  return useContext(DashboardShellContext);
 }
 
 export function useDashboardShell(): DashboardShellContextValue {

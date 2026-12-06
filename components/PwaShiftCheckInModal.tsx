@@ -20,7 +20,9 @@ export const PWA_SESSION_CHECKED_IN_KEY = "neco_pwa_session_checked_in";
 
 interface PwaShiftCheckInModalProps {
   isOpen: boolean;
-  canDismiss: boolean;
+  mode?: "startup" | "switch";
+  canCancel?: boolean;
+  canDismiss?: boolean;
   onClose: () => void;
   shiftIncharges: ShiftIncharge[];
   usedShiftIncharges?: string[];
@@ -40,6 +42,8 @@ interface PwaShiftCheckInModalProps {
 
 export function PwaShiftCheckInModal({
   isOpen,
+  mode = "startup",
+  canCancel,
   canDismiss,
   onClose,
   shiftIncharges,
@@ -52,6 +56,9 @@ export function PwaShiftCheckInModal({
   initialSupervisorName,
   onConfirmCheckIn,
 }: PwaShiftCheckInModalProps) {
+  const allowCancel = Boolean(
+    canCancel ?? canDismiss ?? mode === "switch"
+  );
   const [savedNameOnPhone, setSavedNameOnPhone] = useState<string>("");
   const [step, setStep] = useState<"welcome" | "checkin">("welcome");
   const [isEditingName, setIsEditingName] = useState<boolean>(false);
@@ -99,7 +106,10 @@ export function PwaShiftCheckInModal({
       }
     }
 
-    const effectiveName = storedName || initialSupervisorName.trim();
+    const effectiveName =
+      mode === "switch"
+        ? initialSupervisorName.trim() || storedName
+        : storedName || initialSupervisorName.trim();
     setSavedNameOnPhone(effectiveName);
 
     if (effectiveName) {
@@ -118,12 +128,15 @@ export function PwaShiftCheckInModal({
     setDate(defaultDate);
     setShift(defaultShift);
     const resolvedLine =
-      storedLine && availableLines.includes(storedLine)
-        ? storedLine
-        : defaultLine;
+      mode === "switch"
+        ? defaultLine
+        : storedLine && availableLines.includes(storedLine)
+          ? storedLine
+          : defaultLine;
     setLine(resolvedLine);
   }, [
     isOpen,
+    mode,
     defaultDate,
     defaultShift,
     defaultLine,
@@ -131,6 +144,19 @@ export function PwaShiftCheckInModal({
     initialSupervisorName,
     supervisorOptions,
   ]);
+
+  // Allow Escape key to dismiss cleanly in switch/cancelable mode
+  useEffect(() => {
+    if (!isOpen || !allowCancel || isSubmitting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, allowCancel, isSubmitting, onClose]);
 
   if (!isOpen) return null;
 
@@ -261,8 +287,16 @@ export function PwaShiftCheckInModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[94dvh]">
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
+      onClick={() => {
+        if (allowCancel && !isSubmitting) onClose();
+      }}
+    >
+      <div
+        className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[94dvh]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Dark Slate Industrial Header */}
         <div className="bg-slate-900 text-white px-4 py-3.5 flex items-center justify-between gap-3 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -273,21 +307,26 @@ export function PwaShiftCheckInModal({
               <h2 className="text-base font-extrabold tracking-tight truncate">
                 {step === "welcome"
                   ? "Welcome to NECO Floor"
-                  : "Start Your Shift"}
+                  : mode === "switch"
+                    ? "Switch Shift / Line"
+                    : "Start Your Shift"}
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
                 {step === "welcome"
                   ? "One-time supervisor setup on this phone"
-                  : "Confirm Date, Shift & Line before entering data"}
+                  : mode === "switch"
+                    ? "Change Date, Shift, Line, or Supervisor"
+                    : "Confirm Date, Shift & Line before entering data"}
               </p>
             </div>
           </div>
 
-          {canDismiss && (
+          {allowCancel && (
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
               aria-label="Close shift check-in"
             >
               <X className="w-4 h-4" />
@@ -458,15 +497,31 @@ export function PwaShiftCheckInModal({
 
         {/* Footer CTA for Step 2 */}
         {step === "checkin" && (
-          <div className="p-4 border-t border-slate-200 bg-slate-50 pb-safe shrink-0">
+          <div className="p-4 border-t border-slate-200 bg-slate-50 pb-safe shrink-0 flex items-center gap-2.5">
+            {allowCancel && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={onClose}
+                className="min-h-[48px] px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                Cancel
+              </button>
+            )}
             <button
               type="button"
               disabled={isSubmitting}
               onClick={handleContinueToMachines}
-              className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-base font-extrabold flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-60 cursor-pointer"
+              className="flex-1 min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-base font-extrabold flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-60 cursor-pointer"
             >
               <span>
-                {isSubmitting ? "Starting Shift..." : "Continue to Machines →"}
+                {isSubmitting
+                  ? mode === "switch"
+                    ? "Switching..."
+                    : "Starting Shift..."
+                  : mode === "switch"
+                    ? "Switch Shift / Line"
+                    : "Continue to Machines →"}
               </span>
             </button>
           </div>
