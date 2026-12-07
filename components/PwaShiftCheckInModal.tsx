@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { ShiftIncharge, ShiftType } from "@/types";
+import { getSupervisorDropdownOptions } from "@/actions/shiftActions";
 
 export const PWA_SUPERVISOR_STORAGE_KEY = "neco_pwa_supervisor_name";
 export const PWA_LAST_LINE_STORAGE_KEY = "neco_pwa_last_line";
@@ -70,21 +71,99 @@ export function PwaShiftCheckInModal({
   const [line, setLine] = useState<string>(defaultLine);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [liveMasterNames, setLiveMasterNames] = useState<string[]>([]);
+  const [liveUsedNames, setLiveUsedNames] = useState<string[]>([]);
+  const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
+  const customNameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const supervisorOptions = useMemo(() => {
-    const map = new Map<string, string>();
+  const { preUsedOptions, directoryOnlyOptions, allOptions } = useMemo(() => {
+    const inactiveSet = new Set<string>();
+    const activeMasterList: string[] = [];
+    const seenMaster = new Set<string>();
+
     for (const s of shiftIncharges || []) {
-      if (s.isActive === false) continue;
-      const n = (s.name || "").trim();
-      if (n && !map.has(n.toLowerCase())) map.set(n.toLowerCase(), n);
+      const clean = (s.name || "").trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (s.isActive === false) {
+        inactiveSet.add(key);
+        continue;
+      }
+      if (!seenMaster.has(key)) {
+        seenMaster.add(key);
+        activeMasterList.push(clean);
+      }
     }
-    for (const u of usedShiftIncharges || []) {
-      const n = (u || "").trim();
-      if (n && !map.has(n.toLowerCase())) map.set(n.toLowerCase(), n);
+    for (const liveName of liveMasterNames) {
+      const clean = (liveName || "").trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (inactiveSet.has(key) || seenMaster.has(key)) continue;
+      seenMaster.add(key);
+      activeMasterList.push(clean);
     }
-    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [shiftIncharges, usedShiftIncharges]);
+
+    const preUsed: string[] = [];
+    const seenAll = new Set<string>();
+
+    const initialClean = (initialSupervisorName || "").trim();
+    if (initialClean && !inactiveSet.has(initialClean.toLowerCase())) {
+      seenAll.add(initialClean.toLowerCase());
+      preUsed.push(initialClean);
+    }
+
+    for (const u of [...liveUsedNames, ...(usedShiftIncharges || [])]) {
+      const clean = (u || "").trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (inactiveSet.has(key) || seenAll.has(key)) continue;
+      seenAll.add(key);
+      preUsed.push(clean);
+    }
+
+    const dirOnly: string[] = [];
+    for (const masterName of activeMasterList) {
+      const key = masterName.toLowerCase();
+      if (!seenAll.has(key)) {
+        seenAll.add(key);
+        dirOnly.push(masterName);
+      }
+    }
+    dirOnly.sort((a, b) => a.localeCompare(b));
+
+    return {
+      preUsedOptions: preUsed,
+      directoryOnlyOptions: dirOnly,
+      allOptions: [...preUsed, ...dirOnly],
+    };
+  }, [
+    shiftIncharges,
+    usedShiftIncharges,
+    liveMasterNames,
+    liveUsedNames,
+    initialSupervisorName,
+  ]);
+
+  // Fetch fresh uncached supervisor options whenever modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setIsLoadingOptions(true);
+    getSupervisorDropdownOptions()
+      .then((res) => {
+        if (!active || !res) return;
+        setLiveMasterNames(res.shiftIncharges || []);
+        setLiveUsedNames(res.usedShiftIncharges || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingOptions(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   // Hydrate onboarding / check-in state cleanly ONLY when modal transitions closed -> open
   useEffect(() => {
@@ -113,19 +192,28 @@ export function PwaShiftCheckInModal({
       }
     }
 
-    const effectiveName = initialSupervisorName.trim() || storedName;
+    const effectiveName =
+      mode === "switch"
+        ? initialSupervisorName.trim() || storedName
+        : storedName;
     setSavedNameOnPhone(effectiveName);
 
     if (effectiveName) {
       setStep("checkin");
-      const inList = supervisorOptions.some(
+      const matched = allOptions.find(
         (o) => o.toLowerCase() === effectiveName.toLowerCase()
       );
-      setSelectedName(inList ? effectiveName : "");
-      setCustomNameInput(inList ? "" : effectiveName);
+      setSelectedName(matched || "");
+      setCustomNameInput(matched ? "" : effectiveName);
     } else {
       setStep("welcome");
-      setSelectedName("");
+      const initialClean = initialSupervisorName.trim();
+      const matchedInitial = initialClean
+        ? allOptions.find(
+            (o) => o.toLowerCase() === initialClean.toLowerCase()
+          )
+        : undefined;
+      setSelectedName(matchedInitial || initialClean || "");
       setCustomNameInput("");
     }
 
@@ -146,7 +234,7 @@ export function PwaShiftCheckInModal({
     defaultLine,
     availableLines,
     initialSupervisorName,
-    supervisorOptions,
+    allOptions,
   ]);
 
   // Allow Escape key to dismiss cleanly in switch/cancelable mode
@@ -237,37 +325,69 @@ export function PwaShiftCheckInModal({
 
   const renderNamePickerFields = () => (
     <div className="space-y-3">
-      {supervisorOptions.length > 0 && (
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5">
-            Select Supervisor
+      <div>
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
+            Select Current Supervisor
           </label>
-          <select
-            value={selectedName}
-            onChange={(e) => {
-              setSelectedName(e.target.value);
-              if (e.target.value) setCustomNameInput("");
-              setErrorMsg(null);
-            }}
-            className="w-full min-h-[44px] px-3 py-2 text-base font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
-          >
-            <option value="">-- Choose from list --</option>
-            {supervisorOptions.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
+          {isLoadingOptions && (
+            <span className="text-[10px] font-semibold text-teal-700 animate-pulse">
+              Loading list...
+            </span>
+          )}
         </div>
-      )}
+        <select
+          value={selectedName}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val === "__TYPE_NEW__") {
+              setSelectedName("");
+              setErrorMsg(null);
+              setTimeout(() => customNameInputRef.current?.focus(), 0);
+              return;
+            }
+            setSelectedName(val);
+            if (val) setCustomNameInput("");
+            setErrorMsg(null);
+          }}
+          className="w-full min-h-[44px] px-3 py-2 text-base font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
+        >
+          <option value="">-- Choose Supervisor from List --</option>
+          {preUsedOptions.length > 0 && (
+            <optgroup label="Pre-Used / Recent Supervisors">
+              {preUsedOptions.map((name) => (
+                <option key={`pre-${name}`} value={name}>
+                  {name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {directoryOnlyOptions.length > 0 && (
+            <optgroup label="All Shift / Line Incharges">
+              {directoryOnlyOptions.map((name) => (
+                <option key={`dir-${name}`} value={name}>
+                  {name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {allOptions.length === 0 && !isLoadingOptions && (
+            <option value="__EMPTY__" disabled>
+              No saved supervisors yet — type below
+            </option>
+          )}
+          <option value="__TYPE_NEW__" className="font-semibold text-teal-700">
+            + Type / Add New Supervisor...
+          </option>
+        </select>
+      </div>
 
       <div>
         <label className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5">
-          {supervisorOptions.length > 0
-            ? "Or type your name"
-            : "Your Supervisor Name"}
+          Or type your name
         </label>
         <input
+          ref={customNameInputRef}
           type="text"
           inputMode="text"
           enterKeyHint="done"
@@ -383,12 +503,12 @@ export function PwaShiftCheckInModal({
                     type="button"
                     onClick={() => {
                       if (!isEditingName) {
-                        const inList = supervisorOptions.some(
+                        const matched = allOptions.find(
                           (o) =>
                             o.toLowerCase() === savedNameOnPhone.toLowerCase()
                         );
-                        setSelectedName(inList ? savedNameOnPhone : "");
-                        setCustomNameInput(inList ? "" : savedNameOnPhone);
+                        setSelectedName(matched || "");
+                        setCustomNameInput(matched ? "" : savedNameOnPhone);
                       }
                       setIsEditingName((v) => !v);
                       setErrorMsg(null);

@@ -3193,6 +3193,51 @@ export async function switchPwaShiftContext(input: {
   };
 }
 
+export async function getSupervisorDropdownOptions(): Promise<{
+  shiftIncharges: string[];
+  usedShiftIncharges: string[];
+}> {
+  const supabase = createAdminClient();
+  const [masterRes, usedRes] = await Promise.all([
+    supabase
+      .from("shift_incharges")
+      .select("name, is_active")
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+    supabase
+      .from("shift_line_incharges")
+      .select("incharge_name, updated_at")
+      .order("updated_at", { ascending: false })
+      .limit(250),
+  ]);
+
+  const shiftIncharges: string[] = [];
+  const seenMaster = new Set<string>();
+  for (const row of (masterRes.data as Array<{ name?: string | null }>) ?? []) {
+    const clean = (row.name || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seenMaster.has(key)) {
+      seenMaster.add(key);
+      shiftIncharges.push(clean);
+    }
+  }
+
+  const usedShiftIncharges: string[] = [];
+  const seenUsed = new Set<string>();
+  for (const row of (usedRes.data as Array<{ incharge_name?: string | null }>) ?? []) {
+    const clean = (row.incharge_name || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seenUsed.has(key)) {
+      seenUsed.add(key);
+      usedShiftIncharges.push(clean);
+    }
+  }
+
+  return { shiftIncharges, usedShiftIncharges };
+}
+
 export async function getAnalyticsShiftLineIncharges(
   fromDate: string,
   toDate: string
