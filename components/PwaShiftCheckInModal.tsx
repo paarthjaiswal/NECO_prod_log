@@ -811,7 +811,7 @@ export function PwaShiftCheckInModal({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <select
                     value={selectedQcInspector}
                     onChange={(e) => {
@@ -820,7 +820,7 @@ export function PwaShiftCheckInModal({
                       if (val) persistQcInspectorLocally(val);
                       setErrorMsg(null);
                     }}
-                    className="flex-1 min-h-[44px] px-3 py-2 text-base font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
+                    className="flex-1 min-w-0 w-0 max-w-full truncate min-h-[44px] px-3 py-2 text-base font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
                   >
                     <option value="">-- Select QC Inspector --</option>
                     {activeInspectorOptions.map((name) => (
@@ -850,7 +850,7 @@ export function PwaShiftCheckInModal({
                     <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-600">
                       New QC Inspector Name
                     </label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <input
                         ref={newQcInspectorInputRef}
                         type="text"
@@ -862,7 +862,7 @@ export function PwaShiftCheckInModal({
                           setErrorMsg(null);
                         }}
                         placeholder="e.g. Amit Verma"
-                        className="flex-1 min-h-[44px] px-3 py-2 text-base font-medium bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
+                        className="flex-1 min-w-0 w-0 min-h-[44px] px-3 py-2 text-base font-medium bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
                       />
                       <button
                         type="button"

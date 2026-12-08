@@ -778,19 +778,19 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     const isAddingForThisRow = addingReasonForRowId === row.localId;
 
     return (
-      <div className="space-y-2">
+      <div className="space-y-2 min-w-0">
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
           {qtySlot}
 
           {/* Operation */}
-          <div className={qtySlot ? "sm:col-span-5" : "sm:col-span-6"}>
+          <div className={`${qtySlot ? "sm:col-span-5" : "sm:col-span-6"} min-w-0`}>
             <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
               Operation
             </label>
             <select
               value={row.operation}
               onChange={(e) => handlers.onOperationChange(e.target.value)}
-              className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
+              className="w-full min-w-0 max-w-full truncate min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
             >
               <option value="">-- Select Operation --</option>
               {shiftOperations.length > 0 && (
@@ -815,7 +815,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
           </div>
 
           {/* Machine */}
-          <div className={qtySlot ? "sm:col-span-5" : "sm:col-span-6"}>
+          <div className={`${qtySlot ? "sm:col-span-5" : "sm:col-span-6"} min-w-0`}>
             <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
               Machine{" "}
               {opCandidates.length === 1 && row.machineName && (
@@ -827,7 +827,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             <select
               value={machineValue}
               onChange={(e) => handlers.onMachineSelect(e.target.value)}
-              className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
+              className="w-full min-w-0 max-w-full truncate min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
             >
               <option value="">-- Select Machine --</option>
               {opCandidates.length > 0 && (
@@ -854,12 +854,12 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
 
         {/* Defect Reason Dropdown + Inline Add + Operator / Cross-Shift */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-          <div className="sm:col-span-6">
+          <div className="sm:col-span-6 min-w-0">
             <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
               Defect Reason Category
             </label>
             {isAddingForThisRow ? (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
                 <input
                   type="text"
                   inputMode="text"
@@ -871,37 +871,39 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                       handleAddDefectReasonInline(row.localId);
                     }
                   }}
-                  placeholder="New defect reason (e.g. Oversize bore)..."
-                  className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 text-base md:text-xs bg-white border border-teal-400 rounded-lg md:rounded text-slate-900 focus:outline-none focus:border-teal-600"
+                  placeholder="New defect reason..."
+                  className="flex-1 min-w-[140px] min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 text-base md:text-xs bg-white border border-teal-400 rounded-lg md:rounded text-slate-900 focus:outline-none focus:border-teal-600"
                   autoFocus
                 />
-                <button
-                  type="button"
-                  disabled={isAddingReason || !newReasonInput.trim()}
-                  onClick={() => handleAddDefectReasonInline(row.localId)}
-                  className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1 rounded-lg md:rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  {isAddingReason ? "Saving..." : "Save"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddingReasonForRowId(null);
-                    setNewReasonInput("");
-                  }}
-                  className="min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 rounded-lg md:rounded border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
-                >
-                  Cancel
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isAddingReason || !newReasonInput.trim()}
+                    onClick={() => handleAddDefectReasonInline(row.localId)}
+                    className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1 rounded-lg md:rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {isAddingReason ? "Saving..." : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingReasonForRowId(null);
+                      setNewReasonInput("");
+                    }}
+                    className="min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 rounded-lg md:rounded border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <select
                   value={row.defectReason}
                   onChange={(e) => handlers.onReasonChange(e.target.value)}
-                  className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs bg-white border border-slate-300 rounded-lg md:rounded text-slate-900 font-medium"
+                  className="flex-1 min-w-0 w-0 max-w-full truncate min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs bg-white border border-slate-300 rounded-lg md:rounded text-slate-900 font-medium"
                 >
-                  <option value="">-- Select Defect Reason (Optional) --</option>
+                  <option value="">-- Defect Reason (Optional) --</option>
                   {rowReasonOptions.map((reason) => (
                     <option key={reason} value={reason}>
                       {reason}
@@ -1362,12 +1364,12 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div className="lg:col-span-2">
+              <div className="lg:col-span-2 min-w-0">
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
                   QC Inspector Name <span className="text-rose-500">*</span>
                 </label>
                 {showAddInspector ? (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
                     <input
                       type="text"
                       inputMode="text"
@@ -1380,34 +1382,36 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                         }
                       }}
                       placeholder="Enter inspector name..."
-                      className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs bg-white border border-teal-400 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
+                      className="flex-1 min-w-[140px] min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs bg-white border border-teal-400 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
                       autoFocus
                     />
-                    <button
-                      type="button"
-                      disabled={isAddingInspector || !newInspectorInput.trim()}
-                      onClick={handleAddInspectorInline}
-                      className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded-lg md:rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      {isAddingInspector ? "Saving..." : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddInspector(false);
-                        setNewInspectorInput("");
-                      }}
-                      className="min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 rounded-lg md:rounded-md border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isAddingInspector || !newInspectorInput.trim()}
+                        onClick={handleAddInspectorInline}
+                        className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded-lg md:rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        {isAddingInspector ? "Saving..." : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddInspector(false);
+                          setNewInspectorInput("");
+                        }}
+                        className="min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 rounded-lg md:rounded-md border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <select
                       value={inspectorName}
                       onChange={(e) => setInspectorName(e.target.value)}
-                      className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
+                      className="flex-1 min-w-0 w-0 max-w-full truncate min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
                     >
                       <option value="">-- Select QC Inspector --</option>
                       {inspectorOptions.map((name) => (
