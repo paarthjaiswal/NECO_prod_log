@@ -30,6 +30,7 @@ import {
 } from "@/actions/qualityActions";
 
 const INSPECTOR_STORAGE_KEY = "qc_last_inspector_name";
+const PWA_QC_INSPECTOR_STORAGE_KEY = "neco_qc_last_inspector";
 
 interface BlameFields {
   localId: string;
@@ -112,7 +113,11 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
     if (batch.inspection?.inspectorName) return batch.inspection.inspectorName;
     if (typeof window !== "undefined") {
       try {
-        return localStorage.getItem(INSPECTOR_STORAGE_KEY) || "";
+        return (
+          localStorage.getItem(PWA_QC_INSPECTOR_STORAGE_KEY) ||
+          localStorage.getItem(INSPECTOR_STORAGE_KEY) ||
+          ""
+        );
       } catch {
         return "";
       }
@@ -193,7 +198,9 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
   useEffect(() => {
     if (inspectorName.trim() && typeof window !== "undefined") {
       try {
-        localStorage.setItem(INSPECTOR_STORAGE_KEY, inspectorName.trim());
+        const clean = inspectorName.trim();
+        localStorage.setItem(INSPECTOR_STORAGE_KEY, clean);
+        localStorage.setItem(PWA_QC_INSPECTOR_STORAGE_KEY, clean);
       } catch {
         // ignore
       }
@@ -783,7 +790,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             <select
               value={row.operation}
               onChange={(e) => handlers.onOperationChange(e.target.value)}
-              className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
+              className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
             >
               <option value="">-- Select Operation --</option>
               {shiftOperations.length > 0 && (
@@ -820,7 +827,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
             <select
               value={machineValue}
               onChange={(e) => handlers.onMachineSelect(e.target.value)}
-              className="w-full px-2 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded text-slate-900"
+              className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
             >
               <option value="">-- Select Machine --</option>
               {opCandidates.length > 0 && (
@@ -855,6 +862,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
+                  inputMode="text"
                   value={newReasonInput}
                   onChange={(e) => setNewReasonInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -864,14 +872,14 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                     }
                   }}
                   placeholder="New defect reason (e.g. Oversize bore)..."
-                  className="flex-1 px-2 py-1 text-xs bg-white border border-teal-400 rounded text-slate-900 focus:outline-none focus:border-teal-600"
+                  className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 text-base md:text-xs bg-white border border-teal-400 rounded-lg md:rounded text-slate-900 focus:outline-none focus:border-teal-600"
                   autoFocus
                 />
                 <button
                   type="button"
                   disabled={isAddingReason || !newReasonInput.trim()}
                   onClick={() => handleAddDefectReasonInline(row.localId)}
-                  className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1 rounded-lg md:rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   {isAddingReason ? "Saving..." : "Save"}
                 </button>
@@ -881,7 +889,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                     setAddingReasonForRowId(null);
                     setNewReasonInput("");
                   }}
-                  className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                  className="min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 rounded-lg md:rounded border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -891,7 +899,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 <select
                   value={row.defectReason}
                   onChange={(e) => handlers.onReasonChange(e.target.value)}
-                  className="flex-1 px-2 py-1.5 text-xs bg-white border border-slate-300 rounded text-slate-900 font-medium"
+                  className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs bg-white border border-slate-300 rounded-lg md:rounded text-slate-900 font-medium"
                 >
                   <option value="">-- Select Defect Reason (Optional) --</option>
                   {rowReasonOptions.map((reason) => (
@@ -907,7 +915,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                     setNewReasonInput("");
                   }}
                   title="Add new defect reason category"
-                  className="px-2 py-1.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold flex items-center gap-0.5 shrink-0 cursor-pointer"
+                  className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2 md:py-1.5 rounded-lg md:rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold flex items-center gap-0.5 shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add</span>
@@ -983,6 +991,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                   <div className="flex items-center gap-1">
                     <input
                       type="number"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
                       min={1}
                       value={setItem.qty}
                       onChange={(e) => {
@@ -998,7 +1008,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                           )
                         );
                       }}
-                      className="w-16 px-2 py-1 text-xs font-mono font-bold bg-white border border-amber-300 rounded text-slate-900 text-center"
+                      className="w-20 md:w-16 min-h-[44px] md:min-h-0 px-2 py-1.5 md:py-1 text-base md:text-xs font-mono font-bold bg-white border border-amber-300 rounded-lg md:rounded text-slate-900 text-center"
                     />
                     <span className="text-[11px] font-semibold text-slate-600">
                       pcs
@@ -1153,7 +1163,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleAddBlameToSet(setItem.localId)}
-                  className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100/70 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  className="w-full sm:w-auto min-h-[42px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1 rounded-lg md:rounded border border-amber-300 bg-white hover:bg-amber-100/70 text-amber-900 text-xs md:text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>
@@ -1236,6 +1246,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   min={1}
                   value={row.defectQty}
                   onChange={(e) =>
@@ -1253,7 +1265,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                       )
                     )
                   }
-                  className="w-full px-2 py-1.5 text-xs font-mono font-bold bg-white border border-slate-300 rounded text-slate-900"
+                  className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 text-base md:text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg md:rounded text-slate-900"
                 />
               </div>
             )}
@@ -1264,8 +1276,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-end md:items-center justify-center p-0 md:p-4 overflow-y-auto">
+      <div className="bg-white rounded-none md:rounded-xl border-0 md:border md:border-slate-200 shadow-xl w-full h-[100dvh] md:h-auto md:max-w-4xl md:max-h-[94vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="bg-slate-900 text-white px-4 py-3 flex items-start justify-between gap-3 border-b border-slate-800 shrink-0">
           <div className="min-w-0">
@@ -1340,7 +1352,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               <button
                 type="button"
                 onClick={handleAllPassed}
-                className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
+                className="min-h-[40px] md:min-h-0 px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg md:rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>
@@ -1358,6 +1370,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
+                      inputMode="text"
                       value={newInspectorInput}
                       onChange={(e) => setNewInspectorInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -1367,14 +1380,14 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                         }
                       }}
                       placeholder="Enter inspector name..."
-                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-teal-400 rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
+                      className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs bg-white border border-teal-400 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
                       autoFocus
                     />
                     <button
                       type="button"
                       disabled={isAddingInspector || !newInspectorInput.trim()}
                       onClick={handleAddInspectorInline}
-                      className="px-2.5 py-1.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                      className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded-lg md:rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                     >
                       {isAddingInspector ? "Saving..." : "Save"}
                     </button>
@@ -1384,7 +1397,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                         setShowAddInspector(false);
                         setNewInspectorInput("");
                       }}
-                      className="px-2 py-1.5 rounded-md border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                      className="min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1.5 rounded-lg md:rounded-md border border-slate-300 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -1394,7 +1407,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                     <select
                       value={inspectorName}
                       onChange={(e) => setInspectorName(e.target.value)}
-                      className="flex-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
+                      className="flex-1 min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs font-semibold bg-white border border-slate-300 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-teal-600"
                     >
                       <option value="">-- Select QC Inspector --</option>
                       {inspectorOptions.map((name) => (
@@ -1409,7 +1422,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                         setShowAddInspector(true);
                         setNewInspectorInput("");
                       }}
-                      className="px-2.5 py-1.5 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded-lg md:rounded-md bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
                       title="Add new QC Inspector"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1425,6 +1438,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   min={0}
                   max={batch.batchQty}
                   value={passedQty}
@@ -1433,7 +1448,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                       Math.max(0, Math.round(Number(e.target.value) || 0))
                     )
                   }
-                  className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white border border-emerald-300 rounded-md text-emerald-900 focus:outline-none focus:border-emerald-600"
+                  className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs font-mono font-bold bg-white border border-emerald-300 rounded-lg md:rounded-md text-emerald-900 focus:outline-none focus:border-emerald-600"
                 />
               </div>
 
@@ -1443,6 +1458,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   min={0}
                   max={batch.batchQty}
                   value={reworkQty}
@@ -1458,7 +1475,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                     );
                     setPassedQty(nextPassed);
                   }}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white border border-amber-300 rounded-md text-amber-900 focus:outline-none focus:border-amber-600"
+                  className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs font-mono font-bold bg-white border border-amber-300 rounded-lg md:rounded-md text-amber-900 focus:outline-none focus:border-amber-600"
                 />
               </div>
 
@@ -1468,6 +1485,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   min={0}
                   max={batch.batchQty}
                   value={scrapQty}
@@ -1483,7 +1502,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                     );
                     setPassedQty(nextPassed);
                   }}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white border border-rose-300 rounded-md text-rose-900 focus:outline-none focus:border-rose-600"
+                  className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs font-mono font-bold bg-white border border-rose-300 rounded-lg md:rounded-md text-rose-900 focus:outline-none focus:border-rose-600"
                 />
               </div>
             </div>
@@ -1518,10 +1537,11 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               </label>
               <input
                 type="text"
+                inputMode="text"
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
                 placeholder="Notes on visual check, gauge readings, or hold status..."
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-slate-700"
+                className="w-full min-h-[44px] md:min-h-0 px-2.5 py-2 md:py-1.5 text-base md:text-xs bg-white border border-slate-300 rounded-lg md:rounded-md text-slate-900 focus:outline-none focus:border-slate-700"
               />
             </div>
           </div>
@@ -1564,7 +1584,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddReworkSet}
-                  className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                  className="min-h-[42px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded-lg md:rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add Rework Set</span>
@@ -1612,7 +1632,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddRejectedRow}
-                  className="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                  className="min-h-[42px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded-lg md:rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add Rejected Trace</span>
@@ -1623,13 +1643,13 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
           )}
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        {/* Sticky Safe-Area Footer Actions */}
+        <div className="px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
             disabled={isSaving}
-            className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+            className="min-h-[44px] md:min-h-0 px-3.5 py-2 md:px-3 md:py-1.5 rounded-lg md:rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
           >
             Cancel
           </button>
@@ -1639,18 +1659,18 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               type="button"
               disabled={isSaving}
               onClick={() => handleSave("in_progress")}
-              className="px-3 py-1.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              className="min-h-[44px] md:min-h-0 px-3.5 py-2 md:px-3 md:py-1.5 rounded-lg md:rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
             >
-              Save Draft (In Progress)
+              Save Draft
             </button>
             <button
               type="button"
               disabled={isSaving}
               onClick={() => handleSave("completed")}
-              className="px-4 py-1.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+              className="min-h-[44px] md:min-h-0 px-4 py-2 md:py-1.5 rounded-lg md:rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Complete QC Inspection</span>
+              <span>Complete QC</span>
             </button>
           </div>
         </div>

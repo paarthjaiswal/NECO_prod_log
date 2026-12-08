@@ -738,9 +738,143 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         </div>
       </div>
 
-      {/* Main Shift Table (Scrollable with sticky column headers & footer) */}
+      {/* Main Shift Table (Desktop unchanged) + Mobile Stacked Cards (< md) */}
       <div className="bg-white rounded-lg border border-slate-300 shadow-2xs overflow-hidden">
-        <div className="overflow-x-auto overflow-y-auto max-h-[65vh] min-h-[260px]">
+        <div className="md:hidden divide-y divide-slate-200">
+          {sortedRows.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500 italic">
+              {emptyMessage || "No machine log rows recorded for this selection."}
+            </div>
+          ) : (
+            sortedRows.map((row, idx) => {
+              const bd = row.breakdown || {
+                noDisc: 0,
+                change: 0,
+                toolFixing: 0,
+                power: 0,
+                operator: 0,
+                machineBreakdown: 0,
+                fixProgSettings: 0,
+                rework: 0,
+                miscellaneous: 0,
+              };
+              const totalBd =
+                Number(row.totalBreakdownMinutes) || calculateTotalBreakdown(bd);
+              const rowMetrics = calculateOeeMetrics([row]);
+              const rowOt = Math.max(0, Number(row.overtimeMinutes) || 0);
+              const nonZeroDt = BD_KEYS.filter(
+                (k) => (Number(bd[k]) || 0) > 0
+              );
+
+              return (
+                <div
+                  key={`mob_sr_${row.id || `${row.shift}_${row.line}_${row.machineId}_${idx}`}`}
+                  className={`p-3 space-y-2 ${rowOt > 0 ? "bg-amber-50/35" : ""}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {row.machineId ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectMachine(
+                                row.machineId,
+                                row.machineName || row.machineId,
+                                row.line || ""
+                              )
+                            }
+                            className="text-sm font-extrabold text-blue-600 inline-flex items-center gap-1 text-left cursor-pointer"
+                          >
+                            <span>{row.machineName}</span>
+                            <ExternalLink className="w-3 h-3 opacity-70" />
+                          </button>
+                        ) : (
+                          <span className="text-sm font-extrabold text-slate-900">
+                            {row.machineName}
+                          </span>
+                        )}
+                        {row.line && (
+                          <span className="px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                            {row.line}
+                          </span>
+                        )}
+                        {row.isSplitRun && (
+                          <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+                            R{row.runNo || 1}
+                          </span>
+                        )}
+                        {rowOt > 0 && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-mono font-bold">
+                            +{rowOt}m OT
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        <strong className="text-slate-800">
+                          {row.itemName || row.itemId || "—"}
+                        </strong>{" "}
+                        · {row.operation || "—"}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {row.shift} · Op: {(row.operatorName || "").trim() || "—"}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                        rowMetrics.oeePct
+                      )}`}
+                    >
+                      {rowMetrics.oeePct}%
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                    <div className="p-1.5 rounded bg-sky-50 border border-sky-200">
+                      <div className="text-[9px] font-sans text-sky-700 uppercase">Actual</div>
+                      <div className="font-extrabold text-slate-900">
+                        {(Number(row.actualOutput) || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                      <div className="text-[9px] font-sans text-slate-500 uppercase">Target</div>
+                      <div className="font-bold text-slate-700">
+                        {(Number(row.stdOutput) || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                      <div className="text-[9px] font-sans text-rose-700 uppercase">Total BD</div>
+                      <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                        {totalBd}m
+                      </div>
+                    </div>
+                  </div>
+
+                  {nonZeroDt.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {nonZeroDt.map((k) => (
+                        <span
+                          key={k}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${DOWNTIME_PALETTE[k].chipClass}`}
+                        >
+                          {DOWNTIME_PALETTE[k].shortLabel}: {Number(bd[k])}m
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {(row.remarks || "").trim() && (
+                    <div className="text-[11px] text-slate-500 italic">
+                      Note: {row.remarks}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[65vh] min-h-[260px]">
           <table className="w-full text-[11px] text-left border-collapse">
             <thead className="sticky top-0 z-20 shadow-xs">
               <tr className="bg-slate-900 text-slate-100 border-b border-slate-800 text-[10px] uppercase tracking-wider font-semibold">
@@ -907,7 +1041,75 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
             No Pre-QC shift production logged for this selection.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {sortedProdRows.map((p, idx) => {
+                const pKey = (
+                  p.itemKey || buildCanonicalItemKey(p.itemCode, p.itemName)
+                )
+                  .trim()
+                  .toLowerCase();
+                const matchedInsps = qcInspections.filter((insp) => {
+                  if (p.date && insp.logDate !== p.date) return false;
+                  if (
+                    p.line &&
+                    (insp.line || "").trim().toLowerCase() !==
+                      p.line.trim().toLowerCase()
+                  ) {
+                    return false;
+                  }
+                  if (
+                    p.shift &&
+                    (insp.shift || "").trim().toLowerCase().slice(0, 7) !==
+                      p.shift.trim().toLowerCase().slice(0, 7)
+                  ) {
+                    return false;
+                  }
+                  const iKey = (
+                    insp.itemKey ||
+                    buildCanonicalItemKey(insp.itemCode, insp.itemName)
+                  )
+                    .trim()
+                    .toLowerCase();
+                  return (
+                    iKey === pKey || (Boolean(p.id) && insp.batchId === p.id)
+                  );
+                });
+                const qc = resolveProductQcMetrics(
+                  Number(p.totalProduction) || 0,
+                  true,
+                  matchedInsps
+                );
+                return (
+                  <div
+                    key={`mob_prod_${p.id || `${p.shift}_${p.line}_${p.itemKey}_${idx}`}`}
+                    className="p-3 space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          {p.itemName || p.itemCode || p.itemKey}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {p.shift} {p.line ? `· ${p.line}` : ""}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono text-xs shrink-0">
+                        <div className="font-extrabold text-emerald-800">
+                          {qc.preQcProduction.toLocaleString()} pcs
+                        </div>
+                        <div className="text-[10px] text-teal-700 font-semibold">
+                          QC Pass: {qc.qcPassed.toLocaleString()}{" "}
+                          {!qc.isQcAssumed ? `(${qc.qcPassPct}%)` : ""}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-100 text-slate-700 uppercase text-[10px] font-bold border-b border-slate-200">
                 <tr>
@@ -1000,6 +1202,7 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
               </tfoot>
             </table>
           </div>
+          </>
         )}
       </div>
     </div>

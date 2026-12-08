@@ -15,12 +15,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   Cpu,
   ArrowUpDown,
   CheckCircle2,
   Target,
   FileText,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   MachineShiftRow,
@@ -202,6 +204,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 }) => {
   const router = useRouter();
   const { notifySuccess, notifyError } = useFeedback();
+  const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState<boolean>(false);
   const {
     activePreset,
     setActivePreset,
@@ -1181,12 +1184,307 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     return "bg-rose-100 text-rose-800 border-rose-300";
   };
 
+  const activeMobileFilterCount =
+    (filterProduct !== "all" ? 1 : 0) +
+    (filterLine !== "all" ? 1 : 0) +
+    (filterShift !== "all" ? 1 : 0) +
+    (filterMachine !== "all" ? 1 : 0) +
+    (filterOperator !== "all" ? 1 : 0) +
+    (filterIncharge !== "all" ? 1 : 0) +
+    (!includeTempMachines || tempOnly || splitRunsOnly || otOnly ? 1 : 0);
+
   return (
     <div className="w-full space-y-4 pb-12">
       {/* ==================================================================== */}
-      {/* TOP UNIFIED FILTER BAR (Compact & Responsive)                         */}
+      {/* MOBILE COLLAPSIBLE FILTER BAR (< md)                                  */}
       {/* ==================================================================== */}
-      <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2.5">
+      <div className="md:hidden bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Active Range
+            </div>
+            <div className="text-xs font-mono font-bold text-slate-900 truncate">
+              {fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={filteredRows.length === 0}
+              onClick={handleExportFilteredWorkbook}
+              className="min-h-[40px] px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
+              title="Export Filtered Excel"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsMobileFiltersOpen((v) => !v)}
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                isMobileFiltersOpen || activeMobileFilterCount > 0
+                  ? "bg-slate-900 border-slate-900 text-white"
+                  : "bg-slate-50 border-slate-300 text-slate-800"
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters</span>
+              {activeMobileFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-teal-500 text-white text-[10px] font-extrabold leading-none">
+                  {activeMobileFilterCount}
+                </span>
+              )}
+              {isMobileFiltersOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {isMobileFiltersOpen && (
+          <div className="pt-2.5 border-t border-slate-200 space-y-3">
+            {/* Presets */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { key: "today", label: "Today" },
+                  { key: "yesterday", label: "Yesterday" },
+                  { key: "thisWeek", label: "This Week" },
+                  { key: "lastWeek", label: "Last Week" },
+                  { key: "thisMonth", label: "This Month" },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => handleSelectPreset(p.key)}
+                  className={`min-h-[38px] px-2 py-1 text-xs font-semibold rounded-lg cursor-pointer ${
+                    activePreset === p.key
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={handleSelectSingleDateMode}
+                className={`min-h-[38px] px-2 py-1 text-xs font-semibold rounded-lg cursor-pointer ${
+                  activePreset === "single"
+                    ? "bg-blue-700 text-white"
+                    : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                Single Day
+              </button>
+            </div>
+
+            {/* Date Pickers */}
+            {activePreset === "single" ? (
+              <div className="flex items-center justify-between bg-slate-50 border border-blue-200 rounded-lg overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => handleSingleDateValueChange(shiftIsoDate(fromDate, -1))}
+                  className="min-h-[44px] px-3 text-slate-700 border-r border-slate-200 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => {
+                    if (e.target.value) handleSingleDateValueChange(e.target.value);
+                  }}
+                  className="bg-transparent text-sm font-mono font-bold text-slate-900 focus:outline-none text-center"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSingleDateValueChange(shiftIsoDate(fromDate, 1))}
+                  className="min-h-[44px] px-3 text-slate-700 border-l border-slate-200 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="date"
+                    value={customFromInput}
+                    onChange={(e) => {
+                      setCustomFromInput(e.target.value);
+                      setActivePreset("custom");
+                    }}
+                    className="w-full min-h-[44px] px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="date"
+                    value={customToInput}
+                    onChange={(e) => {
+                      setCustomToInput(e.target.value);
+                      setActivePreset("custom");
+                    }}
+                    className="w-full min-h-[44px] px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyCustomDates}
+                  className="w-full min-h-[44px] bg-blue-600 text-white rounded-lg text-xs font-extrabold cursor-pointer"
+                >
+                  Apply Date Range
+                </button>
+              </div>
+            )}
+
+            {/* Facet Dropdowns */}
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={filterProduct}
+                onChange={(e) => setFilterProduct(e.target.value)}
+                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+              >
+                <option value="all">All Products</option>
+                {availableFacets.products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterLine}
+                onChange={(e) => setFilterLine(e.target.value)}
+                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+              >
+                <option value="all">All Lines</option>
+                {availableFacets.lines.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterShift}
+                onChange={(e) => setFilterShift(e.target.value)}
+                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+              >
+                <option value="all">All Shifts</option>
+                {availableFacets.shifts.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterMachine}
+                onChange={(e) => setFilterMachine(e.target.value)}
+                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+              >
+                <option value="all">All Machines</option>
+                {availableFacets.machines.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} {m.isTemp ? "[TEMP]" : ""}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterOperator}
+                onChange={(e) => setFilterOperator(e.target.value)}
+                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+              >
+                <option value="all">All Operators</option>
+                {availableFacets.operators.map((op) => (
+                  <option key={op} value={op}>
+                    {op}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterIncharge}
+                onChange={(e) => setFilterIncharge(e.target.value)}
+                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+              >
+                <option value="all">All Incharges</option>
+                {availableFacets.incharges.map((inc) => (
+                  <option key={inc} value={inc}>
+                    {inc}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Quick Toggles */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIncludeTempMachines(!includeTempMachines)}
+                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
+                  includeTempMachines
+                    ? "bg-slate-100 text-slate-800 border-slate-300"
+                    : "bg-white text-slate-400 border-slate-200 line-through"
+                }`}
+              >
+                Temp Machines
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !tempOnly;
+                  setTempOnly(next);
+                  if (next) setIncludeTempMachines(true);
+                }}
+                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
+                  tempOnly
+                    ? "bg-amber-100 text-amber-900 border-amber-300 font-bold"
+                    : "bg-white text-slate-600 border-slate-200"
+                }`}
+              >
+                Temp Only
+              </button>
+              <button
+                type="button"
+                onClick={() => setSplitRunsOnly(!splitRunsOnly)}
+                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
+                  splitRunsOnly
+                    ? "bg-purple-100 text-purple-900 border-purple-300 font-bold"
+                    : "bg-white text-slate-600 border-slate-200"
+                }`}
+              >
+                Split Only
+              </button>
+              <button
+                type="button"
+                onClick={() => setOtOnly(!otOnly)}
+                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
+                  otOnly
+                    ? "bg-amber-100 text-amber-950 border-amber-400 font-bold"
+                    : "bg-white text-slate-600 border-slate-200"
+                }`}
+              >
+                OT Only
+              </button>
+              {hasActiveFacetFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="min-h-[36px] px-2.5 py-1 text-xs font-bold text-rose-700 bg-rose-50 rounded-lg border border-rose-200 ml-auto cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ==================================================================== */}
+      {/* TOP UNIFIED FILTER BAR (Desktop Unchanged)                            */}
+      {/* ==================================================================== */}
+      <div className="hidden md:block bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2.5">
         {/* ROW 1: Date Controls (Left) + Export Actions (Right) */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Left: Quick Preset Pills + Date / Custom Range Pickers Together */}
@@ -1512,10 +1810,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       {/* ==================================================================== */}
       {/* TOP OEE EXECUTIVE KPI STRIP (Reflects Active Filters)                 */}
       {/* ==================================================================== */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
         {/* HERO CARD: OEE % */}
         <div
-          className={`p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${getOeeColorClass(
+          className={`col-span-2 lg:col-span-1 p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${getOeeColorClass(
             overallMetrics.oeePct
           )}`}
           title={`OEE = Availability (${overallMetrics.availabilityPct}%) × Productivity (${overallMetrics.productivityPctDisplay !== null ? `${overallMetrics.productivityPctDisplay}%` : "–"}) × Quality (${overallMetrics.qualityPct}%)`}
@@ -1819,7 +2117,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   groupBy: machineGroupBy,
                 })}
                 prefetch={true}
-                className={`px-4 py-2.5 text-xs font-bold flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-[44px] md:min-h-0 px-3.5 md:px-4 py-2.5 text-xs font-bold flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer transition-colors ${
                   isActive
                     ? "border-slate-900 text-slate-900 bg-white"
                     : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/70"
@@ -2052,7 +2350,85 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               <span>Export Item Excel</span>
                             </button>
                           </div>
-                          <div className="overflow-x-auto">
+                          <div className="md:hidden divide-y divide-slate-200 bg-white">
+                            {prod.matrix.length === 0 ? (
+                              <div className="p-4 text-center text-xs text-slate-400 italic">
+                                No machine runs recorded for this item.
+                              </div>
+                            ) : (
+                              prod.matrix.map((m, mIdx) => (
+                                <div key={`${prod.productKey}_mob_${mIdx}`} className="p-3 space-y-2">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectAnalyticsMachine(m.machineId)}
+                                        className="text-sm font-extrabold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 text-left cursor-pointer"
+                                      >
+                                        <span className="truncate">{m.machineName}</span>
+                                        <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                                      </button>
+                                      <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-1.5 mt-0.5">
+                                        <span className="font-semibold text-slate-800">{m.line}</span>
+                                        <span>·</span>
+                                        <span>{m.operation}</span>
+                                        {m.isTempMachine && (
+                                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                            TEMP
+                                          </span>
+                                        )}
+                                        {m.splitRunsCount > 0 && (
+                                          <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+                                            Split ({m.runNos.join(",")})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                                        m.metrics.oeePct
+                                      )}`}
+                                    >
+                                      {m.metrics.oeePct}%
+                                    </span>
+                                  </div>
+
+                                  <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                                    <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                                      <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Target</div>
+                                      <div className="font-bold text-slate-900">
+                                        {m.actualOutput} / {m.stdOutput}
+                                      </div>
+                                    </div>
+                                    <div className="p-1.5 rounded bg-emerald-50/70 border border-emerald-200">
+                                      <div className="text-[9px] font-sans text-emerald-700 uppercase">Good</div>
+                                      <div className="font-bold text-emerald-800">{m.goodOutput}</div>
+                                    </div>
+                                    <div className="p-1.5 rounded bg-rose-50/70 border border-rose-200">
+                                      <div className="text-[9px] font-sans text-rose-700 uppercase">Downtime</div>
+                                      <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                                        {m.breakdownMinutes}m
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+                                    <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}>
+                                      A: {m.metrics.availabilityPct}%
+                                    </div>
+                                    <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+                                      P: {m.metrics.productivityPctDisplay !== null ? `${m.metrics.productivityPctDisplay}%` : "–"}
+                                    </div>
+                                    <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}>
+                                      Q: {m.metrics.qualityPct}%
+                                    </div>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+
+                          <div className="hidden md:block overflow-x-auto">
                             {productMatrixView === "category" ? (
                               <table className="w-full text-xs text-left">
                                 <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold">
@@ -2636,7 +3012,78 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               </button>
             </div>
 
-            <div className="overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
+            <div className="md:hidden space-y-2.5">
+              {lineRollups.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-300">
+                  No line data for current filters.
+                </div>
+              ) : (
+                lineRollups.map((l) => (
+                  <div
+                    key={`mob_line_${l.line}`}
+                    className="p-3 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="text-sm font-extrabold text-slate-900">{l.line}</h4>
+                          {l.metrics.totalOvertimeMinutes > 0 && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-mono font-bold">
+                              +{l.metrics.totalOvertimeMinutes}m OT
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {l.machineCount} machines ({l.permMachineCount} perm / {l.tempMachineCount} temp)
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                          l.metrics.oeePct
+                        )}`}
+                      >
+                        {l.metrics.oeePct}%
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-[9px] font-sans text-emerald-700 uppercase">Pre-QC</div>
+                        <div className="font-extrabold text-emerald-800">
+                          {(l.preQcProduction ?? l.finishedProduction ?? 0).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
+                        <div className="font-bold text-slate-900">
+                          {l.metrics.totalActual.toLocaleString()} / {l.metrics.totalStd.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-[9px] font-sans text-rose-700 uppercase">BD Mins</div>
+                        <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                          {l.metrics.downtimeMinutes}m
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+                      <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}>
+                        A: {l.metrics.availabilityPct}%
+                      </div>
+                      <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+                        P: {l.metrics.productivityPctDisplay !== null ? `${l.metrics.productivityPctDisplay}%` : "–"}
+                      </div>
+                      <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}>
+                        Q: {l.metrics.qualityPct}%
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold sticky top-0 z-20 shadow-xs">
                   <tr>
@@ -2767,7 +3214,140 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
+            <div className="md:hidden space-y-2.5">
+              {shiftRollups.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-300">
+                  No shift data for current filters.
+                </div>
+              ) : (
+                shiftRollups.map((s) => {
+                  const isExpanded = expandedShiftKeys.has(s.shift);
+                  return (
+                    <div
+                      key={`mob_shift_${s.shift}`}
+                      className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden"
+                    >
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => toggleExpandShift(s.shift)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleExpandShift(s.shift);
+                          }
+                        }}
+                        className="p-3 space-y-2 cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4 text-blue-600 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                                {s.shift}
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                {s.machineCount} machines · {s.dailyEntries.length}{" "}
+                                {s.dailyEntries.length === 1 ? "day" : "days"}
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                              s.metrics.oeePct
+                            )}`}
+                          >
+                            {s.metrics.oeePct}%
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                          <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                            <div className="text-[9px] font-sans text-emerald-700 uppercase">Pre-QC</div>
+                            <div className="font-extrabold text-emerald-800">
+                              {(s.preQcProduction ?? s.finishedProduction ?? 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                            <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
+                            <div className="font-bold text-slate-900">
+                              {s.metrics.totalActual.toLocaleString()} / {s.metrics.totalStd.toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                            <div className="text-[9px] font-sans text-rose-700 uppercase">BD Mins</div>
+                            <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                              {s.metrics.downtimeMinutes}m
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+                          <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}>
+                            A: {s.metrics.availabilityPct}%
+                          </div>
+                          <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+                            P: {s.metrics.productivityPctDisplay !== null ? `${s.metrics.productivityPctDisplay}%` : "–"}
+                          </div>
+                          <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}>
+                            Q: {s.metrics.qualityPct}%
+                          </div>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-slate-200 bg-slate-50 divide-y divide-slate-200">
+                          {s.dailyEntries.length === 0 ? (
+                            <div className="p-3 text-center text-xs text-slate-400 italic">
+                              No daily shift records found.
+                            </div>
+                          ) : (
+                            s.dailyEntries.map((entry) => (
+                              <div
+                                key={`${entry.date}_${entry.line}`}
+                                className="p-2.5 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-mono font-bold text-slate-900">
+                                    {entry.date} · {entry.line}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600">
+                                    Pre-QC:{" "}
+                                    <strong className="text-emerald-700">
+                                      {entry.qc.preQcProduction.toLocaleString()} pcs
+                                    </strong>{" "}
+                                    · OEE <strong>{entry.oeePct}%</strong>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShiftSheetModal({
+                                      date: entry.date,
+                                      shift: entry.shift,
+                                      line: entry.line,
+                                    })
+                                  }
+                                  className="min-h-[38px] px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold shrink-0 cursor-pointer"
+                                >
+                                  View Sheet
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold sticky top-0 z-20 shadow-xs">
                   <tr>
@@ -3103,7 +3683,139 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
+            <div className="md:hidden space-y-2.5">
+              {periodRollups.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-300">
+                  No period data for current filters.
+                </div>
+              ) : (
+                periodRollups.map((p) => {
+                  const isDayMode = periodGranularity === "day";
+                  const isExpanded = isDayMode && expandedTrendDates.has(p.periodKey);
+                  return (
+                    <div
+                      key={`mob_period_${p.periodKey}`}
+                      className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden"
+                    >
+                      <div
+                        onClick={isDayMode ? () => toggleExpandTrendDate(p.periodKey) : undefined}
+                        className={`p-3 space-y-2 ${isDayMode ? "cursor-pointer" : ""}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {isDayMode &&
+                              (isExpanded ? (
+                                <ChevronDown className="w-4 h-4 text-blue-600 shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                              ))}
+                            <div className="min-w-0">
+                              <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                                {p.periodLabel}
+                              </h4>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {p.itemsProduced.length} items produced
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                              p.metrics.oeePct
+                            )}`}
+                          >
+                            {p.metrics.oeePct}%
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                          <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                            <div className="text-[9px] font-sans text-emerald-700 uppercase">Pre-QC</div>
+                            <div className="font-extrabold text-emerald-800">
+                              {(p.preQcProduction ?? p.finishedProduction ?? 0).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                            <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
+                            <div className="font-bold text-slate-900">
+                              {p.metrics.totalActual.toLocaleString()} / {p.metrics.totalStd.toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                            <div className="text-[9px] font-sans text-rose-700 uppercase">BD Mins</div>
+                            <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                              {p.metrics.downtimeMinutes}m
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+                          <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}>
+                            A: {p.metrics.availabilityPct}%
+                          </div>
+                          <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+                            P: {p.metrics.productivityPctDisplay !== null ? `${p.metrics.productivityPctDisplay}%` : "–"}
+                          </div>
+                          <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}>
+                            Q: {p.metrics.qualityPct}%
+                          </div>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-slate-200 bg-slate-50 p-2.5 space-y-2">
+                          {p.shiftTotals.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {p.shiftTotals.map((st) => (
+                                <button
+                                  key={st.shift}
+                                  type="button"
+                                  onClick={() =>
+                                    setShiftSheetModal({
+                                      date: p.periodKey,
+                                      shift: st.shift,
+                                      line: filterLine !== "all" ? filterLine : undefined,
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-800 cursor-pointer"
+                                >
+                                  {st.shiftShortLabel}:{" "}
+                                  <strong className="text-emerald-700">
+                                    {st.preQcProduction.toLocaleString()} pcs
+                                  </strong>{" "}
+                                  · {st.oeePct}%
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {p.itemShiftBreakdown.map((item) => (
+                            <div
+                              key={item.itemKey}
+                              className="p-2 rounded-lg bg-white border border-slate-200 text-xs space-y-1"
+                            >
+                              <div className="font-bold text-slate-900">
+                                {item.itemName}
+                              </div>
+                              <div className="text-[11px] text-slate-600">
+                                Day Pre-QC:{" "}
+                                <strong className="text-emerald-700 font-mono">
+                                  {item.dayQc.preQcProduction.toLocaleString()} pcs
+                                </strong>{" "}
+                                · Machine Ops:{" "}
+                                <strong className="font-mono">
+                                  {item.dayMachineOpsActual.toLocaleString()}
+                                </strong>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold sticky top-0 z-20 shadow-xs">
                   <tr>
@@ -3636,7 +4348,170 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
+            <div className="md:hidden space-y-3">
+              {groupedMachineMatrix.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-300">
+                  No machine logs found for current filters.
+                </div>
+              ) : (
+                groupedMachineMatrix.map((group) => (
+                  <div key={`mob_grp_${group.groupKey}`} className="space-y-2">
+                    {machineGroupBy !== "none" && (
+                      <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 truncate">
+                            {group.groupLabel}
+                          </div>
+                          <div className="text-[10px] text-slate-600">
+                            {group.machinesCount} {group.machinesCount === 1 ? "Machine" : "Machines"}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                            group.metrics.oeePct
+                          )}`}
+                        >
+                          {group.metrics.oeePct}%
+                        </span>
+                      </div>
+                    )}
+
+                    {group.machines.map((m) =>
+                      machineMatrixView === "dt" ? (
+                        <div
+                          key={`mob_dt_${group.groupKey}_${m.machineId}_${m.line}`}
+                          className="p-3 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectAnalyticsMachine(m.machineId)}
+                                className="text-sm font-extrabold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 text-left cursor-pointer"
+                              >
+                                <span className="truncate">{m.machineName}</span>
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                              </button>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {m.line} · {m.metrics.rowCount} runs
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold border ${getBdPctBadgeClass(
+                                  m.breakdowns.bdPct
+                                )}`}
+                              >
+                                {formatDtMinutes(m.breakdowns.totalBdMinutes)}m ({m.breakdowns.bdPct}%)
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {MACHINE_DT_CATEGORIES.map((cat) => {
+                              const val = m.breakdowns[cat.key];
+                              const catColor = DT_CATEGORY_COLORS[cat.key];
+                              return (
+                                <div
+                                  key={cat.key}
+                                  className={`p-1.5 rounded border text-center ${
+                                    val > 0 ? catColor.cellTintClass : "bg-slate-50 border-slate-200 text-slate-400"
+                                  }`}
+                                >
+                                  <div className="text-[9px] font-bold uppercase truncate">
+                                    {cat.label}
+                                  </div>
+                                  <div className="text-xs font-mono font-bold mt-0.5">
+                                    {val > 0 ? `${formatDtMinutes(val)}m` : "–"}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          key={`mob_oee_${group.groupKey}_${m.machineId}_${m.line}`}
+                          className="p-3 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectAnalyticsMachine(m.machineId)}
+                                className="text-sm font-extrabold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 text-left cursor-pointer"
+                              >
+                                <span className="truncate">{m.machineName}</span>
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 mt-0.5">
+                                <span className="font-semibold">{m.line}</span>
+                                {m.isTempMachine && (
+                                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                    TEMP
+                                  </span>
+                                )}
+                                {m.metrics.totalOvertimeMinutes > 0 && (
+                                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-mono font-bold">
+                                    +{m.metrics.totalOvertimeMinutes}m OT
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                                m.metrics.oeePct
+                              )}`}
+                            >
+                              {m.metrics.oeePct}%
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                            <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                              <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
+                              <div className="font-bold text-slate-900">
+                                {m.metrics.totalActual.toLocaleString()} / {m.metrics.totalStd.toLocaleString()}
+                              </div>
+                            </div>
+                            <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                              <div className="text-[9px] font-sans text-emerald-700 uppercase">Good</div>
+                              <div className="font-bold text-emerald-800">
+                                {m.metrics.goodOutput.toLocaleString()}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setMachineMatrixView("dt")}
+                              className="p-1.5 rounded bg-rose-50 border border-rose-200 text-center cursor-pointer"
+                            >
+                              <div className="text-[9px] font-sans text-rose-700 uppercase">Downtime</div>
+                              <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                                {m.metrics.downtimeMinutes}m
+                              </div>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+                            <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}>
+                              A: {m.metrics.availabilityPct}%
+                            </div>
+                            <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+                              P: {m.productivityPct !== null ? `${m.productivityPct}%` : "–"}
+                            </div>
+                            <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}>
+                              Q: {m.metrics.qualityPct}%
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[68vh] border border-slate-200 rounded-lg">
               {machineMatrixView === "dt" ? (
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold sticky top-0 z-20 shadow-xs">

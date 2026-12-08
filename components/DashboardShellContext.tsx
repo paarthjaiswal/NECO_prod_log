@@ -12,14 +12,19 @@ import React, {
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { Monitor, Sliders } from "lucide-react";
+import { BarChart3, ClipboardCheck, Monitor, Sliders } from "lucide-react";
 import Header from "@/components/Header";
 import { AnalyticsStateProvider } from "@/components/AnalyticsStateContext";
 import { detectPwaModeClient } from "@/components/PwaRegistrar";
 import {
+  LEGACY_QC_INSPECTOR_STORAGE_KEY,
+  PWA_DEPARTMENT_STORAGE_KEY,
   PWA_LAST_LINE_STORAGE_KEY,
+  PWA_QC_INSPECTOR_STORAGE_KEY,
   PWA_SESSION_CHECKED_IN_KEY,
   PWA_SUPERVISOR_STORAGE_KEY,
+  PwaCheckInPayload,
+  PwaDepartment,
   PwaShiftCheckInModal,
 } from "@/components/PwaShiftCheckInModal";
 import {
@@ -369,6 +374,8 @@ export interface DashboardShellContextValue {
   isShiftLocked: boolean;
   shiftLock: ShiftLockInfo;
   isPwaMode: boolean;
+  pwaDepartment: PwaDepartment | null;
+  pwaQcInspectorName: string;
   isSwitchingContext: boolean;
   openPwaCheckInModal: () => void;
   returnTab: ActiveTab | "master" | string | null;
@@ -430,6 +437,7 @@ function getActiveTabFromPathname(pathname: string | null): ActiveTab {
   if (!pathname) return "sheet";
   if (pathname.startsWith("/machines")) return "kiosk";
   if (pathname.startsWith("/analytics")) return "analytics";
+  if (pathname.startsWith("/quality")) return "quality";
   if (pathname.startsWith("/master-data")) return "settings";
   return "sheet";
 }
@@ -484,6 +492,10 @@ export function DashboardShellProvider({
 
   // Scoped Mobile PWA Mode (?pwa=1 or standalone installed app)
   const [isPwaMode, setIsPwaMode] = useState<boolean>(false);
+  const [pwaDepartment, setPwaDepartment] = useState<PwaDepartment | null>(
+    null
+  );
+  const [pwaQcInspectorName, setPwaQcInspectorName] = useState<string>("");
   const [isSwitchingContext, setIsSwitchingContext] = useState<boolean>(false);
   const [isPwaCheckInOpen, setIsPwaCheckInOpen] = useState<boolean>(false);
   const [isManualPwaCheckInOpen, setIsManualPwaCheckInOpen] =
@@ -503,6 +515,18 @@ export function DashboardShellProvider({
       setIsPwaMode(detected);
       if (detected) {
         try {
+          const rawDept = localStorage.getItem(PWA_DEPARTMENT_STORAGE_KEY);
+          if (rawDept === "production" || rawDept === "quality") {
+            setPwaDepartment(rawDept);
+          }
+          const savedQc = (
+            localStorage.getItem(PWA_QC_INSPECTOR_STORAGE_KEY) ||
+            localStorage.getItem(LEGACY_QC_INSPECTOR_STORAGE_KEY) ||
+            ""
+          ).trim();
+          if (savedQc) {
+            setPwaQcInspectorName(savedQc);
+          }
           const checked =
             sessionStorage.getItem(PWA_SESSION_CHECKED_IN_KEY) === "1";
           setPwaSessionCheckedIn(checked);
@@ -526,11 +550,21 @@ export function DashboardShellProvider({
     }
   }, []);
 
-  // Redirect disallowed desktop routes to /machines when running in PWA mode
+  // Redirect disallowed desktop routes based on active PWA department role
   useEffect(() => {
     if (!isPwaMode || !pathname) return;
+    if (pwaDepartment === "quality") {
+      const isAllowed =
+        pathname.startsWith("/quality") || pathname.startsWith("/analytics");
+      if (!isAllowed) {
+        router.replace(ROUTES.QUALITY);
+      }
+      return;
+    }
     const isAllowed =
-      pathname.startsWith("/machines") || pathname.startsWith("/master-data");
+      pathname.startsWith("/machines") ||
+      pathname.startsWith("/analytics") ||
+      pathname.startsWith("/master-data");
     if (!isAllowed) {
       router.replace(
         withShiftParams(ROUTES.MACHINES, {
@@ -540,7 +574,15 @@ export function DashboardShellProvider({
         })
       );
     }
-  }, [isPwaMode, pathname, router, selectedDate, selectedShift, selectedLine]);
+  }, [
+    isPwaMode,
+    pwaDepartment,
+    pathname,
+    router,
+    selectedDate,
+    selectedShift,
+    selectedLine,
+  ]);
 
   const syncShiftUrl = useCallback(
     (date: string, shift: ShiftType, line: string) => {
@@ -1833,16 +1875,40 @@ export function DashboardShellProvider({
 
   const applyPwaShiftSwitch = useCallback(
     async ({
+      department,
       supervisorName,
+      qcInspectorName,
       date: nextDate,
       shift: nextShift,
       line: nextLine,
-    }: {
-      supervisorName: string;
-      date: string;
-      shift: ShiftType;
-      line: string;
-    }) => {
+    }: PwaCheckInPayload) => {
+      if (department === "quality") {
+        const cleanQc = (qcInspectorName || "").trim();
+        if (typeof window !== "undefined") {
+          try {
+            localStorage.setItem(PWA_DEPARTMENT_STORAGE_KEY, "quality");
+            if (cleanQc) {
+              localStorage.setItem(PWA_QC_INSPECTOR_STORAGE_KEY, cleanQc);
+              localStorage.setItem(LEGACY_QC_INSPECTOR_STORAGE_KEY, cleanQc);
+            }
+            sessionStorage.setItem(PWA_SESSION_CHECKED_IN_KEY, "1");
+          } catch {
+            // ignore storage errors
+          }
+        }
+        setPwaDepartment("quality");
+        if (cleanQc) {
+          setPwaQcInspectorName(cleanQc);
+        }
+        setPwaSessionCheckedIn(true);
+        setIsManualPwaCheckInOpen(false);
+        setIsPwaCheckInOpen(false);
+        if (!pathname?.startsWith("/quality")) {
+          router.replace(ROUTES.QUALITY);
+        }
+        return;
+      }
+
       let storedSup = "";
       if (typeof window !== "undefined") {
         try {
@@ -1858,6 +1924,7 @@ export function DashboardShellProvider({
 
       if (typeof window !== "undefined") {
         try {
+          localStorage.setItem(PWA_DEPARTMENT_STORAGE_KEY, "production");
           if (resolvedSupervisor) {
             localStorage.setItem(
               PWA_SUPERVISOR_STORAGE_KEY,
@@ -1872,6 +1939,7 @@ export function DashboardShellProvider({
           // ignore storage errors
         }
       }
+      setPwaDepartment("production");
 
       const targetKey = `${nextDate}|${nextShift}|${nextLine}`;
       skipNextShiftFetchKeyRef.current = targetKey;
@@ -2028,6 +2096,8 @@ export function DashboardShellProvider({
     isShiftLocked,
     shiftLock,
     isPwaMode,
+    pwaDepartment,
+    pwaQcInspectorName,
     isSwitchingContext,
     openPwaCheckInModal,
     returnTab,
@@ -2084,6 +2154,8 @@ export function DashboardShellProvider({
             isShiftLocked={isShiftLocked}
             shiftLock={shiftLock}
             isPwaMode={isPwaMode}
+            pwaDepartment={pwaDepartment}
+            pwaQcInspectorName={pwaQcInspectorName}
             shiftInchargeName={shiftInchargeName}
             onOpenPwaCheckIn={openPwaCheckInModal}
           />
@@ -2095,42 +2167,83 @@ export function DashboardShellProvider({
             {children}
           </main>
 
-          {/* Scoped Mobile PWA Fixed Bottom Navigation (Machines & Master Data ONLY) */}
+          {/* Role-Scoped Mobile PWA Fixed Bottom Navigation */}
           {isPwaMode && (
             <nav
               aria-label="Mobile Shop-Floor Navigation"
-              className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900 border-t border-slate-800 pb-safe shadow-2xl"
+              className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900 border-t border-slate-800 pb-[env(safe-area-inset-bottom)] shadow-2xl"
             >
-              <div className="grid grid-cols-2">
-                <Link
-                  href={withShiftParams(ROUTES.MACHINES, pwaQueryParams)}
-                  prefetch={true}
-                  className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-xs font-bold transition-colors ${
-                    activeTab === "kiosk"
-                      ? "text-emerald-400 bg-slate-800/70"
-                      : "text-slate-300 hover:text-white"
-                  }`}
-                >
-                  <Monitor className="w-5 h-5" />
-                  <span>Machines</span>
-                </Link>
-                <Link
-                  href={ROUTES.MASTER_DATA_TAB("machines")}
-                  prefetch={true}
-                  className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-xs font-bold border-l border-slate-800 transition-colors ${
-                    activeTab === "settings"
-                      ? "text-emerald-400 bg-slate-800/70"
-                      : "text-slate-300 hover:text-white"
-                  }`}
-                >
-                  <Sliders className="w-5 h-5" />
-                  <span>Master Data</span>
-                </Link>
-              </div>
+              {pwaDepartment === "quality" ? (
+                <div className="grid grid-cols-2">
+                  <Link
+                    href={ROUTES.QUALITY}
+                    prefetch={true}
+                    className={`min-h-[60px] flex flex-col items-center justify-center gap-1 text-xs font-bold transition-colors ${
+                      activeTab === "quality"
+                        ? "text-amber-400 bg-slate-800/70"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <ClipboardCheck className="w-5 h-5" />
+                    <span>Quality</span>
+                  </Link>
+                  <Link
+                    href={ROUTES.ANALYTICS_TAB("product")}
+                    prefetch={true}
+                    className={`min-h-[60px] flex flex-col items-center justify-center gap-1 text-xs font-bold border-l border-slate-800 transition-colors ${
+                      activeTab === "analytics"
+                        ? "text-teal-400 bg-slate-800/70"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <BarChart3 className="w-5 h-5" />
+                    <span>Analytics</span>
+                  </Link>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3">
+                  <Link
+                    href={withShiftParams(ROUTES.MACHINES, pwaQueryParams)}
+                    prefetch={true}
+                    className={`min-h-[60px] flex flex-col items-center justify-center gap-1 text-xs font-bold transition-colors ${
+                      activeTab === "kiosk"
+                        ? "text-emerald-400 bg-slate-800/70"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <Monitor className="w-5 h-5" />
+                    <span>Machines</span>
+                  </Link>
+                  <Link
+                    href={ROUTES.ANALYTICS_TAB("product")}
+                    prefetch={true}
+                    className={`min-h-[60px] flex flex-col items-center justify-center gap-1 text-xs font-bold border-l border-slate-800 transition-colors ${
+                      activeTab === "analytics"
+                        ? "text-teal-400 bg-slate-800/70"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <BarChart3 className="w-5 h-5" />
+                    <span>Analytics</span>
+                  </Link>
+                  <Link
+                    href={ROUTES.MASTER_DATA_TAB("machines")}
+                    prefetch={true}
+                    className={`min-h-[60px] flex flex-col items-center justify-center gap-1 text-xs font-bold border-l border-slate-800 transition-colors ${
+                      activeTab === "settings"
+                        ? "text-emerald-400 bg-slate-800/70"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <Sliders className="w-5 h-5" />
+                    <span>Master Data</span>
+                  </Link>
+                </div>
+              )}
             </nav>
           )}
 
-          {/* First-Time Onboarding & Every-Open Shift Check-In Modal in PWA Mode */}
+          {/* First-Time Onboarding, Department Role & Check-In Modal in PWA Mode */}
           {isPwaMode && isUrlHydrated && (
             <PwaShiftCheckInModal
               isOpen={isPwaCheckInOpen}
@@ -2144,7 +2257,9 @@ export function DashboardShellProvider({
               defaultDate={selectedDate || initialDate}
               defaultShift={selectedShift || initialShift}
               defaultLine={selectedLine || initialLine}
+              defaultDepartment={pwaDepartment}
               initialSupervisorName={shiftInchargeName}
+              initialQcInspectorName={pwaQcInspectorName}
               onConfirmCheckIn={applyPwaShiftSwitch}
             />
           )}

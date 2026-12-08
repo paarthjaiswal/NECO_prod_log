@@ -69,17 +69,24 @@ export function PwaRegistrar() {
     };
   }, []);
 
-  // Enforce strict 2-section PWA scope across non-dashboard routes (/quality, /unit-head) as well
+  // Enforce PWA scope on standalone non-dashboard routes (/unit-head);
+  // (dashboard) routes enforce role-based access in DashboardShellContext.
   useEffect(() => {
     if (!pathname) return;
     if (!detectPwaModeClient()) return;
     const isDisallowed =
       pathname.startsWith("/daily-sheet") ||
-      pathname.startsWith("/analytics") ||
-      pathname.startsWith("/quality") ||
       pathname.startsWith("/unit-head");
     if (isDisallowed) {
-      router.replace(ROUTES.MACHINES);
+      let target: string = ROUTES.MACHINES;
+      try {
+        if (localStorage.getItem("neco_pwa_department") === "quality") {
+          target = ROUTES.QUALITY;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      router.replace(target);
     }
   }, [pathname, router]);
 

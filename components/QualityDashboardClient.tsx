@@ -8,12 +8,15 @@ import {
   BarChart3,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Filter,
   Package,
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   MasterDataState,
@@ -28,6 +31,7 @@ import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { ROUTES } from "@/lib/routes";
 import { getQualityBatchesForRange } from "@/actions/qualityActions";
 import { useFeedback } from "@/context/FeedbackContext";
+import { useOptionalDashboardShell } from "./DashboardShellContext";
 import { QcBatchInspectorModal } from "./QcBatchInspectorModal";
 
 interface QualityDashboardClientProps {
@@ -95,6 +99,9 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
   initialToDate,
 }) => {
   const { runWithFeedback } = useFeedback();
+  const dashboardShell = useOptionalDashboardShell();
+  const [isMobileFiltersOpen, setIsMobileFiltersOpen] =
+    useState<boolean>(false);
 
   const defaultFrom = initialFromDate || shiftDate(initialDate, -6);
   const defaultTo = initialToDate || initialDate;
@@ -415,7 +422,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
             setActiveBatch(batch);
           }
         }}
-        className={`relative text-left p-2.5 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[116px] group cursor-pointer ${cardBorderClass}`}
+        className={`relative text-left p-3 md:p-2.5 rounded-lg border shadow-2xs hover:shadow-xs transition-all flex flex-col justify-between min-h-[124px] md:min-h-[116px] group cursor-pointer ${cardBorderClass}`}
       >
         <div className="space-y-1.5 min-w-0">
           {/* Row 1 (Header): Item Name on Left + Status Pill on Right */}
@@ -553,61 +560,281 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
     );
   };
 
+  const activeMobileFilterCount =
+    (datePreset !== "last7" ? 1 : 0) +
+    (shiftFilter !== "all" ? 1 : 0) +
+    (lineFilter !== "all" ? 1 : 0);
+
+  const mobileRangeLabel =
+    datePreset === "today"
+      ? "Today"
+      : datePreset === "yesterday"
+        ? "Yesterday"
+        : datePreset === "last7"
+          ? "Last 7 Days"
+          : fromDate === toDate
+            ? fromDate
+            : `${fromDate} → ${toDate}`;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Industrial Header */}
-      <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-30 shadow-sm">
-        <div className="w-full px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-3">
-            <Link
-              href={ROUTES.DAILY_SHEET}
-              className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 border border-slate-700 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>← Back to Production</span>
-            </Link>
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-teal-950 border border-teal-500/40 flex items-center justify-center">
-                <ShieldCheck className="w-4 h-4 text-teal-400" />
-              </div>
-              <div>
-                <h1 className="text-sm sm:text-base font-extrabold tracking-tight flex items-center gap-2">
-                  <span>Post-QC Quality Inspection & Traceability</span>
-                  <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-teal-950/90 text-teal-300 border border-teal-500/40">
-                    Quality QC
-                  </span>
-                </h1>
-                <p className="text-[11px] text-slate-400 hidden sm:block">
-                  Inspect Pre-QC shift batches and attribute Rework / Rejected
-                  counts back to Operations & Machines
-                </p>
-              </div>
+      {/* Header: Compact strip inside DashboardShellProvider, full standalone header only as fallback */}
+      {dashboardShell ? (
+        <div className="bg-white border-b border-slate-200 px-3 sm:px-5 py-2 flex items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4 text-teal-700" />
+            </div>
+            <div className="min-w-0 flex items-center gap-2">
+              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 truncate">
+                Post-QC Inspection
+              </h1>
+              <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 shrink-0">
+                Quality QC
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => loadRange(fromDate, toDate)}
-              className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 border border-slate-700 cursor-pointer"
+              className="min-h-[38px] md:min-h-0 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 border border-slate-200 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Refresh</span>
             </button>
             <Link
               href={ROUTES.ANALYTICS_TAB("machine")}
-              className="px-2.5 py-1.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs"
+              className="hidden md:inline-flex px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold items-center gap-1.5 transition-colors shadow-2xs"
             >
               <BarChart3 className="w-3.5 h-3.5" />
               <span>Analytics & OEE</span>
             </Link>
           </div>
         </div>
-      </header>
+      ) : (
+        <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-30 shadow-sm">
+          <div className="w-full px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-3">
+              <Link
+                href={ROUTES.DAILY_SHEET}
+                className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 border border-slate-700 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>← Back to Production</span>
+              </Link>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-teal-950 border border-teal-500/40 flex items-center justify-center">
+                  <ShieldCheck className="w-4 h-4 text-teal-400" />
+                </div>
+                <div>
+                  <h1 className="text-sm sm:text-base font-extrabold tracking-tight flex items-center gap-2">
+                    <span>Post-QC Quality Inspection & Traceability</span>
+                    <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-teal-950/90 text-teal-300 border border-teal-500/40">
+                      Quality QC
+                    </span>
+                  </h1>
+                  <p className="text-[11px] text-slate-400 hidden sm:block">
+                    Inspect Pre-QC shift batches and attribute Rework / Rejected
+                    counts back to Operations & Machines
+                  </p>
+                </div>
+              </div>
+            </div>
 
-      <main className="w-full max-w-none px-3 sm:px-5 py-4 space-y-4">
-        {/* Top Filter Bar */}
-        <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => loadRange(fromDate, toDate)}
+                className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 border border-slate-700 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+              <Link
+                href={ROUTES.ANALYTICS_TAB("machine")}
+                className="px-2.5 py-1.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Analytics & OEE</span>
+              </Link>
+            </div>
+          </div>
+        </header>
+      )}
+
+      <main className="w-full max-w-none px-3 sm:px-5 py-3 sm:py-4 space-y-3.5 sm:space-y-4">
+        {/* Mobile Collapsible Filters & Quick Chips (< md) */}
+        <div className="md:hidden bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 text-xs text-slate-600 truncate">
+              <span className="font-semibold text-slate-900">
+                {mobileRangeLabel}
+              </span>
+              {" · "}
+              <span>
+                {shiftFilter === "all" ? "All Shifts" : getShortShift(shiftFilter)}
+              </span>
+              {" · "}
+              <span>{lineFilter === "all" ? "All Lines" : lineFilter}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsMobileFiltersOpen((v) => !v)}
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                isMobileFiltersOpen || activeMobileFilterCount > 0
+                  ? "bg-slate-900 border-slate-900 text-white"
+                  : "bg-slate-50 border-slate-300 text-slate-800"
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters</span>
+              {activeMobileFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-teal-500 text-white text-[10px] font-extrabold leading-none">
+                  {activeMobileFilterCount}
+                </span>
+              )}
+              {isMobileFiltersOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              inputMode="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search item, code, machine, inspector..."
+              className="w-full min-h-[44px] pl-9 pr-3 py-2 text-base bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-teal-600"
+            />
+          </div>
+
+          {/* Horizontal Scrollable Status Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "pending", label: "Pending QC" },
+                { id: "in_progress", label: "In Progress" },
+                { id: "completed", label: "Completed" },
+              ] as const
+            ).map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setStatusFilter(st.id)}
+                className={`min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-full border shrink-0 transition-colors cursor-pointer ${
+                  statusFilter === st.id
+                    ? "bg-slate-900 border-slate-900 text-white"
+                    : "bg-slate-50 border-slate-200 text-slate-700"
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+
+          {isMobileFiltersOpen && (
+            <div className="pt-2.5 border-t border-slate-200 space-y-2.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: "today", label: "Today" },
+                    { id: "yesterday", label: "Yesterday" },
+                    { id: "last7", label: "Last 7 Days" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handlePresetClick(p.id)}
+                    className={`min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                      datePreset === p.id
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-700"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setDatePreset("custom")}
+                  className={`min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                    datePreset === "custom"
+                      ? "bg-teal-700 text-white"
+                      : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  Custom Range
+                </button>
+              </div>
+
+              {datePreset === "custom" && (
+                <div className="space-y-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="date"
+                      value={customFrom}
+                      onChange={(e) => setCustomFrom(e.target.value)}
+                      className="w-full min-h-[44px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono"
+                    />
+                    <input
+                      type="date"
+                      value={customTo}
+                      onChange={(e) => setCustomTo(e.target.value)}
+                      className="w-full min-h-[44px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleApplyCustom}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-extrabold rounded-lg bg-slate-900 text-white cursor-pointer"
+                  >
+                    Apply Date Range
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={shiftFilter}
+                  onChange={(e) => setShiftFilter(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-800"
+                >
+                  <option value="all">All Shifts</option>
+                  {shiftOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {getShortShift(s)}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={lineFilter}
+                  onChange={(e) => setLineFilter(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-800"
+                >
+                  <option value="all">All Lines</option>
+                  {lineOptions.map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Filter Bar (Unchanged) */}
+        <div className="hidden md:block bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1 mr-1">
@@ -745,8 +972,80 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
           </div>
         </div>
 
-        {/* Top KPI Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {/* Compact 2x2 Mobile KPI Strip (< md) */}
+        <div className="md:hidden grid grid-cols-2 gap-2">
+          <div className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs">
+            <div className="text-[10px] font-bold uppercase text-slate-500">
+              Total Batches
+            </div>
+            <div className="text-lg font-black font-mono text-slate-900">
+              {kpis.totalBatches}
+            </div>
+            <div className="text-[10px] text-slate-500 font-mono truncate">
+              {kpis.totalBatchPcs.toLocaleString()} Pre-QC pcs
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-amber-200 p-2.5 shadow-2xs">
+            <div className="text-[10px] font-bold uppercase text-amber-700 flex items-center gap-1">
+              <Clock className="w-3 h-3" />
+              <span>Pending QC</span>
+            </div>
+            <div className="text-lg font-black font-mono text-amber-700">
+              {kpis.pendingBatches}
+            </div>
+            <div className="text-[10px] text-amber-700/80 font-mono truncate">
+              {kpis.totalInspectedPcs.toLocaleString()} insp pcs
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-rose-200 p-2.5 shadow-2xs">
+            <div className="text-[10px] font-bold uppercase text-rose-700">
+              Rework + Rejected
+            </div>
+            <div className="text-lg font-black font-mono text-rose-700">
+              {kpis.totalFailedPcs.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-rose-700/80 font-mono truncate">
+              {kpis.totalReworkPcs} Rew · {kpis.totalRejectedPcs} Rej
+            </div>
+          </div>
+
+          <div
+            className={`bg-white rounded-xl border p-2.5 shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
+          >
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase">
+              <span className={OEE_METRIC_COLORS.quality.textClass}>
+                Quality %
+              </span>
+              <ShieldCheck
+                className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.quality.iconClass}`}
+              />
+            </div>
+            <div
+              className={`text-lg font-black font-mono ${OEE_METRIC_COLORS.quality.textClass}`}
+            >
+              {kpis.batchQualityPct !== null
+                ? `${kpis.batchQualityPct}%`
+                : "Pending"}
+            </div>
+            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1">
+              <div
+                className={`${OEE_METRIC_COLORS.quality.barClass} h-full rounded-full transition-all`}
+                style={{
+                  width: `${
+                    kpis.batchQualityPct !== null
+                      ? Math.min(100, kpis.batchQualityPct)
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop 6-Card KPI Strip (Unchanged) */}
+        <div className="hidden md:grid md:grid-cols-3 lg:grid-cols-6 gap-2.5">
           <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs">
             <div className="text-[11px] font-bold uppercase text-slate-500">
               Total Batches

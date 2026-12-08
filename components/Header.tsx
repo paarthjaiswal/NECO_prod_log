@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { ActiveTab, ShiftType, ShiftLockInfo } from '@/types';
+import type { PwaDepartment } from '@/components/PwaShiftCheckInModal';
 import { SHIFTS } from '@/data/initialData';
 import { logoutUnitHead } from '@/actions/authActions';
 import { useFeedback } from '@/context/FeedbackContext';
@@ -47,6 +48,8 @@ interface HeaderProps {
   isShiftLocked?: boolean;
   shiftLock?: ShiftLockInfo;
   isPwaMode?: boolean;
+  pwaDepartment?: PwaDepartment | null;
+  pwaQcInspectorName?: string;
   shiftInchargeName?: string;
   onOpenPwaCheckIn?: () => void;
 }
@@ -71,6 +74,8 @@ export const Header: React.FC<HeaderProps> = ({
   isShiftLocked: propShiftLocked = false,
   shiftLock: propShiftLock,
   isPwaMode = false,
+  pwaDepartment = null,
+  pwaQcInspectorName = '',
   shiftInchargeName = '',
   onOpenPwaCheckIn,
 }) => {
@@ -78,6 +83,7 @@ export const Header: React.FC<HeaderProps> = ({
   const shiftLock = ENFORCE_SHIFT_TIME_LOCKS ? propShiftLock : undefined;
   const { canInstall, promptInstall, dismissPrompt } = usePwaInstallPrompt();
   void _setActiveTab;
+  void shiftInchargeName;
   const pathname = usePathname();
   const resolvedActiveTab: ActiveTab = pathname?.startsWith('/quality')
     ? 'quality'
@@ -181,30 +187,73 @@ export const Header: React.FC<HeaderProps> = ({
           {isPwaMode ? (
             <div className="order-3 md:order-2 hidden md:flex justify-center">
               <nav className="w-fit flex items-center gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
-                <Link
-                  href={withShiftParams(ROUTES.MACHINES, shiftQueryParams)}
-                  prefetch={true}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
-                    resolvedActiveTab === 'kiosk'
-                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                  }`}
-                >
-                  <Monitor className="w-4 h-4 shrink-0" />
-                  <span>Machines</span>
-                </Link>
-                <Link
-                  href={ROUTES.MASTER_DATA_TAB('machines')}
-                  prefetch={true}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
-                    resolvedActiveTab === 'settings'
-                      ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                  }`}
-                >
-                  <Sliders className="w-4 h-4 shrink-0" />
-                  <span>Master Data</span>
-                </Link>
+                {pwaDepartment === 'quality' ? (
+                  <>
+                    <Link
+                      href={ROUTES.QUALITY}
+                      prefetch={true}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                        resolvedActiveTab === 'quality'
+                          ? 'bg-teal-950 text-teal-300 shadow-xs border border-teal-500/50'
+                          : 'text-teal-300/90 hover:text-teal-200 hover:bg-slate-900'
+                      }`}
+                    >
+                      <ShieldCheck className="w-4 h-4 shrink-0 text-teal-400" />
+                      <span>Quality</span>
+                    </Link>
+                    <Link
+                      href={ROUTES.ANALYTICS_TAB('product')}
+                      prefetch={true}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                        resolvedActiveTab === 'analytics'
+                          ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                      }`}
+                    >
+                      <BarChart3 className="w-4 h-4 shrink-0" />
+                      <span>Analytics</span>
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      href={withShiftParams(ROUTES.MACHINES, shiftQueryParams)}
+                      prefetch={true}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                        resolvedActiveTab === 'kiosk'
+                          ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                      }`}
+                    >
+                      <Monitor className="w-4 h-4 shrink-0" />
+                      <span>Machines</span>
+                    </Link>
+                    <Link
+                      href={ROUTES.ANALYTICS_TAB('product')}
+                      prefetch={true}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                        resolvedActiveTab === 'analytics'
+                          ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                      }`}
+                    >
+                      <BarChart3 className="w-4 h-4 shrink-0" />
+                      <span>Analytics</span>
+                    </Link>
+                    <Link
+                      href={ROUTES.MASTER_DATA_TAB('machines')}
+                      prefetch={true}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap transition-colors ${
+                        resolvedActiveTab === 'settings'
+                          ? 'bg-slate-800 text-emerald-400 shadow-xs border border-slate-700/80'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                      }`}
+                    >
+                      <Sliders className="w-4 h-4 shrink-0" />
+                      <span>Master Data</span>
+                    </Link>
+                  </>
+                )}
               </nav>
             </div>
           ) : (
@@ -286,12 +335,20 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onOpenPwaCheckIn}
                 className="max-w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer truncate"
-                title="Tap to change Date, Shift, Line, or Supervisor"
+                title="Tap to switch Department, Shift, Line, or Name"
               >
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    pwaDepartment === 'quality' ? 'bg-teal-400' : 'bg-emerald-400'
+                  }`}
+                />
                 <span className="truncate">
-                  {selectedDate} · {compactShiftLabel} · {selectedLine}
-                  {shiftInchargeName ? ` · ${shiftInchargeName}` : ''}
+                  {pwaDepartment === 'quality'
+                    ? `Quality (QC)${pwaQcInspectorName ? ` · ${pwaQcInspectorName}` : ''}`
+                    : `Production · ${selectedLine} · ${compactShiftLabel}`}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-700 text-slate-200 text-[10px] font-bold shrink-0">
+                  Switch
                 </span>
               </button>
             ) : (

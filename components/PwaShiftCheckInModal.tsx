@@ -5,19 +5,37 @@ import {
   ArrowRight,
   Calendar,
   Check,
+  ClipboardCheck,
   Clock,
+  Factory,
   Layers,
   Pencil,
+  Plus,
   ShieldCheck,
   UserCheck,
   X,
 } from "lucide-react";
-import { ShiftIncharge, ShiftType } from "@/types";
+import { QcInspector, ShiftIncharge, ShiftType } from "@/types";
 import { getSupervisorDropdownOptions } from "@/actions/shiftActions";
+import { addQcInspector, getQcReferenceLists } from "@/actions/qualityActions";
 
+export type PwaDepartment = "production" | "quality";
+
+export const PWA_DEPARTMENT_STORAGE_KEY = "neco_pwa_department";
 export const PWA_SUPERVISOR_STORAGE_KEY = "neco_pwa_supervisor_name";
 export const PWA_LAST_LINE_STORAGE_KEY = "neco_pwa_last_line";
 export const PWA_SESSION_CHECKED_IN_KEY = "neco_pwa_session_checked_in";
+export const PWA_QC_INSPECTOR_STORAGE_KEY = "neco_qc_last_inspector";
+export const LEGACY_QC_INSPECTOR_STORAGE_KEY = "qc_last_inspector_name";
+
+export interface PwaCheckInPayload {
+  department: PwaDepartment;
+  supervisorName: string;
+  qcInspectorName: string;
+  date: string;
+  shift: ShiftType;
+  line: string;
+}
 
 interface PwaShiftCheckInModalProps {
   isOpen: boolean;
@@ -32,13 +50,33 @@ interface PwaShiftCheckInModalProps {
   defaultDate: string;
   defaultShift: ShiftType;
   defaultLine: string;
+  defaultDepartment?: PwaDepartment | null;
   initialSupervisorName: string;
-  onConfirmCheckIn: (params: {
-    supervisorName: string;
-    date: string;
-    shift: ShiftType;
-    line: string;
-  }) => Promise<void>;
+  initialQcInspectorName?: string;
+  onConfirmCheckIn: (params: PwaCheckInPayload) => Promise<void>;
+}
+
+function persistQcInspectorLocally(name: string) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PWA_QC_INSPECTOR_STORAGE_KEY, name);
+    localStorage.setItem(LEGACY_QC_INSPECTOR_STORAGE_KEY, name);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readStoredQcInspector(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (
+      localStorage.getItem(PWA_QC_INSPECTOR_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_QC_INSPECTOR_STORAGE_KEY) ||
+      ""
+    ).trim();
+  } catch {
+    return "";
+  }
 }
 
 export function PwaShiftCheckInModal({
@@ -54,14 +92,18 @@ export function PwaShiftCheckInModal({
   defaultDate,
   defaultShift,
   defaultLine,
+  defaultDepartment = null,
   initialSupervisorName,
+  initialQcInspectorName = "",
   onConfirmCheckIn,
 }: PwaShiftCheckInModalProps) {
   const allowCancel = Boolean(
     canCancel ?? canDismiss ?? mode === "switch"
   );
+
+  const [department, setDepartment] = useState<PwaDepartment>("production");
+  const [step, setStep] = useState<"role" | "welcome" | "checkin">("role");
   const [savedNameOnPhone, setSavedNameOnPhone] = useState<string>("");
-  const [step, setStep] = useState<"welcome" | "checkin">("welcome");
   const [isEditingName, setIsEditingName] = useState<boolean>(false);
 
   const [selectedName, setSelectedName] = useState<string>("");
@@ -69,6 +111,17 @@ export function PwaShiftCheckInModal({
   const [date, setDate] = useState<string>(defaultDate);
   const [shift, setShift] = useState<ShiftType>(defaultShift);
   const [line, setLine] = useState<string>(defaultLine);
+
+  // QC Inspector state
+  const [qcInspectors, setQcInspectors] = useState<QcInspector[]>([]);
+  const [isLoadingQcInspectors, setIsLoadingQcInspectors] =
+    useState<boolean>(false);
+  const [selectedQcInspector, setSelectedQcInspector] = useState<string>("");
+  const [isAddingQcInspector, setIsAddingQcInspector] = useState<boolean>(false);
+  const [newQcInspectorInput, setNewQcInspectorInput] = useState<string>("");
+  const [isSavingNewInspector, setIsSavingNewInspector] =
+    useState<boolean>(false);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [liveMasterNames, setLiveMasterNames] = useState<string[]>([]);
@@ -76,6 +129,7 @@ export function PwaShiftCheckInModal({
   const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
   const customNameInputRef = useRef<HTMLInputElement | null>(null);
+  const newQcInspectorInputRef = useRef<HTMLInputElement | null>(null);
 
   const { preUsedOptions, directoryOnlyOptions, allOptions } = useMemo(() => {
     const inactiveSet = new Set<string>();
@@ -145,7 +199,7 @@ export function PwaShiftCheckInModal({
     initialSupervisorName,
   ]);
 
-  // Fetch fresh uncached supervisor options whenever modal opens
+  // Fetch fresh uncached supervisor options whenever modal opens for Production
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
@@ -165,6 +219,26 @@ export function PwaShiftCheckInModal({
     };
   }, [isOpen]);
 
+  // Fetch QC Inspectors whenever modal is open with Quality selected (or on switch/role step)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (department !== "quality" && step !== "role") return;
+    let active = true;
+    setIsLoadingQcInspectors(true);
+    getQcReferenceLists()
+      .then((res) => {
+        if (!active || !res) return;
+        setQcInspectors(res.inspectors || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingQcInspectors(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, department, step]);
+
   // Hydrate onboarding / check-in state cleanly ONLY when modal transitions closed -> open
   useEffect(() => {
     if (!isOpen) {
@@ -176,17 +250,29 @@ export function PwaShiftCheckInModal({
 
     setErrorMsg(null);
     setIsEditingName(false);
+    setIsAddingQcInspector(false);
+    setNewQcInspectorInput("");
 
+    let storedDept: PwaDepartment | null = defaultDepartment ?? null;
     let storedName = "";
     let storedLine = "";
+    let storedQcName = initialQcInspectorName.trim();
+
     if (typeof window !== "undefined") {
       try {
+        const rawDept = localStorage.getItem(PWA_DEPARTMENT_STORAGE_KEY);
+        if (rawDept === "production" || rawDept === "quality") {
+          storedDept = rawDept;
+        }
         storedName = (
           localStorage.getItem(PWA_SUPERVISOR_STORAGE_KEY) || ""
         ).trim();
         storedLine = (
           localStorage.getItem(PWA_LAST_LINE_STORAGE_KEY) || ""
         ).trim();
+        if (!storedQcName) {
+          storedQcName = readStoredQcInspector();
+        }
       } catch {
         // ignore storage errors
       }
@@ -197,16 +283,15 @@ export function PwaShiftCheckInModal({
         ? initialSupervisorName.trim() || storedName
         : storedName;
     setSavedNameOnPhone(effectiveName);
+    setSelectedQcInspector(storedQcName);
 
     if (effectiveName) {
-      setStep("checkin");
       const matched = allOptions.find(
         (o) => o.toLowerCase() === effectiveName.toLowerCase()
       );
       setSelectedName(matched || "");
       setCustomNameInput(matched ? "" : effectiveName);
     } else {
-      setStep("welcome");
       const initialClean = initialSupervisorName.trim();
       const matchedInitial = initialClean
         ? allOptions.find(
@@ -215,6 +300,22 @@ export function PwaShiftCheckInModal({
         : undefined;
       setSelectedName(matchedInitial || initialClean || "");
       setCustomNameInput("");
+    }
+
+    if (mode === "switch") {
+      const activeDept = storedDept || "production";
+      setDepartment(activeDept);
+      setStep(activeDept === "production" && !effectiveName ? "welcome" : "checkin");
+    } else if (!storedDept) {
+      setDepartment("production");
+      setStep("role");
+    } else {
+      setDepartment(storedDept);
+      if (storedDept === "quality") {
+        setStep("checkin");
+      } else {
+        setStep(effectiveName ? "checkin" : "welcome");
+      }
     }
 
     setDate(defaultDate);
@@ -232,8 +333,10 @@ export function PwaShiftCheckInModal({
     defaultDate,
     defaultShift,
     defaultLine,
+    defaultDepartment,
     availableLines,
     initialSupervisorName,
+    initialQcInspectorName,
     allOptions,
   ]);
 
@@ -250,12 +353,41 @@ export function PwaShiftCheckInModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, allowCancel, isSubmitting, onClose]);
 
+  const activeInspectorOptions = useMemo(() => {
+    const list = qcInspectors
+      .filter((i) => i.isActive !== false && i.name.trim())
+      .map((i) => i.name.trim());
+    const cleanSelected = selectedQcInspector.trim();
+    if (
+      cleanSelected &&
+      !list.some((n) => n.toLowerCase() === cleanSelected.toLowerCase())
+    ) {
+      return [cleanSelected, ...list];
+    }
+    return list;
+  }, [qcInspectors, selectedQcInspector]);
+
   if (!isOpen) return null;
 
   const resolveEnteredName = (): string => {
     const custom = customNameInput.trim();
     if (custom) return custom;
     return selectedName.trim();
+  };
+
+  const handleChooseDepartment = (chosen: PwaDepartment) => {
+    setErrorMsg(null);
+    setDepartment(chosen);
+    try {
+      localStorage.setItem(PWA_DEPARTMENT_STORAGE_KEY, chosen);
+    } catch {
+      // ignore
+    }
+    if (chosen === "quality") {
+      setStep("checkin");
+    } else {
+      setStep(savedNameOnPhone ? "checkin" : "welcome");
+    }
   };
 
   const handleSaveNameStep = () => {
@@ -267,6 +399,7 @@ export function PwaShiftCheckInModal({
     setErrorMsg(null);
     try {
       localStorage.setItem(PWA_SUPERVISOR_STORAGE_KEY, clean);
+      localStorage.setItem(PWA_DEPARTMENT_STORAGE_KEY, "production");
     } catch {
       // ignore storage errors
     }
@@ -291,7 +424,90 @@ export function PwaShiftCheckInModal({
     setIsEditingName(false);
   };
 
+  const handleAddInlineQcInspector = async () => {
+    const clean = newQcInspectorInput.trim();
+    if (!clean) {
+      setErrorMsg("Please type the QC Inspector name to add.");
+      return;
+    }
+    setErrorMsg(null);
+    setIsSavingNewInspector(true);
+    try {
+      const created = await addQcInspector(clean);
+      setQcInspectors((prev) => {
+        const exists = prev.some(
+          (i) => i.name.toLowerCase() === created.name.toLowerCase()
+        );
+        if (exists) return prev;
+        return [...prev, created].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      setSelectedQcInspector(created.name);
+      persistQcInspectorLocally(created.name);
+      setNewQcInspectorInput("");
+      setIsAddingQcInspector(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not save QC Inspector."
+      );
+    } finally {
+      setIsSavingNewInspector(false);
+    }
+  };
+
+  const handleConfirmQuality = async () => {
+    let resolvedInspector = (
+      isAddingQcInspector
+        ? newQcInspectorInput.trim() || selectedQcInspector
+        : selectedQcInspector
+    ).trim();
+
+    if (!resolvedInspector) {
+      setErrorMsg("Please select or add your QC Inspector name to continue.");
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    try {
+      if (isAddingQcInspector && newQcInspectorInput.trim()) {
+        try {
+          const created = await addQcInspector(resolvedInspector);
+          resolvedInspector = created.name;
+        } catch {
+          // Non-fatal: still allow local inspector check-in
+        }
+      }
+      persistQcInspectorLocally(resolvedInspector);
+      try {
+        localStorage.setItem(PWA_DEPARTMENT_STORAGE_KEY, "quality");
+      } catch {
+        // ignore
+      }
+      await onConfirmCheckIn({
+        department: "quality",
+        supervisorName: savedNameOnPhone,
+        qcInspectorName: resolvedInspector,
+        date,
+        shift,
+        line,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Could not open Quality Dashboard. Please try again."
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleContinueToMachines = async () => {
+    if (department === "quality") {
+      await handleConfirmQuality();
+      return;
+    }
+
     const activeSupervisor = (
       isEditingName ? resolveEnteredName() : savedNameOnPhone
     ).trim();
@@ -306,8 +522,15 @@ export function PwaShiftCheckInModal({
     setErrorMsg(null);
     setIsSubmitting(true);
     try {
+      try {
+        localStorage.setItem(PWA_DEPARTMENT_STORAGE_KEY, "production");
+      } catch {
+        // ignore
+      }
       await onConfirmCheckIn({
+        department: "production",
         supervisorName: activeSupervisor,
+        qcInspectorName: selectedQcInspector,
         date,
         shift,
         line,
@@ -404,6 +627,30 @@ export function PwaShiftCheckInModal({
     </div>
   );
 
+  const headerTitle =
+    step === "role"
+      ? "Select Your Department"
+      : step === "welcome"
+        ? "Welcome to NECO Floor"
+        : department === "quality"
+          ? mode === "switch"
+            ? "Switch Role / Inspector"
+            : "Quality Control Check-In"
+          : mode === "switch"
+            ? "Switch Shift / Line"
+            : "Start Your Shift";
+
+  const headerSubtitle =
+    step === "role"
+      ? "Choose Production or Quality (QC) workspace"
+      : step === "welcome"
+        ? "One-time supervisor setup on this phone"
+        : department === "quality"
+          ? "Confirm QC Inspector before inspecting batches"
+          : mode === "switch"
+            ? "Change Department, Date, Shift, Line, or Supervisor"
+            : "Confirm Date, Shift & Line before entering data";
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
@@ -418,23 +665,25 @@ export function PwaShiftCheckInModal({
         {/* Dark Slate Industrial Header */}
         <div className="bg-slate-900 text-white px-4 py-3.5 flex items-center justify-between gap-3 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-teal-500/15 border border-teal-400/40 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-teal-400" />
+            <div
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+                department === "quality" && step !== "role"
+                  ? "bg-amber-500/15 border-amber-400/40"
+                  : "bg-teal-500/15 border-teal-400/40"
+              }`}
+            >
+              {department === "quality" && step !== "role" ? (
+                <ClipboardCheck className="w-5 h-5 text-amber-400" />
+              ) : (
+                <ShieldCheck className="w-5 h-5 text-teal-400" />
+              )}
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-extrabold tracking-tight truncate">
-                {step === "welcome"
-                  ? "Welcome to NECO Floor"
-                  : mode === "switch"
-                    ? "Switch Shift / Line"
-                    : "Start Your Shift"}
+                {headerTitle}
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                {step === "welcome"
-                  ? "One-time supervisor setup on this phone"
-                  : mode === "switch"
-                    ? "Change Date, Shift, Line, or Supervisor"
-                    : "Confirm Date, Shift & Line before entering data"}
+                {headerSubtitle}
               </p>
             </div>
           </div>
@@ -445,7 +694,7 @@ export function PwaShiftCheckInModal({
               disabled={isSubmitting}
               onClick={onClose}
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
-              aria-label="Close shift check-in"
+              aria-label="Close check-in dialog"
             >
               <X className="w-4 h-4" />
             </button>
@@ -460,7 +709,175 @@ export function PwaShiftCheckInModal({
             </div>
           )}
 
-          {step === "welcome" ? (
+          {/* Department Segmented Toggle when already past Step 1 */}
+          {step !== "role" && (
+            <div className="bg-slate-100 p-1 rounded-xl border border-slate-200 grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => handleChooseDepartment("production")}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  department === "production"
+                    ? "bg-slate-900 text-white shadow-xs"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
+                }`}
+              >
+                <Factory className="w-3.5 h-3.5" />
+                <span>Production</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => handleChooseDepartment("quality")}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  department === "quality"
+                    ? "bg-teal-700 text-white shadow-xs"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
+                }`}
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>Quality (QC)</span>
+              </button>
+            </div>
+          )}
+
+          {step === "role" ? (
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => handleChooseDepartment("production")}
+                className="w-full p-4 rounded-xl border-2 border-slate-200 hover:border-slate-900 bg-white hover:bg-slate-50 text-left transition-all flex items-start gap-3.5 cursor-pointer group"
+              >
+                <div className="w-11 h-11 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0 shadow-xs">
+                  <Factory className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-base font-extrabold text-slate-900">
+                      Production Department
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-slate-900 shrink-0" />
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Enter machine production, downtime &amp; shift logs across
+                    lines, and view Analytics.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleChooseDepartment("quality")}
+                className="w-full p-4 rounded-xl border-2 border-teal-200 hover:border-teal-700 bg-teal-50/40 hover:bg-teal-50 text-left transition-all flex items-start gap-3.5 cursor-pointer group"
+              >
+                <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <ClipboardCheck className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-base font-extrabold text-slate-900">
+                      Quality Department (QC)
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-teal-600 group-hover:text-teal-800 shrink-0" />
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Inspect shift batches, trace Rework Sets &amp; Rejected
+                    items, and view Analytics.
+                  </p>
+                </div>
+              </button>
+            </div>
+          ) : department === "quality" ? (
+            <div className="space-y-4">
+              <div className="bg-teal-50 border border-teal-200 rounded-xl p-3.5">
+                <p className="text-sm font-bold text-teal-950">
+                  Quality Inspection Mode
+                </p>
+                <p className="text-xs text-teal-800 mt-1">
+                  Inspect completed batches across all lines, assign Rework Sets
+                  &amp; Rejected quantities, and track OEE Quality %.
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                    QC Inspector Name
+                  </label>
+                  {isLoadingQcInspectors && (
+                    <span className="text-[10px] font-semibold text-teal-700 animate-pulse">
+                      Loading inspectors...
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={selectedQcInspector}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedQcInspector(val);
+                      if (val) persistQcInspectorLocally(val);
+                      setErrorMsg(null);
+                    }}
+                    className="flex-1 min-h-[44px] px-3 py-2 text-base font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
+                  >
+                    <option value="">-- Select QC Inspector --</option>
+                    {activeInspectorOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAddingQcInspector((v) => !v);
+                      setErrorMsg(null);
+                      setTimeout(() => {
+                        newQcInspectorInputRef.current?.focus();
+                      }, 0);
+                    }}
+                    className="min-h-[44px] px-3 py-2 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                {isAddingQcInspector && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                      New QC Inspector Name
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={newQcInspectorInputRef}
+                        type="text"
+                        inputMode="text"
+                        enterKeyHint="done"
+                        value={newQcInspectorInput}
+                        onChange={(e) => {
+                          setNewQcInspectorInput(e.target.value);
+                          setErrorMsg(null);
+                        }}
+                        placeholder="e.g. Amit Verma"
+                        className="flex-1 min-h-[44px] px-3 py-2 text-base font-medium bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingNewInspector}
+                        onClick={handleAddInlineQcInspector}
+                        className="min-h-[44px] px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-extrabold shrink-0 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isSavingNewInspector ? "Saving..." : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : step === "welcome" ? (
             <div className="space-y-4">
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
                 <p className="text-sm font-bold text-slate-900">
@@ -613,8 +1030,8 @@ export function PwaShiftCheckInModal({
           )}
         </div>
 
-        {/* Footer CTA for Step 2 */}
-        {step === "checkin" && (
+        {/* Footer CTA */}
+        {(step === "checkin" || (step === "welcome" && allowCancel)) && (
           <div className="p-4 border-t border-slate-200 bg-slate-50 pb-safe shrink-0 flex items-center gap-2.5">
             {allowCancel && (
               <button
@@ -626,22 +1043,34 @@ export function PwaShiftCheckInModal({
                 Cancel
               </button>
             )}
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={handleContinueToMachines}
-              className="flex-1 min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-base font-extrabold flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-60 cursor-pointer"
-            >
-              <span>
-                {isSubmitting
-                  ? mode === "switch"
-                    ? "Switching..."
-                    : "Starting Shift..."
-                  : mode === "switch"
-                    ? "Switch Shift / Line"
-                    : "Continue to Machines →"}
-              </span>
-            </button>
+            {step === "checkin" && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleContinueToMachines}
+                className={`flex-1 min-h-[48px] px-4 py-3 rounded-xl text-white text-base font-extrabold flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-60 cursor-pointer ${
+                  department === "quality"
+                    ? "bg-teal-700 hover:bg-teal-800 active:bg-teal-900"
+                    : "bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800"
+                }`}
+              >
+                <span>
+                  {department === "quality"
+                    ? isSubmitting
+                      ? "Opening Quality..."
+                      : mode === "switch"
+                        ? "Switch to Quality →"
+                        : "Open Quality Dashboard →"
+                    : isSubmitting
+                      ? mode === "switch"
+                        ? "Switching..."
+                        : "Starting Shift..."
+                      : mode === "switch"
+                        ? "Switch Shift / Line"
+                        : "Continue to Machines →"}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>

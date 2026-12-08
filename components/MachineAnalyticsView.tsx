@@ -997,7 +997,67 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
 
         {/* View 1: Daily Breakdown */}
         {historyTab === "daily" && (
-          <div className="overflow-x-auto">
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {dailySummary.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 italic">
+                  No daily logs recorded for this machine in the selected period.
+                </div>
+              ) : (
+                dailySummary.map((d) => (
+                  <div key={`mob_d_${d.rowKey}`} className="p-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono font-bold text-slate-900">
+                          {d.date} ·{" "}
+                          {d.shiftsRun
+                            .map((s) => s.replace(/Shift\s+/i, "").split(" ")[0])
+                            .join(", ") || "Shift"}
+                        </div>
+                        <div className="text-xs font-bold text-slate-800 mt-0.5 truncate">
+                          {d.itemName}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {d.operation}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${
+                          d.isDowntimeOnly
+                            ? "bg-slate-100 text-slate-500 border-slate-200"
+                            : getOeeBadgeClass(d.oeePct)
+                        }`}
+                      >
+                        {d.isDowntimeOnly ? "DT" : `${d.oeePct}%`}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
+                        <div className="font-bold text-slate-900">
+                          {d.actualOutput.toLocaleString()} / {d.stdOutput.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-[9px] font-sans text-rose-700 uppercase">BD Mins</div>
+                        <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                          {d.downtimeMinutes}m
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-teal-50 border border-teal-200">
+                        <div className="text-[9px] font-sans text-teal-700 uppercase">Qual %</div>
+                        <div className={`font-bold ${OEE_METRIC_COLORS.quality.textClass}`}>
+                          {d.isDowntimeOnly ? "—" : `${d.qualityPct}%`}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
             {dailySummary.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 italic">
                 No daily logs recorded for this machine in the selected period.
@@ -1191,12 +1251,92 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                 </tbody>
               </table>
             )}
-          </div>
+            </div>
+          </>
         )}
 
         {/* View 2: Shift-by-Shift Logs */}
         {historyTab === "shift" && (
-          <div className="overflow-x-auto">
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {shiftLogHistory.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 italic">
+                  No shift logs recorded for this machine in the selected period.
+                </div>
+              ) : (
+                shiftLogHistory.map((row, idx) => (
+                  <div key={`mob_sh_${idx}`} className="p-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono font-bold text-slate-900">
+                          {row.date} · {row.shift} · #{row.runNo}
+                        </div>
+                        <div className="text-xs font-bold text-slate-800 mt-0.5 truncate">
+                          {row.itemName} ({row.operation})
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Op: {row.operatorName || "—"}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                          row.oeePct
+                        )}`}
+                      >
+                        {row.oeePct}%
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
+                        <div className="font-bold text-slate-900">
+                          {row.actualOutput} / {row.stdOutput}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-[9px] font-sans text-rose-700 uppercase">Downtime</div>
+                        <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                          {row.totalBdMinutes}m
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-teal-50 border border-teal-200">
+                        <div className="text-[9px] font-sans text-teal-700 uppercase">Qual %</div>
+                        <div className={`font-bold ${OEE_METRIC_COLORS.quality.textClass}`}>
+                          {row.qualityPct}%
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[11px] text-slate-500 truncate">
+                        {row.remarks || "No remarks"}
+                      </span>
+                      {onOpenShiftEntry && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenShiftEntry({
+                              machineId: machineId,
+                              date: row.date,
+                              shift: row.shift as ShiftType,
+                              line: row.line,
+                              fromTab: "analytics",
+                            })
+                          }
+                          className="min-h-[38px] px-3 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <span>Edit</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
             {shiftLogHistory.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 italic">
                 No shift logs recorded for this machine in the selected period.
@@ -1333,7 +1473,8 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                 </tbody>
               </table>
             )}
-          </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -1350,7 +1491,52 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
               {machineQcDefects.reduce((s, d) => s + d.defectQty, 0)} pcs
             </span>
           </div>
-          <div className="overflow-x-auto">
+
+          <div className="md:hidden divide-y divide-slate-200">
+            {machineQcDefects.map((d) => (
+              <div key={`mob_qc_${d.id}`} className="p-3 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 truncate">
+                      {d.itemName}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      <span className="font-mono">{d.logDate}</span> · {d.shift}
+                    </div>
+                  </div>
+                  <span className="font-mono text-sm font-black text-rose-700 shrink-0">
+                    -{d.defectQty}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                      d.defectType === "scrap"
+                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                        : "bg-amber-50 text-amber-800 border-amber-200"
+                    }`}
+                  >
+                    {d.defectType === "scrap" ? "Rejected" : "Rework"}
+                  </span>
+                  {d.defectType === "rework" &&
+                    d.defectGroupId &&
+                    (sharedSetPeersByGroupId.get(d.defectGroupId)?.length || 0) >= 2 && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                        Shared Set · {sharedSetPeersByGroupId.get(d.defectGroupId)!.length} Ops
+                      </span>
+                    )}
+                  {d.operation && (
+                    <span className="text-slate-600 font-medium">{d.operation}</span>
+                  )}
+                  {d.defectReason && (
+                    <span className="text-slate-500">· {d.defectReason}</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
                 <tr>
