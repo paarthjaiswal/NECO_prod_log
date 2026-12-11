@@ -21,6 +21,7 @@ import {
   QcDefectAttribution,
 } from "@/types";
 import { calculateTotalBreakdown, isShiftRowEmpty, buildCanonicalItemKey } from "@/services/storageService";
+import { buildCanonicalItemLookup, resolveCanonicalItem } from "@/lib/itemKey";
 import { formatDisplayDate } from "@/lib/dateFormat";
 
 export interface EnrichedAnalyticsRow extends MachineShiftRow {
@@ -273,6 +274,8 @@ export interface ProductMatrixItem {
   categoryGroups: ProductCategoryGroup[];
   preQcProduction: number;
   finishedProduction: number; // Kept for backwards-compatibility aliased to preQcProduction
+  cumulativeMtdProd?: number;
+  cumulativeMtdRangeLabel?: string;
   dailyPreQcProduction: Record<string, number>;
   dailyFinishedProduction: Record<string, number>; // Kept for backwards-compatibility
   qcMetrics: ProductQcMetrics;
@@ -1302,10 +1305,26 @@ export function buildProductLineMachineMatrix(
   enrichedRows: EnrichedAnalyticsRow[],
   shiftItemTotals?: ShiftItemProductionRow[],
   machines?: MachineMaster[],
-  qcInspections?: QcBatchInspection[]
+  qcInspections?: QcBatchInspection[],
+  masterItems?: ItemMaster[],
+  mtdItemTotals?: ShiftItemProductionRow[],
+  mtdRangeLabel?: string
 ): ProductMatrixItem[] {
   const categoryLookup = buildMachineCategoryLookup(machines);
-  const productMap = new Map<string, EnrichedAnalyticsRow[]>();
+  const canonicalLookup = buildCanonicalItemLookup(masterItems, [
+    ...(shiftItemTotals || []),
+    ...(mtdItemTotals || []),
+  ]);
+
+  // 1. Bucket shift_logs rows strictly by canonicalKey
+  const productMap = new Map<
+    string,
+    {
+      displayName: string;
+      displayCode: string;
+      rows: EnrichedAnalyticsRow[];
+    }
+  >();
 
   for (const r of enrichedRows) {
     const rawName = (r.itemName ?? "").trim();
@@ -1315,22 +1334,121 @@ export function buildProductLineMachineMatrix(
     const rew = Number(r.rework) || 0;
     if (act <= 0 && rew <= 0) continue;
 
-    const key = (rawName.length > 0 ? rawName : rawId).toLowerCase();
+    const resolved = resolveCanonicalItem(
+      { itemId: rawId, itemName: rawName },
+      canonicalLookup
+    );
+    if (!resolved) continue;
 
-    const list = productMap.get(key) || [];
-    list.push(r);
-    productMap.set(key, list);
+    const existing = productMap.get(resolved.canonicalKey);
+    if (existing) {
+      existing.rows.push(r);
+      if (!existing.displayCode && resolved.displayCode) {
+        existing.displayCode = resolved.displayCode;
+      }
+    } else {
+      productMap.set(resolved.canonicalKey, {
+        displayName: resolved.displayName,
+        displayCode: resolved.displayCode,
+        rows: [r],
+      });
+    }
+  }
+
+  // 2. Pre-bucket selected-range shift_item_production by canonicalKey (zero duplicates)
+  const prodByKey = new Map<
+    string,
+    {
+      displayName: string;
+      displayCode: string;
+      rows: ShiftItemProductionRow[];
+      preQcProduction: number;
+      dailyPreQc: Record<string, number>;
+      lines: Set<string>;
+    }
+  >();
+
+  for (const p of shiftItemTotals || []) {
+    const resolved = resolveCanonicalItem(
+      {
+        itemId: p.itemId,
+        itemKey: p.itemKey,
+        itemCode: p.itemCode,
+        itemName: p.itemName,
+      },
+      canonicalLookup
+    );
+    if (!resolved) continue;
+
+    const qty = Number(p.totalProduction) || 0;
+    const lineName = (p.line || "Line 1").trim() || "Line 1";
+    const existing = prodByKey.get(resolved.canonicalKey);
+    if (existing) {
+      existing.rows.push(p);
+      existing.preQcProduction += qty;
+      existing.lines.add(lineName);
+      if (p.date) {
+        existing.dailyPreQc[p.date] = (existing.dailyPreQc[p.date] || 0) + qty;
+      }
+      if (!existing.displayCode && resolved.displayCode) {
+        existing.displayCode = resolved.displayCode;
+      }
+    } else {
+      const dailyPreQc: Record<string, number> = {};
+      if (p.date) dailyPreQc[p.date] = qty;
+      prodByKey.set(resolved.canonicalKey, {
+        displayName: resolved.displayName,
+        displayCode: resolved.displayCode,
+        rows: [p],
+        preQcProduction: qty,
+        dailyPreQc,
+        lines: new Set([lineName]),
+      });
+    }
+  }
+
+  // 3. Pre-bucket Month-To-Date production totals by canonicalKey
+  const mtdByKey = new Map<string, number>();
+  for (const m of mtdItemTotals || []) {
+    const resolved = resolveCanonicalItem(
+      {
+        itemId: m.itemId,
+        itemKey: m.itemKey,
+        itemCode: m.itemCode,
+        itemName: m.itemName,
+      },
+      canonicalLookup
+    );
+    if (!resolved) continue;
+    const qty = Number(m.totalProduction) || 0;
+    mtdByKey.set(
+      resolved.canonicalKey,
+      (mtdByKey.get(resolved.canonicalKey) || 0) + qty
+    );
+  }
+
+  // 4. Pre-bucket QC inspections by canonicalKey
+  const qcByKey = new Map<string, QcBatchInspection[]>();
+  for (const insp of qcInspections || []) {
+    const resolved = resolveCanonicalItem(
+      {
+        itemId: insp.itemId,
+        itemKey: insp.itemKey,
+        itemCode: insp.itemCode,
+        itemName: insp.itemName,
+      },
+      canonicalLookup
+    );
+    if (!resolved) continue;
+    const list = qcByKey.get(resolved.canonicalKey) || [];
+    list.push(insp);
+    qcByKey.set(resolved.canonicalKey, list);
   }
 
   const result: ProductMatrixItem[] = [];
 
-  for (const [key, rows] of productMap.entries()) {
-    const sample = rows[0];
-    const rawSampleName = (sample.itemName ?? "").trim();
-    const rawSampleId = (sample.itemId ?? "").trim();
-    const productName = rawSampleName.length > 0 ? rawSampleName : (rawSampleId.length > 0 ? rawSampleId : key);
-    const productCode = rawSampleId;
-    const lines = Array.from(new Set(rows.map((r) => r.line || "Line 1"))).sort();
+  for (const [key, bucket] of productMap.entries()) {
+    const { rows } = bucket;
     const overallMetrics = calculateOeeMetrics(rows);
 
     // Group by Line -> Machine -> Operation
@@ -1400,37 +1518,20 @@ export function buildProductLineMachineMatrix(
       return a.machineName.localeCompare(b.machineName);
     });
 
-    // Finished / Pre-QC production totals from shift_item_production
-    let preQcProduction = 0;
-    let hasLoggedProduction = false;
-    const dailyPreQc: Record<string, number> = {};
-    if (shiftItemTotals && shiftItemTotals.length > 0) {
-      for (const p of shiftItemTotals) {
-        const pKey = p.itemKey || buildCanonicalItemKey(p.itemCode, p.itemName);
-        const matches =
-          pKey === key ||
-          (p.itemCode && productCode && p.itemCode.trim().toLowerCase() === productCode.trim().toLowerCase()) ||
-          (p.itemName && productName && p.itemName.trim().toLowerCase() === productName.trim().toLowerCase());
-        if (matches) {
-          hasLoggedProduction = true;
-          const qty = Number(p.totalProduction) || 0;
-          preQcProduction += qty;
-          if (p.date) {
-            dailyPreQc[p.date] = (dailyPreQc[p.date] || 0) + qty;
-          }
-        }
-      }
+    const prodEntry = prodByKey.get(key);
+    const lineSet = new Set(rows.map((r) => r.line || "Line 1"));
+    if (prodEntry) {
+      prodEntry.lines.forEach((l) => lineSet.add(l));
     }
+    const lines = Array.from(lineSet).sort();
 
-    const matchingInspections = (qcInspections || []).filter((insp) => {
-      const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
-      return (
-        iKey === key ||
-        (insp.itemCode && productCode && insp.itemCode.trim().toLowerCase() === productCode.trim().toLowerCase()) ||
-        (insp.itemName && productName && insp.itemName.trim().toLowerCase() === productName.trim().toLowerCase())
-      );
-    });
+    const preQcProduction = prodEntry?.preQcProduction ?? 0;
+    const hasLoggedProduction = Boolean(prodEntry && prodEntry.rows.length > 0);
+    const dailyPreQc = prodEntry?.dailyPreQc ?? {};
+    const productName = bucket.displayName || prodEntry?.displayName || key;
+    const productCode = bucket.displayCode || prodEntry?.displayCode || "";
 
+    const matchingInspections = qcByKey.get(key) || [];
     const qcMetrics = resolveProductQcMetrics(
       preQcProduction,
       hasLoggedProduction,
@@ -1441,6 +1542,7 @@ export function buildProductLineMachineMatrix(
       rows,
       categoryLookup
     );
+    const cumulativeMtdProd = mtdByKey.get(key) ?? 0;
 
     result.push({
       productKey: key,
@@ -1453,58 +1555,47 @@ export function buildProductLineMachineMatrix(
       categoryGroups,
       preQcProduction,
       finishedProduction: preQcProduction,
+      cumulativeMtdProd,
+      cumulativeMtdRangeLabel: mtdRangeLabel || "",
       dailyPreQcProduction: dailyPreQc,
       dailyFinishedProduction: dailyPreQc,
       qcMetrics,
     });
   }
 
-  // Include any finished production items that had no machine operations logged
-  if (shiftItemTotals && shiftItemTotals.length > 0) {
-    const presentKeys = new Set(result.map((r) => r.productKey));
-    const extraMap = new Map<string, ShiftItemProductionRow[]>();
-    for (const p of shiftItemTotals) {
-      const k = p.itemKey || buildCanonicalItemKey(p.itemCode, p.itemName);
-      if (!k || presentKeys.has(k)) continue;
-      const list = extraMap.get(k) || [];
-      list.push(p);
-      extraMap.set(k, list);
-    }
-    for (const [k, pRows] of extraMap.entries()) {
-      const sample = pRows[0];
-      const preQcProduction = pRows.reduce((acc, r) => acc + (Number(r.totalProduction) || 0), 0);
-      const dailyPreQc: Record<string, number> = {};
-      for (const r of pRows) {
-        if (r.date) {
-          dailyPreQc[r.date] = (dailyPreQc[r.date] || 0) + (Number(r.totalProduction) || 0);
-        }
-      }
-      const lines = Array.from(new Set(pRows.map((r) => r.line || "Line 1"))).sort();
-      const matchingInspections = (qcInspections || []).filter((insp) => {
-        const iKey = (insp.itemKey || buildCanonicalItemKey(insp.itemCode, insp.itemName)).trim().toLowerCase();
-        return (
-          iKey === k ||
-          (insp.itemCode && sample.itemCode && insp.itemCode.trim().toLowerCase() === sample.itemCode.trim().toLowerCase()) ||
-          (insp.itemName && sample.itemName && insp.itemName.trim().toLowerCase() === sample.itemName.trim().toLowerCase())
-        );
-      });
-      const qcMetrics = resolveProductQcMetrics(preQcProduction, true, matchingInspections);
-      result.push({
-        productKey: k,
-        productName: sample.itemName || sample.itemCode || k,
-        productCode: sample.itemCode || "",
-        metrics: calculateOeeMetrics([]),
-        lines,
-        matrix: [],
-        operationGroups: [],
-        categoryGroups: [],
-        preQcProduction,
-        finishedProduction: preQcProduction,
-        dailyPreQcProduction: dailyPreQc,
-        dailyFinishedProduction: dailyPreQc,
-        qcMetrics,
-      });
-    }
+  // Include ONLY items that genuinely have totalProduction > 0 in shift_item_production
+  // and zero matching shift_logs rows anywhere in the filtered range
+  const presentKeys = new Set(result.map((r) => r.productKey));
+  for (const [k, prodEntry] of prodByKey.entries()) {
+    if (presentKeys.has(k)) continue;
+    if (prodEntry.preQcProduction <= 0) continue;
+
+    const lines = Array.from(prodEntry.lines).sort();
+    const matchingInspections = qcByKey.get(k) || [];
+    const qcMetrics = resolveProductQcMetrics(
+      prodEntry.preQcProduction,
+      true,
+      matchingInspections
+    );
+    const cumulativeMtdProd = mtdByKey.get(k) ?? 0;
+
+    result.push({
+      productKey: k,
+      productName: prodEntry.displayName || k,
+      productCode: prodEntry.displayCode || "",
+      metrics: calculateOeeMetrics([]),
+      lines,
+      matrix: [],
+      operationGroups: [],
+      categoryGroups: [],
+      preQcProduction: prodEntry.preQcProduction,
+      finishedProduction: prodEntry.preQcProduction,
+      cumulativeMtdProd,
+      cumulativeMtdRangeLabel: mtdRangeLabel || "",
+      dailyPreQcProduction: prodEntry.dailyPreQc,
+      dailyFinishedProduction: prodEntry.dailyPreQc,
+      qcMetrics,
+    });
   }
 
   // Sort products by Actual Output descending, fallback to Finished Production
@@ -1831,65 +1922,17 @@ function buildCanonicalItemResolver(
   masterItems?: ItemMaster[],
   shiftItemTotals?: ShiftItemProductionRow[]
 ): (r: EnrichedAnalyticsRow) => { key: string; code: string; name: string } | null {
-  const idToCanonical = new Map<string, { key: string; code: string; name: string }>();
-  const nameToCanonical = new Map<string, { key: string; code: string; name: string }>();
-  const codeToCanonical = new Map<string, { key: string; code: string; name: string }>();
-
-  if (masterItems && masterItems.length > 0) {
-    for (const it of masterItems) {
-      const code = (it.itemCode || "").trim();
-      const name = (it.itemName || "").trim();
-      const key = buildCanonicalItemKey(code, name);
-      if (!key) continue;
-      const meta = { key, code, name: name || code };
-      if (it.id) idToCanonical.set(it.id.trim().toLowerCase(), meta);
-      if (name) nameToCanonical.set(name.toLowerCase(), meta);
-      if (code) codeToCanonical.set(code.toLowerCase(), meta);
-    }
-  }
-
-  if (shiftItemTotals && shiftItemTotals.length > 0) {
-    for (const p of shiftItemTotals) {
-      const code = (p.itemCode || "").trim();
-      const name = (p.itemName || "").trim();
-      const key = (p.itemKey || buildCanonicalItemKey(code, name)).trim().toLowerCase();
-      if (!key) continue;
-      const meta = { key, code, name: name || code || key };
-      if (p.itemId && !idToCanonical.has(p.itemId.trim().toLowerCase())) {
-        idToCanonical.set(p.itemId.trim().toLowerCase(), meta);
-      }
-      if (name && !nameToCanonical.has(name.toLowerCase())) {
-        nameToCanonical.set(name.toLowerCase(), meta);
-      }
-      if (code && !codeToCanonical.has(code.toLowerCase())) {
-        codeToCanonical.set(code.toLowerCase(), meta);
-      }
-    }
-  }
-
+  const lookup = buildCanonicalItemLookup(masterItems, shiftItemTotals);
   return (r: EnrichedAnalyticsRow) => {
-    const rawName = (r.itemName || "").trim();
-    const rawId = (r.itemId || "").trim();
-    if (!rawName && !rawId) return null;
-
-    const byId = rawId ? idToCanonical.get(rawId.toLowerCase()) : undefined;
-    const byName = rawName ? nameToCanonical.get(rawName.toLowerCase()) : undefined;
-    const byCode = rawId ? codeToCanonical.get(rawId.toLowerCase()) : undefined;
-    const matched = byId || byName || byCode;
-    if (matched) {
-      return {
-        key: matched.key,
-        code: matched.code,
-        name: rawName || matched.name,
-      };
-    }
-    const fallbackKey =
-      buildCanonicalItemKey(undefined, rawName) || buildCanonicalItemKey(rawId, undefined);
-    if (!fallbackKey) return null;
+    const resolved = resolveCanonicalItem(
+      { itemId: r.itemId, itemName: r.itemName },
+      lookup
+    );
+    if (!resolved) return null;
     return {
-      key: fallbackKey,
-      code: "",
-      name: rawName || rawId,
+      key: resolved.canonicalKey,
+      code: resolved.displayCode,
+      name: resolved.displayName,
     };
   };
 }

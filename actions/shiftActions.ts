@@ -3416,6 +3416,7 @@ export async function getAnalyticsBundle(
 ): Promise<{
   logs: MachineShiftRow[];
   itemProduction: ShiftItemProductionRow[];
+  mtdItemProduction: ShiftItemProductionRow[];
   shiftLineIncharges: ShiftLineInchargeRecord[];
   qcInspections: QcBatchInspection[];
   qcAttributions: QcDefectAttribution[];
@@ -3424,22 +3425,34 @@ export async function getAnalyticsBundle(
     return {
       logs: [],
       itemProduction: [],
+      mtdItemProduction: [],
       shiftLineIncharges: [],
       qcInspections: [],
       qcAttributions: [],
     };
   }
 
-  const [logs, itemProduction, shiftLineIncharges, qcData] = await Promise.all([
+  const monthStartIso = `${toDate.slice(0, 7)}-01`;
+  const prodQueryStart = fromDate < monthStartIso ? fromDate : monthStartIso;
+
+  const [logs, allProdRows, shiftLineIncharges, qcData] = await Promise.all([
     getAnalyticsLogs(fromDate, toDate),
-    getAnalyticsItemProduction(fromDate, toDate),
+    getAnalyticsItemProduction(prodQueryStart, toDate),
     getAnalyticsShiftLineIncharges(fromDate, toDate),
     getAnalyticsQcData(fromDate, toDate),
   ]);
 
+  const itemProduction = allProdRows.filter(
+    (r) => r.date >= fromDate && r.date <= toDate
+  );
+  const mtdItemProduction = allProdRows.filter(
+    (r) => r.date >= monthStartIso && r.date <= toDate
+  );
+
   return {
     logs,
     itemProduction,
+    mtdItemProduction,
     shiftLineIncharges,
     qcInspections: qcData.inspections,
     qcAttributions: qcData.attributions,

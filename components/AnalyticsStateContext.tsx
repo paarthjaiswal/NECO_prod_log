@@ -111,6 +111,7 @@ export interface AnalyticsStateContextValue {
   setCustomToInput: React.Dispatch<React.SetStateAction<string>>;
   historicalLogs: MachineShiftRow[];
   historicalItemProduction: ShiftItemProductionRow[];
+  mtdItemProduction: ShiftItemProductionRow[];
   historicalIncharges: ShiftLineInchargeRecord[];
   qcInspections: QcBatchInspection[];
   qcAttributions: QcDefectAttribution[];
@@ -202,6 +203,9 @@ export function AnalyticsStateProvider({
 
   const [historicalLogs, setHistoricalLogs] = useState<MachineShiftRow[]>([]);
   const [historicalItemProduction, setHistoricalItemProduction] = useState<
+    ShiftItemProductionRow[]
+  >([]);
+  const [mtdItemProduction, setMtdItemProduction] = useState<
     ShiftItemProductionRow[]
   >([]);
   const [historicalIncharges, setHistoricalIncharges] = useState<
@@ -418,6 +422,7 @@ export function AnalyticsStateProvider({
               }
               setHistoricalLogs(bundle.logs || []);
               setHistoricalItemProduction(bundle.itemProduction || []);
+              setMtdItemProduction(bundle.mtdItemProduction || []);
               setHistoricalIncharges(bundle.shiftLineIncharges || []);
               setQcInspections(bundle.qcInspections || []);
               setQcAttributions(bundle.qcAttributions || []);
@@ -705,6 +710,7 @@ export function AnalyticsStateProvider({
     setCustomToInput,
     historicalLogs,
     historicalItemProduction,
+    mtdItemProduction,
     historicalIncharges,
     qcInspections,
     qcAttributions,

@@ -26,6 +26,11 @@ import {
   OpenMachineParams,
 } from "@/types";
 import { buildCanonicalItemKey } from "@/services/storageService";
+import {
+  buildCanonicalItemLookup,
+  normalizeItemText,
+  resolveCanonicalItem,
+} from "@/lib/itemKey";
 import { formatDisplayDate, formatDisplayDateRange, formatDisplayDateWithWeekday } from "@/lib/dateFormat";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { Spinner, triggerRouteProgressStart } from "@/components/LoadingIndicators";
@@ -193,6 +198,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     customToInput,
     setCustomToInput,
     historicalItemProduction,
+    mtdItemProduction,
     historicalIncharges,
     qcInspections,
     qcAttributions,
@@ -229,40 +235,24 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     setExpandedShiftKeys,
   } = useAnalyticsState();
 
-  const itemMetaLookup = useMemo(() => {
-    const idMap = new Map<string, { key: string; code: string; name: string }>();
-    const nameMap = new Map<string, { key: string; code: string; name: string }>();
-    const codeMap = new Map<string, { key: string; code: string; name: string }>();
+  const canonicalItemLookup = useMemo(
+    () =>
+      buildCanonicalItemLookup(masterData?.items, [
+        ...historicalItemProduction,
+        ...mtdItemProduction,
+      ]),
+    [masterData?.items, historicalItemProduction, mtdItemProduction]
+  );
 
-    for (const it of masterData?.items || []) {
-      const code = (it.itemCode || "").trim();
-      const name = (it.itemName || "").trim();
-      const key = buildCanonicalItemKey(code, name);
-      if (!key) continue;
-      const meta = { key, code, name: name || code };
-      if (it.id) idMap.set(it.id.trim().toLowerCase(), meta);
-      if (name) nameMap.set(name.toLowerCase(), meta);
-      if (code) codeMap.set(code.toLowerCase(), meta);
-    }
-    for (const p of historicalItemProduction) {
-      const code = (p.itemCode || "").trim();
-      const name = (p.itemName || "").trim();
-      const key = (p.itemKey || buildCanonicalItemKey(code, name)).trim().toLowerCase();
-      if (!key) continue;
-      const meta = { key, code, name: name || code || key };
-      if (p.itemId && !idMap.has(p.itemId.trim().toLowerCase())) {
-        idMap.set(p.itemId.trim().toLowerCase(), meta);
-      }
-      if (name && !nameMap.has(name.toLowerCase())) {
-        nameMap.set(name.toLowerCase(), meta);
-      }
-      if (code && !codeMap.has(code.toLowerCase())) {
-        codeMap.set(code.toLowerCase(), meta);
-      }
-    }
-
-    return { idMap, nameMap, codeMap };
-  }, [masterData?.items, historicalItemProduction]);
+  const resolveRowCanonical = useCallback(
+    (input: {
+      itemId?: string | null;
+      itemKey?: string | null;
+      itemCode?: string | null;
+      itemName?: string | null;
+    }) => resolveCanonicalItem(input, canonicalItemLookup),
+    [canonicalItemLookup]
+  );
 
   const resolveRowItemKey = useCallback(
     (
@@ -271,19 +261,15 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       itemId?: string | null,
       explicitKey?: string | null
     ) => {
-      const explicit = (explicitKey || "").trim().toLowerCase();
-      if (explicit) return explicit;
-      const nCode = (itemCode || "").trim().toLowerCase();
-      const nId = (itemId || "").trim().toLowerCase();
-      const nName = (itemName || "").trim().toLowerCase();
-      const matched =
-        (nCode && itemMetaLookup.codeMap.get(nCode)) ||
-        (nId && (itemMetaLookup.idMap.get(nId) || itemMetaLookup.codeMap.get(nId))) ||
-        (nName && itemMetaLookup.nameMap.get(nName));
-      if (matched) return matched.key;
-      return buildCanonicalItemKey(itemCode, itemName) || buildCanonicalItemKey(itemId, undefined);
+      const resolved = resolveRowCanonical({
+        itemId,
+        itemKey: explicitKey,
+        itemCode,
+        itemName,
+      });
+      return resolved ? resolved.canonicalKey : "";
     },
-    [itemMetaLookup]
+    [resolveRowCanonical]
   );
 
   const activeTab: TabType =
@@ -356,13 +342,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     }
     if (masterData?.items) {
       for (const it of masterData.items) {
-        const key = resolveRowItemKey(it.itemName, it.itemCode, it.id);
-        if (!key) continue;
-        if (!itemMap.has(key)) {
-          itemMap.set(key, {
-            itemKey: key,
-            itemName: (it.itemName || it.itemCode || key).trim(),
-            itemCode: (it.itemCode || "").trim() || undefined,
+        const resolved = resolveRowCanonical({
+          itemId: it.id,
+          itemCode: it.itemCode,
+          itemName: it.itemName,
+        });
+        if (!resolved) continue;
+        if (!itemMap.has(resolved.canonicalKey)) {
+          itemMap.set(resolved.canonicalKey, {
+            itemKey: resolved.canonicalKey,
+            itemName: resolved.displayName,
+            itemCode: resolved.displayCode || undefined,
             hasData: false,
             runsCount: 0,
           });
@@ -384,17 +374,23 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         });
       }
 
-      const iKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
-      if (iKey) {
-        const existing = itemMap.get(iKey);
+      const resolved = resolveRowCanonical({
+        itemId: r.itemId,
+        itemName: r.itemName,
+      });
+      if (resolved) {
+        const existing = itemMap.get(resolved.canonicalKey);
         if (existing) {
           existing.hasData = true;
           existing.runsCount = (existing.runsCount || 0) + 1;
-          if (!existing.itemName && r.itemName) existing.itemName = r.itemName.trim();
+          if (!existing.itemCode && resolved.displayCode) {
+            existing.itemCode = resolved.displayCode;
+          }
         } else {
-          itemMap.set(iKey, {
-            itemKey: iKey,
-            itemName: (r.itemName || r.itemId || iKey).trim(),
+          itemMap.set(resolved.canonicalKey, {
+            itemKey: resolved.canonicalKey,
+            itemName: resolved.displayName,
+            itemCode: resolved.displayCode || undefined,
             hasData: true,
             runsCount: 1,
           });
@@ -406,24 +402,24 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       if (itemProd.line?.trim()) lineSet.add(itemProd.line.trim());
       if (itemProd.shift?.trim()) shiftSet.add(itemProd.shift.trim());
 
-      const iKey = resolveRowItemKey(
-        itemProd.itemName,
-        itemProd.itemCode,
-        itemProd.itemId,
-        itemProd.itemKey
-      );
-      if (iKey) {
-        const existing = itemMap.get(iKey);
+      const resolved = resolveRowCanonical({
+        itemId: itemProd.itemId,
+        itemKey: itemProd.itemKey,
+        itemCode: itemProd.itemCode,
+        itemName: itemProd.itemName,
+      });
+      if (resolved) {
+        const existing = itemMap.get(resolved.canonicalKey);
         if (existing) {
           existing.hasData = true;
-          if (!existing.itemCode && itemProd.itemCode) {
-            existing.itemCode = itemProd.itemCode.trim();
+          if (!existing.itemCode && resolved.displayCode) {
+            existing.itemCode = resolved.displayCode;
           }
         } else {
-          itemMap.set(iKey, {
-            itemKey: iKey,
-            itemName: (itemProd.itemName || itemProd.itemCode || iKey).trim(),
-            itemCode: (itemProd.itemCode || "").trim() || undefined,
+          itemMap.set(resolved.canonicalKey, {
+            itemKey: resolved.canonicalKey,
+            itemName: resolved.displayName,
+            itemCode: resolved.displayCode || undefined,
             hasData: true,
             runsCount: 0,
           });
@@ -445,7 +441,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     });
 
     return { lines, shifts, items, machines };
-  }, [enrichedAllRows, historicalItemProduction, masterData, resolveRowItemKey]);
+  }, [enrichedAllRows, historicalItemProduction, masterData, resolveRowCanonical]);
 
   const itemLabelByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -467,7 +463,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     () => ({
       lines: new Set(selectedLines.map((l) => l.trim().toLowerCase())),
       shifts: new Set(selectedShifts.map((s) => s.trim().toLowerCase())),
-      itemKeys: new Set(selectedItemKeys.map((k) => k.trim().toLowerCase())),
+      itemKeys: new Set(selectedItemKeys.map((k) => normalizeItemText(k))),
       machineIds: new Set(selectedMachineIds.map((m) => m.trim())),
     }),
     [selectedLines, selectedShifts, selectedItemKeys, selectedMachineIds]
@@ -526,6 +522,36 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     });
   }, [historicalItemProduction, activeFilterSets, machineFilteredItemKeys, resolveRowItemKey]);
 
+  // Filtered Month-To-Date Pre-QC production reflecting active filters
+  const filteredMtdItemTotals = useMemo(() => {
+    const { lines, shifts, itemKeys } = activeFilterSets;
+    return mtdItemProduction.filter((r) => {
+      if (lines.size > 0 && !lines.has((r.line || "").trim().toLowerCase())) {
+        return false;
+      }
+      if (shifts.size > 0 && !shifts.has((r.shift || "").trim().toLowerCase())) {
+        return false;
+      }
+      const rKey = resolveRowItemKey(r.itemName, r.itemCode, r.itemId, r.itemKey);
+      if (itemKeys.size > 0 && !itemKeys.has(rKey)) {
+        return false;
+      }
+      if (machineFilteredItemKeys && !machineFilteredItemKeys.has(rKey)) {
+        return false;
+      }
+      return true;
+    });
+  }, [mtdItemProduction, activeFilterSets, machineFilteredItemKeys, resolveRowItemKey]);
+
+  const monthStartIso = useMemo(
+    () => (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? `${toDate.slice(0, 7)}-01` : ""),
+    [toDate]
+  );
+  const mtdRangeLabel = useMemo(
+    () => (monthStartIso && toDate ? formatDisplayDateRange(monthStartIso, toDate) : ""),
+    [monthStartIso, toDate]
+  );
+
   const inspectionIdsForMachines = useMemo(() => {
     const ids = new Set<string>();
     if (activeFilterSets.machineIds.size === 0) return ids;
@@ -581,9 +607,20 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       filteredRows,
       filteredShiftItemTotals,
       masterData?.machines,
-      filteredQcInspections
+      filteredQcInspections,
+      masterData?.items,
+      filteredMtdItemTotals,
+      mtdRangeLabel
     );
-  }, [filteredRows, filteredShiftItemTotals, masterData?.machines, filteredQcInspections]);
+  }, [
+    filteredRows,
+    filteredShiftItemTotals,
+    masterData?.machines,
+    filteredQcInspections,
+    masterData?.items,
+    filteredMtdItemTotals,
+    mtdRangeLabel,
+  ]);
 
   // Tab 2: Line Rollups
   const lineRollups = useMemo(() => {
@@ -825,11 +862,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   useEffect(() => {
     if (selectedItemKeys.length === 1) {
-      setDsItemKey(selectedItemKeys[0]);
+      const label = itemLabelByKey.get(selectedItemKeys[0]) || selectedItemKeys[0];
+      const resolved = dsItemResolver(null, label, null);
+      setDsItemKey(resolved ? resolved.key : selectedItemKeys[0].toLowerCase());
     } else {
       setDsItemKey("all");
     }
-  }, [selectedItemKeys]);
+  }, [selectedItemKeys, itemLabelByKey, dsItemResolver]);
 
   useEffect(() => {
     setDsMachineId(selectedMachineIds.length === 1 ? selectedMachineIds[0] : "all");
@@ -1108,6 +1147,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         periodGranularity,
         masterData,
         shiftItemTotals: filteredShiftItemTotals,
+        mtdItemTotals: filteredMtdItemTotals,
+        mtdRangeLabel,
         qcInspections: filteredQcInspections,
       });
       notifySuccess(
@@ -1126,6 +1167,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     periodGranularity,
     masterData,
     filteredShiftItemTotals,
+    filteredMtdItemTotals,
+    mtdRangeLabel,
     filteredQcInspections,
     fromDate,
     toDate,
@@ -1139,7 +1182,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       try {
         const itemRows = filteredRows.filter((r) => {
           const rKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
-          return rKey === prod.productKey.toLowerCase();
+          return rKey === prod.productKey;
         });
 
         if (itemRows.length === 0) {
@@ -1211,6 +1254,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           periodGranularity,
           masterData,
           shiftItemTotals: filteredShiftItemTotals,
+          mtdItemTotals: filteredMtdItemTotals,
+          mtdRangeLabel,
+          qcInspections: filteredQcInspections,
           machineGroupBy,
           groupedMachines: groupedMachineMatrix,
           machineMatrixView,
@@ -1248,6 +1294,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       periodGranularity,
       masterData,
       filteredShiftItemTotals,
+      filteredMtdItemTotals,
+      mtdRangeLabel,
+      filteredQcInspections,
       machineGroupBy,
       groupedMachineMatrix,
       machineMatrixView,
@@ -1700,18 +1749,36 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         </div>
 
                         {/* Product KPI Mini Bar */}
-                        <div className="flex items-center gap-3 text-xs">
+                        <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap text-xs">
                           <div className="text-right px-2.5 py-1 bg-emerald-50 rounded border border-emerald-200">
                             <span className="text-[10px] text-emerald-700 font-bold uppercase block tracking-wider">
                               Total Prod (Pre-QC)
                             </span>
-                            <span className="font-mono font-extrabold text-emerald-800 text-xs">
+                            <span className="font-mono font-extrabold text-emerald-800 text-xs tabular-nums">
                               {(prod.preQcProduction ?? prod.finishedProduction ?? 0).toLocaleString()} pcs
                             </span>
                             <span className={`text-[9px] block font-medium ${prod.qcMetrics.isQcAssumed ? "text-emerald-600" : OEE_METRIC_COLORS.quality.textClass}`}>
                               {prod.qcMetrics.isQcAssumed
                                 ? "Post-QC: Pending (100%)"
                                 : `Batch QC: ${prod.qcMetrics.qcPassPct}% (${prod.qcMetrics.qcPassed}/${prod.qcMetrics.inspectedQty ?? prod.preQcProduction})`}
+                            </span>
+                          </div>
+                          <div
+                            className="text-right px-2.5 py-1 bg-slate-100 rounded border border-slate-200"
+                            title={
+                              mtdRangeLabel
+                                ? `Cumulative Pre-QC production from ${mtdRangeLabel}`
+                                : `Cumulative Pre-QC production till ${formatDisplayDate(toDate)}`
+                            }
+                          >
+                            <span className="text-[10px] text-slate-600 font-bold uppercase block tracking-wider">
+                              Cum. Prod (MTD)
+                            </span>
+                            <span className="font-mono font-extrabold text-slate-900 text-xs tabular-nums">
+                              {(prod.cumulativeMtdProd ?? 0).toLocaleString()} pcs
+                            </span>
+                            <span className="text-[9px] block font-medium text-slate-500">
+                              Till {formatDisplayDate(toDate)}
                             </span>
                           </div>
                           <div className="text-right">

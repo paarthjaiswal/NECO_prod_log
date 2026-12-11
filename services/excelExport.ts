@@ -2474,6 +2474,12 @@ export async function exportItemTraceabilityExcel(params: ExportItemTraceability
     { label: "Quality %", value: `${overallMetrics.qualityPct}%` },
     { label: "Total Prod (Pre-QC)", value: `${(product.preQcProduction ?? product.finishedProduction ?? 0).toLocaleString()} pcs` },
     {
+      label: product.cumulativeMtdRangeLabel
+        ? `Cum. Prod (MTD: ${product.cumulativeMtdRangeLabel})`
+        : "Cum. Prod (MTD)",
+      value: `${(product.cumulativeMtdProd ?? 0).toLocaleString()} pcs`,
+    },
+    {
       label: "Quality Inspection",
       value: product.qcMetrics?.isQcAssumed
         ? `${overallMetrics.qualityPct}% (Pending QC)`
@@ -2885,12 +2891,23 @@ export interface ExportFilteredAnalyticsParams {
   periodGranularity?: "day" | "week";
   masterData?: MasterDataState;
   shiftItemTotals?: ShiftItemProductionRow[];
+  mtdItemTotals?: ShiftItemProductionRow[];
+  mtdRangeLabel?: string;
   qcInspections?: QcBatchInspection[];
 }
 
 export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsParams): Promise<void> {
   const XLSX = await loadXlsx();
-  const { filteredRows, activeFilters, periodGranularity = "day", masterData, shiftItemTotals, qcInspections = [] } = params;
+  const {
+    filteredRows,
+    activeFilters,
+    periodGranularity = "day",
+    masterData,
+    shiftItemTotals,
+    mtdItemTotals,
+    mtdRangeLabel,
+    qcInspections = [],
+  } = params;
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
 
@@ -3106,8 +3123,14 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     filteredRows,
     shiftItemTotals,
     masterData?.machines,
-    qcInspections
+    qcInspections,
+    masterData?.items,
+    mtdItemTotals,
+    mtdRangeLabel
   );
+  const mtdHeaderLabel = mtdRangeLabel
+    ? `Cum. Prod (MTD: ${mtdRangeLabel})`
+    : "Cum. Prod (MTD)";
   const pHeaders = [
     "Product Name",
     "Product Code",
@@ -3117,6 +3140,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
+    mtdHeaderLabel,
     "Batch QC Pass %",
     "Plan %",
     "Downtime (m)",
@@ -3134,6 +3158,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     p.metrics.totalActual,
     p.metrics.goodOutput,
     p.preQcProduction ?? p.finishedProduction ?? 0,
+    p.cumulativeMtdProd ?? 0,
     p.qcMetrics?.isQcAssumed
       ? "Pending QC (100%)"
       : `${p.qcMetrics.qcPassPct}%`,
@@ -3153,6 +3178,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
     products.reduce((acc, p) => acc + (p.preQcProduction ?? p.finishedProduction ?? 0), 0),
+    products.reduce((acc, p) => acc + (p.cumulativeMtdProd ?? 0), 0),
     "100.00%",
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
@@ -3540,6 +3566,9 @@ export interface ExportActiveAnalyticsTabParams {
   periodGranularity?: "day" | "week";
   masterData?: MasterDataState;
   shiftItemTotals?: ShiftItemProductionRow[];
+  mtdItemTotals?: ShiftItemProductionRow[];
+  mtdRangeLabel?: string;
+  qcInspections?: QcBatchInspection[];
   machineGroupBy?: MachineGroupByMode;
   groupedMachines?: MachineMatrixGroup[];
   machineMatrixView?: "oee" | "dt";
@@ -3554,6 +3583,9 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
     periodGranularity = "day",
     masterData,
     shiftItemTotals,
+    mtdItemTotals,
+    mtdRangeLabel,
+    qcInspections,
     machineGroupBy = "none",
     groupedMachines,
     machineMatrixView = "oee",
@@ -3574,9 +3606,14 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
   if (tab === "product") {
     tabSheetTitle = "Product Matrix";
     tabSectionTitle = "PRODUCT TRACEABILITY & SPLIT RUNS MATRIX";
+    const mtdColHeader = mtdRangeLabel
+      ? `Cum. Prod (MTD: ${mtdRangeLabel})`
+      : "Cum. Prod (MTD)";
     tabHeaders = [
       "Product Name",
       "Product Code",
+      "Total Prod (Pre-QC)",
+      mtdColHeader,
       "Line",
       "Machine",
       "Temp?",
@@ -3598,6 +3635,7 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       "MISC.",
       "Total BD (m)",
       "Avail %",
+      "Prod %",
       "Qual %",
       "OEE %",
     ];
@@ -3605,13 +3643,54 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
     const products = buildProductLineMachineMatrix(
       filteredRows,
       shiftItemTotals,
-      masterData?.machines
+      masterData?.machines,
+      qcInspections,
+      masterData?.items,
+      mtdItemTotals,
+      mtdRangeLabel
     );
     for (const p of products) {
+      const pPreQc = p.preQcProduction ?? p.finishedProduction ?? 0;
+      const pMtd = p.cumulativeMtdProd ?? 0;
+      if (p.matrix.length === 0) {
+        tabRows.push([
+          p.productName,
+          p.productCode || "—",
+          pPreQc,
+          pMtd,
+          p.lines.join(", ") || "—",
+          "—",
+          "—",
+          "—",
+          "—",
+          0,
+          0,
+          0,
+          0,
+          "0%",
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          "100%",
+          "—",
+          "100%",
+          "0%",
+        ]);
+        continue;
+      }
       for (const m of p.matrix) {
         tabRows.push([
           p.productName,
           p.productCode || "—",
+          pPreQc,
+          pMtd,
           m.line,
           m.machineName,
           m.isTempMachine ? "TEMP" : "Perm",
@@ -3633,7 +3712,6 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
           m.metrics.breakdownTotals.miscellaneous,
           m.breakdownMinutes,
           `${m.metrics.availabilityPct}%`,
-          `${m.metrics.availabilityPct}%`,
           formatProdExcel(m.metrics.productivityPctDisplay),
           `${m.metrics.qualityPct}%`,
           `${m.metrics.oeePct}%`,
@@ -3644,6 +3722,8 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
     tabTotals = [
       "TOTALS / OVERALL",
       "-",
+      products.reduce((acc, p) => acc + (p.preQcProduction ?? p.finishedProduction ?? 0), 0),
+      products.reduce((acc, p) => acc + (p.cumulativeMtdProd ?? 0), 0),
       "-",
       `${filteredRows.length} runs`,
       "-",
