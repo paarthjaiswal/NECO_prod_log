@@ -66,6 +66,10 @@ import {
   isMergedSplitGroup,
 } from "@/lib/splitAllocation";
 import { formatDisplayDate, formatDisplayDateRange } from "@/lib/dateFormat";
+import {
+  YesterdayLineGroup,
+  formatDtPillsSummaryText,
+} from "@/lib/yesterdayDt";
 
 // ============================================================================
 // STYLING PALETTE & CONSTANTS (Lightweight Executive Design)
@@ -5632,4 +5636,386 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
 
   XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(`Item Run Sheet ${data.monthKey}`, new Set()));
   XLSX.writeFile(wb, `Item_Run_Sheet_${sanitizeFileName(data.monthKey)}.xlsx`);
+}
+
+export interface ExportYesterdayReportParams {
+  date: string;
+  lineGroups: YesterdayLineGroup[];
+  overallMetrics: OeeMetrics;
+  activeLineFilter?: string;
+}
+
+export async function exportYesterdayReportExcel(
+  params: ExportYesterdayReportParams
+): Promise<void> {
+  const { date, lineGroups, overallMetrics, activeLineFilter } = params;
+  const XLSX = await loadXlsx();
+  const wb = XLSX.utils.book_new();
+  const ws: XLSXTypes.WorkSheet = {};
+  const merges: XLSXTypes.Range[] = [];
+  const rowHeights: Array<{ hpt: number }> = [];
+
+  const displayDate = formatDisplayDate(date);
+  const fileDateTag = displayDate.replace(/\//g, "-");
+  const headers = [
+    "Line",
+    "Machine / Shift",
+    "Runs",
+    "Target (Std)",
+    "Actual Output",
+    "Good Output",
+    "Downtime (m)",
+    "DT Breakdown",
+    "Avail %",
+    "Prod %",
+    "Qual %",
+    "Machine OEE %",
+  ];
+  const totalCols = headers.length;
+  let r = 0;
+
+  // 1. Banner
+  merges.push({ s: { r, c: 0 }, e: { r, c: totalCols - 1 } });
+  rowHeights.push({ hpt: 28 });
+  for (let c = 0; c < totalCols; c++) {
+    ws[XLSX.utils.encode_cell({ r, c })] = {
+      v:
+        c === 0
+          ? `LAST WORKING DAY PERFORMANCE REPORT — ${displayDate}${
+              activeLineFilter && activeLineFilter !== "ALL"
+                ? ` (${activeLineFilter})`
+                : ""
+            }`
+          : "",
+      t: "s",
+      s: {
+        fill: { fgColor: { rgb: EXCEL_PALETTE.navySlate } },
+        font: {
+          name: "Calibri",
+          sz: 13,
+          bold: true,
+          color: { rgb: EXCEL_PALETTE.white },
+        },
+        alignment: { vertical: "center", horizontal: "left" },
+      },
+    };
+  }
+  r++;
+
+  // 2. KPI Strip
+  const totalMachines = lineGroups.reduce((s, g) => s + g.machines.length, 0);
+  const planPct =
+    overallMetrics.totalStd > 0
+      ? round2((overallMetrics.totalActual / overallMetrics.totalStd) * 100)
+      : 0;
+  const kpiPairs: Array<[string, string | number]> = [
+    ["Report Date", displayDate],
+    ["Plan Achieved", `${planPct.toFixed(1)}%`],
+    ["Overall OEE", `${overallMetrics.oeePct}%`],
+    ["Availability", `${overallMetrics.availabilityPct}%`],
+    [
+      "Productivity",
+      overallMetrics.productivityPctDisplay !== null
+        ? `${overallMetrics.productivityPctDisplay}%`
+        : "—",
+    ],
+    ["Quality", `${overallMetrics.qualityPct}%`],
+  ];
+  rowHeights.push({ hpt: 20 });
+  kpiPairs.forEach(([label, val], idx) => {
+    const labelCol = idx * 2;
+    const valCol = idx * 2 + 1;
+    ws[XLSX.utils.encode_cell({ r, c: labelCol })] = {
+      v: label,
+      t: "s",
+      s: {
+        fill: { fgColor: { rgb: EXCEL_PALETTE.softBg } },
+        font: {
+          name: "Calibri",
+          sz: 9,
+          bold: true,
+          color: { rgb: EXCEL_PALETTE.mutedSlate },
+        },
+        border: {
+          top: thinBorder(EXCEL_PALETTE.gridBorder),
+          bottom: thinBorder(EXCEL_PALETTE.gridBorder),
+          left: thinBorder(EXCEL_PALETTE.gridBorder),
+          right: thinBorder(EXCEL_PALETTE.gridBorder),
+        },
+      },
+    };
+    ws[XLSX.utils.encode_cell({ r, c: valCol })] = {
+      v: val,
+      t: "s",
+      s: {
+        fill: { fgColor: { rgb: EXCEL_PALETTE.white } },
+        font: {
+          name: "Calibri",
+          sz: 10,
+          bold: true,
+          color: { rgb: EXCEL_PALETTE.darkSlate },
+        },
+        border: {
+          top: thinBorder(EXCEL_PALETTE.gridBorder),
+          bottom: thinBorder(EXCEL_PALETTE.gridBorder),
+          left: thinBorder(EXCEL_PALETTE.gridBorder),
+          right: thinBorder(EXCEL_PALETTE.gridBorder),
+        },
+      },
+    };
+  });
+  r++;
+
+  // Spacer
+  rowHeights.push({ hpt: 8 });
+  r++;
+
+  // 3. Headers
+  const headerRow = r;
+  rowHeights.push({ hpt: 22 });
+  headers.forEach((h, c) => {
+    const { fillRgb, fontRgb } = getHeaderStyleColors(h);
+    ws[XLSX.utils.encode_cell({ r, c })] = {
+      v: h,
+      t: "s",
+      s: {
+        fill: { fgColor: { rgb: fillRgb } },
+        font: { name: "Calibri", sz: 10, bold: true, color: { rgb: fontRgb } },
+        alignment: {
+          vertical: "center",
+          horizontal: c <= 1 || c === 7 ? "left" : c === 2 ? "center" : "right",
+        },
+        border: {
+          top: mediumBorder(EXCEL_PALETTE.navySlate),
+          bottom: mediumBorder(EXCEL_PALETTE.navySlate),
+          left: thinBorder(EXCEL_PALETTE.gridBorder),
+          right: thinBorder(EXCEL_PALETTE.gridBorder),
+        },
+      },
+    };
+  });
+  r++;
+
+  const writeMetricsRow = (
+    cells: Array<string | number>,
+    opts: {
+      rowType: "line" | "machine" | "shift" | "total";
+      oeePct: number;
+    }
+  ) => {
+    rowHeights.push({ hpt: opts.rowType === "shift" ? 18 : 20 });
+    const baseBg =
+      opts.rowType === "line"
+        ? EXCEL_PALETTE.dividerBorder
+        : opts.rowType === "total"
+          ? EXCEL_PALETTE.dividerBorder
+          : opts.rowType === "shift"
+            ? EXCEL_PALETTE.softBg
+            : EXCEL_PALETTE.white;
+    const isBold = opts.rowType !== "shift";
+    const oeeFill =
+      opts.oeePct >= 85
+        ? EXCEL_PALETTE.oeeGreenBg
+        : opts.oeePct >= 65
+          ? EXCEL_PALETTE.oeeYellowBg
+          : EXCEL_PALETTE.oeeRedBg;
+    const oeeText =
+      opts.oeePct >= 85
+        ? EXCEL_PALETTE.oeeGreenText
+        : opts.oeePct >= 65
+          ? EXCEL_PALETTE.oeeYellowText
+          : EXCEL_PALETTE.oeeRedText;
+
+    cells.forEach((val, c) => {
+      let cellFill = baseBg;
+      let cellFontColor = EXCEL_PALETTE.darkSlate;
+      if (c === 8) {
+        cellFill = OEE_METRIC_COLORS.availability.excelFillHex;
+        cellFontColor = OEE_METRIC_COLORS.availability.excelTextHex;
+      } else if (c === 9) {
+        cellFill = OEE_METRIC_COLORS.productivity.excelFillHex;
+        cellFontColor = OEE_METRIC_COLORS.productivity.excelTextHex;
+      } else if (c === 10) {
+        cellFill = OEE_METRIC_COLORS.quality.excelFillHex;
+        cellFontColor = OEE_METRIC_COLORS.quality.excelTextHex;
+      } else if (c === 11) {
+        cellFill = oeeFill;
+        cellFontColor = oeeText;
+      }
+
+      ws[XLSX.utils.encode_cell({ r, c })] = {
+        v: val,
+        t: typeof val === "number" ? "n" : "s",
+        s: {
+          fill: { fgColor: { rgb: cellFill } },
+          font: {
+            name: "Calibri",
+            sz: opts.rowType === "shift" ? 9 : 10,
+            bold: isBold || c === 11,
+            color: { rgb: cellFontColor },
+          },
+          alignment: {
+            vertical: "center",
+            horizontal:
+              c <= 1 || c === 7 ? "left" : c === 2 ? "center" : "right",
+            wrapText: c === 7,
+          },
+          numFmt:
+            typeof val === "number"
+              ? c >= 2 && c <= 6
+                ? "#,##0"
+                : undefined
+              : undefined,
+          border: {
+            top:
+              opts.rowType === "line" || opts.rowType === "total"
+                ? mediumBorder(EXCEL_PALETTE.navySlate)
+                : thinBorder(EXCEL_PALETTE.gridBorder),
+            bottom:
+              opts.rowType === "total"
+                ? mediumBorder(EXCEL_PALETTE.navySlate)
+                : thinBorder(EXCEL_PALETTE.gridBorder),
+            left: thinBorder(EXCEL_PALETTE.gridBorder),
+            right: thinBorder(EXCEL_PALETTE.gridBorder),
+          },
+        },
+      };
+    });
+    r++;
+  };
+
+  for (const grp of lineGroups) {
+    // Line summary row
+    const lineRuns = grp.machines.reduce((s, m) => s + m.runsCount, 0);
+    writeMetricsRow(
+      [
+        grp.line,
+        `${grp.line} Summary (${grp.machines.length} Machines)`,
+        lineRuns,
+        Math.round(grp.metrics.totalStd),
+        grp.metrics.totalActual,
+        grp.metrics.goodOutput,
+        grp.metrics.downtimeMinutes,
+        formatDtPillsSummaryText(grp.dtPills),
+        `${grp.metrics.availabilityPct}%`,
+        grp.metrics.productivityPctDisplay !== null
+          ? `${grp.metrics.productivityPctDisplay}%`
+          : "—",
+        `${grp.metrics.qualityPct}%`,
+        `${grp.metrics.oeePct}%`,
+      ],
+      { rowType: "line", oeePct: grp.metrics.oeePct }
+    );
+
+    for (const m of grp.machines) {
+      writeMetricsRow(
+        [
+          m.line,
+          `${m.machineName}${m.isTempMachine ? " [TEMP]" : ""}`,
+          m.runsCount,
+          Math.round(m.metrics.totalStd),
+          m.metrics.totalActual,
+          m.metrics.goodOutput,
+          m.metrics.downtimeMinutes,
+          formatDtPillsSummaryText(m.dtPills),
+          `${m.metrics.availabilityPct}%`,
+          m.metrics.productivityPctDisplay !== null
+            ? `${m.metrics.productivityPctDisplay}%`
+            : "—",
+          `${m.metrics.qualityPct}%`,
+          `${m.metrics.oeePct}%`,
+        ],
+        { rowType: "machine", oeePct: m.metrics.oeePct }
+      );
+
+      for (const sh of m.shifts) {
+        const opSuffix =
+          sh.operators.length > 0 ? ` (${sh.operators.join(", ")})` : "";
+        writeMetricsRow(
+          [
+            m.line,
+            `   ↳ ${sh.shiftLabel}${opSuffix}`,
+            sh.runsCount,
+            Math.round(sh.metrics.totalStd),
+            sh.metrics.totalActual,
+            sh.metrics.goodOutput,
+            sh.metrics.downtimeMinutes,
+            formatDtPillsSummaryText(sh.dtPills),
+            `${sh.metrics.availabilityPct}%`,
+            sh.metrics.productivityPctDisplay !== null
+              ? `${sh.metrics.productivityPctDisplay}%`
+              : "—",
+            `${sh.metrics.qualityPct}%`,
+            `${sh.metrics.oeePct}%`,
+          ],
+          { rowType: "shift", oeePct: sh.metrics.oeePct }
+        );
+      }
+    }
+  }
+
+  if (totalMachines > 0) {
+    const totalRuns = lineGroups.reduce(
+      (s, g) => s + g.machines.reduce((ms, m) => ms + m.runsCount, 0),
+      0
+    );
+    writeMetricsRow(
+      [
+        "ALL",
+        `GRAND TOTALS (${lineGroups.length} Lines · ${totalMachines} Machines)`,
+        totalRuns,
+        Math.round(overallMetrics.totalStd),
+        overallMetrics.totalActual,
+        overallMetrics.goodOutput,
+        overallMetrics.downtimeMinutes,
+        "—",
+        `${overallMetrics.availabilityPct}%`,
+        overallMetrics.productivityPctDisplay !== null
+          ? `${overallMetrics.productivityPctDisplay}%`
+          : "—",
+        `${overallMetrics.qualityPct}%`,
+        `${overallMetrics.oeePct}%`,
+      ],
+      { rowType: "total", oeePct: overallMetrics.oeePct }
+    );
+  }
+
+  ws["!ref"] = XLSX.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: Math.max(0, r - 1), c: totalCols - 1 },
+  });
+  ws["!merges"] = merges;
+  ws["!rows"] = rowHeights;
+  ws["!cols"] = [
+    { wch: 11 },
+    { wch: 28 },
+    { wch: 8 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 36 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 13 },
+  ];
+  ws["!views"] = [
+    {
+      state: "frozen",
+      xSplit: 2,
+      ySplit: headerRow + 1,
+      activeCell: XLSX.utils.encode_cell({ r: headerRow + 1, c: 2 }),
+    },
+  ];
+
+  XLSX.utils.book_append_sheet(
+    wb,
+    ws,
+    sanitizeSheetName(`Yesterday ${displayDate}`, new Set())
+  );
+  XLSX.writeFile(
+    wb,
+    `Yesterday_Report_${sanitizeFileName(fileDateTag)}.xlsx`
+  );
 }

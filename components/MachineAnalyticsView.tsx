@@ -15,6 +15,7 @@ import {
   Wrench,
   RotateCcw,
   FileSpreadsheet,
+  X,
 } from "lucide-react";
 import {
   MasterDataState,
@@ -37,6 +38,7 @@ import {
 import { DT_CATEGORY_COLORS, OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { formatDisplayDate, formatDisplayDateRange } from "@/lib/dateFormat";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { Spinner } from "@/components/LoadingIndicators";
 
 interface MachineAnalyticsViewProps {
   machineId: string;
@@ -105,6 +107,16 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
   const [historyTab, setHistoryTab] = useState<"daily" | "shift">("daily");
   const [customFrom, setCustomFrom] = useState(fromDate);
   const [customTo, setCustomTo] = useState(toDate);
+  const [isCustomRangeOpen, setIsCustomRangeOpen] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+
+  const todayIso = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+      }).format(new Date()),
+    []
+  );
 
   // Sync custom date inputs when parent props change
   React.useEffect(() => {
@@ -244,6 +256,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         return;
       }
 
+      setIsExportingExcel(true);
       const { exportMachineDetailExcel } = await import("@/services/excelExport");
       await exportMachineDetailExcel({
         machineAnalytics: analyticsData,
@@ -259,6 +272,8 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
     } catch (err) {
       console.error("Machine detail Excel export failed:", err);
       notifyError("Export Failed", `Failed to generate Excel for machine ${machineMeta.name}.`);
+    } finally {
+      setIsExportingExcel(false);
     }
   };
 
@@ -280,8 +295,29 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
     e.preventDefault();
     if (customFrom && customTo) {
       onDateRangeChange(customFrom, customTo, "custom");
+      setIsCustomRangeOpen(false);
     }
   };
+
+  const normalizedMode =
+    activePreset === "day" || activePreset === "today" || activePreset === "single"
+      ? "day"
+      : activePreset === "last7"
+        ? "last7"
+        : fromDate === toDate
+          ? "day"
+          : "custom";
+
+  const isSingleDayActive = normalizedMode === "day";
+  const singleDayLabel = isSingleDayActive
+    ? fromDate === todayIso
+      ? `Today · ${formatDisplayDate(fromDate)}`
+      : `Date: ${formatDisplayDate(fromDate)}`
+    : `Today · ${formatDisplayDate(todayIso)}`;
+  const customRangeLabel =
+    normalizedMode === "custom"
+      ? formatDisplayDateRange(fromDate, toDate)
+      : "Custom Range";
 
   return (
     <div className="w-full space-y-4">
@@ -365,74 +401,169 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
 
           <button
             type="button"
-            disabled={shiftLogHistory.length === 0 && configuredCapabilities.length === 0}
+            disabled={
+              isExportingExcel ||
+              (shiftLogHistory.length === 0 && configuredCapabilities.length === 0)
+            }
             onClick={handleExportMachineExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded transition-colors shadow-2xs cursor-pointer ml-1"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors shadow-2xs cursor-pointer ml-1"
             title="Export machine drilldown multi-sheet Excel report"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Export Machine Excel</span>
+            {isExportingExcel ? (
+              <Spinner size="xs" />
+            ) : (
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+            )}
+            <span>{isExportingExcel ? "Exporting..." : "Export"}</span>
           </button>
         </div>
       </div>
 
       {/* ==================================================================== */}
-      {/* 2. DATE RANGE & SHIFT FILTER STRIP                                    */}
+      {/* 2. CALM DATE RANGE & SHIFT FILTER STRIP                              */}
       {/* ==================================================================== */}
-      <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs space-y-2">
+      <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Quick Date Presets */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1 mr-1">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <span>Range:</span>
-            </span>
-            {[
-              { key: "today", label: "Today" },
-              { key: "yesterday", label: "Yesterday" },
-              { key: "thisWeek", label: "This Week" },
-              { key: "lastWeek", label: "Last Week" },
-              { key: "thisMonth", label: "This Month" },
-            ].map((p) => (
+          {/* Strictly 3 Date Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1">
+              <DatePickerInput
+                value={isSingleDayActive ? fromDate : todayIso}
+                displayText={singleDayLabel}
+                onClick={() => {
+                  setIsCustomRangeOpen(false);
+                  if (!isSingleDayActive) {
+                    onDateRangeChange(todayIso, todayIso, "day");
+                  }
+                }}
+                onChange={(v) => {
+                  if (v) {
+                    setIsCustomRangeOpen(false);
+                    onDateRangeChange(v, v, "day");
+                  }
+                }}
+                aria-label="Select single date"
+                iconClassName={`w-3.5 h-3.5 shrink-0 ${
+                  isSingleDayActive ? "text-slate-200" : "text-slate-500"
+                }`}
+                textClassName="font-sans font-semibold text-xs"
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg border transition-colors ${
+                  isSingleDayActive
+                    ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+              />
+              {isSingleDayActive && fromDate !== todayIso && (
+                <button
+                  type="button"
+                  onClick={() => onDateRangeChange(todayIso, todayIso, "day")}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer transition-colors"
+                >
+                  Today
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsCustomRangeOpen(false);
+                onDateRangeChange("", "", "last7");
+              }}
+              className={`min-h-[38px] px-3 py-1.5 text-xs rounded-lg border font-semibold cursor-pointer transition-colors ${
+                normalizedMode === "last7"
+                  ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Last 7 Days
+            </button>
+
+            <div className="relative">
               <button
-                key={p.key}
                 type="button"
-                onClick={() => onDateRangeChange("", "", p.key)}
-                className={`px-2.5 py-1 text-xs rounded font-semibold cursor-pointer transition-colors ${
-                  activePreset === p.key
-                    ? "bg-slate-900 text-white shadow-2xs"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                onClick={() => setIsCustomRangeOpen((v) => !v)}
+                className={`min-h-[38px] px-3 py-1.5 text-xs rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  normalizedMode === "custom"
+                    ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                {p.label}
+                <Calendar
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    normalizedMode === "custom" ? "text-slate-200" : "text-slate-500"
+                  }`}
+                />
+                <span>{customRangeLabel}</span>
               </button>
-            ))}
-          </div>
 
-          {/* Custom Date Form */}
-          <form onSubmit={handleApplyCustomDates} className="flex items-center gap-1.5 flex-wrap">
-            <DatePickerInput
-              value={customFrom}
-              onChange={setCustomFrom}
-              aria-label="From Date"
-              showIcon={false}
-              className="text-xs px-2 py-1 border border-slate-300 rounded font-mono bg-white focus:outline-none focus:border-slate-800"
-            />
-            <span className="text-xs text-slate-400">to</span>
-            <DatePickerInput
-              value={customTo}
-              onChange={setCustomTo}
-              aria-label="To Date"
-              showIcon={false}
-              className="text-xs px-2 py-1 border border-slate-300 rounded font-mono bg-white focus:outline-none focus:border-slate-800"
-            />
-            <button
-              type="submit"
-              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white rounded text-xs font-bold cursor-pointer transition-colors"
-            >
-              Apply
-            </button>
-          </form>
+              {isCustomRangeOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setIsCustomRangeOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <form
+                    onSubmit={handleApplyCustomDates}
+                    className="absolute left-0 top-full mt-2 z-40 w-[290px] sm:w-[320px] bg-white rounded-xl border border-slate-200 shadow-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900">
+                        Custom Date Range
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomRangeOpen(false)}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-600 block">
+                          From
+                        </label>
+                        <DatePickerInput
+                          value={customFrom}
+                          onChange={setCustomFrom}
+                          aria-label="From Date"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-600 block">
+                          To
+                        </label>
+                        <DatePickerInput
+                          value={customTo}
+                          onChange={setCustomTo}
+                          aria-label="To Date"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomRangeOpen(false)}
+                        className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="min-h-[36px] px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Shift Filter Pills */}

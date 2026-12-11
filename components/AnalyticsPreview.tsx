@@ -4,25 +4,20 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Clock,
-  Download,
   FileSpreadsheet,
-  Search,
   Calendar,
   Layers,
   Package,
-  Filter,
-  RotateCcw,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   ExternalLink,
   Cpu,
-  ArrowUpDown,
-  CheckCircle2,
-  Target,
+  History,
   FileText,
+  RotateCcw,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import {
   MachineShiftRow,
@@ -33,7 +28,13 @@ import {
 import { buildCanonicalItemKey } from "@/services/storageService";
 import { formatDisplayDate, formatDisplayDateRange, formatDisplayDateWithWeekday } from "@/lib/dateFormat";
 import { DatePickerInput } from "@/components/DatePickerInput";
-import { triggerRouteProgressStart } from "@/components/LoadingIndicators";
+import { Spinner, triggerRouteProgressStart } from "@/components/LoadingIndicators";
+import {
+  AnalyticsFilterModal,
+  AnalyticsFilterOptionItem,
+  AnalyticsFilterOptionMachine,
+} from "@/components/AnalyticsFilterModal";
+import { ExecutiveKpiStrip } from "@/components/ExecutiveKpiStrip";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
   calculateOeeMetrics,
@@ -61,11 +62,8 @@ import {
 } from "@/lib/routes";
 import {
   useAnalyticsState,
-  MachineSortKey,
 } from "./AnalyticsStateContext";
 import {
-  BD_KEYS,
-  DOWNTIME_PALETTE,
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
 import {
@@ -145,25 +143,6 @@ function renderProdBadge(pct: number | null, boldClass = "font-bold") {
   );
 }
 
-function getShortWeekday(dateStr: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return "";
-  try {
-    const d = new Date(dateStr + "T00:00:00Z");
-    const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    return days[d.getUTCDay()] || "";
-  } catch {
-    return "";
-  }
-}
-
-function shiftIsoDate(dateStr: string, deltaDays: number): string {
-  const parts = (dateStr || "").split("-").map(Number);
-  if (parts.length !== 3 || parts.some((n) => isNaN(n))) return dateStr;
-  const [y, m, d] = parts;
-  const next = new Date(Date.UTC(y, m - 1, d + deltaDays));
-  return next.toISOString().slice(0, 10);
-}
-
 function formatDateWithWeekday(dateStr: string): string {
     if (!dateStr) return "—";
     return formatDisplayDateWithWeekday(dateStr);
@@ -199,10 +178,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 }) => {
   const router = useRouter();
   const { notifySuccess, notifyError } = useFeedback();
-  const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState<boolean>(false);
+  const [isFilterModalOpen, setIsFilterModalOpen] = useState<boolean>(false);
+  const [isCustomRangeOpen, setIsCustomRangeOpen] = useState<boolean>(false);
+  const [isExportingFiltered, setIsExportingFiltered] = useState<boolean>(false);
+  const [isExportingTab, setIsExportingTab] = useState<boolean>(false);
+  const [exportingItemKey, setExportingItemKey] = useState<string | null>(null);
   const {
+    todayIso,
     activePreset,
-    setActivePreset,
     fromDate,
     toDate,
     customFromInput,
@@ -212,38 +195,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     historicalItemProduction,
     historicalIncharges,
     qcInspections,
+    qcAttributions,
     inchargeLookupMap,
     enrichedAllRows,
-    handleSelectPreset,
-    handleSelectSingleDateMode,
-    handleSingleDateValueChange,
-    handleSelectCustomRangeMode,
-    handleApplyCustomDates,
-    filterProduct,
-    setFilterProduct,
-    filterLine,
-    setFilterLine,
-    filterShift,
-    setFilterShift,
-    filterMachine,
-    setFilterMachine,
-    filterOperator,
-    setFilterOperator,
-    filterIncharge,
-    setFilterIncharge,
-    includeTempMachines,
-    setIncludeTempMachines,
-    tempOnly,
-    setTempOnly,
-    splitRunsOnly,
-    setSplitRunsOnly,
-    otOnly,
-    setOtOnly,
-    handleResetFilters,
+    selectDayMode,
+    selectLast7Mode,
+    applyCustomRange,
+    selectedLines,
+    selectedShifts,
+    selectedItemKeys,
+    selectedMachineIds,
+    activeFilterCount,
+    applyFilters,
+    clearAllFilters,
+    removeFilterChip,
     periodGranularity,
     setPeriodGranularity,
-    productSearch,
-    setProductSearch,
     productMatrixView,
     setProductMatrixView,
     machineMatrixView,
@@ -261,6 +228,63 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     expandedShiftKeys,
     setExpandedShiftKeys,
   } = useAnalyticsState();
+
+  const itemMetaLookup = useMemo(() => {
+    const idMap = new Map<string, { key: string; code: string; name: string }>();
+    const nameMap = new Map<string, { key: string; code: string; name: string }>();
+    const codeMap = new Map<string, { key: string; code: string; name: string }>();
+
+    for (const it of masterData?.items || []) {
+      const code = (it.itemCode || "").trim();
+      const name = (it.itemName || "").trim();
+      const key = buildCanonicalItemKey(code, name);
+      if (!key) continue;
+      const meta = { key, code, name: name || code };
+      if (it.id) idMap.set(it.id.trim().toLowerCase(), meta);
+      if (name) nameMap.set(name.toLowerCase(), meta);
+      if (code) codeMap.set(code.toLowerCase(), meta);
+    }
+    for (const p of historicalItemProduction) {
+      const code = (p.itemCode || "").trim();
+      const name = (p.itemName || "").trim();
+      const key = (p.itemKey || buildCanonicalItemKey(code, name)).trim().toLowerCase();
+      if (!key) continue;
+      const meta = { key, code, name: name || code || key };
+      if (p.itemId && !idMap.has(p.itemId.trim().toLowerCase())) {
+        idMap.set(p.itemId.trim().toLowerCase(), meta);
+      }
+      if (name && !nameMap.has(name.toLowerCase())) {
+        nameMap.set(name.toLowerCase(), meta);
+      }
+      if (code && !codeMap.has(code.toLowerCase())) {
+        codeMap.set(code.toLowerCase(), meta);
+      }
+    }
+
+    return { idMap, nameMap, codeMap };
+  }, [masterData?.items, historicalItemProduction]);
+
+  const resolveRowItemKey = useCallback(
+    (
+      itemName?: string | null,
+      itemCode?: string | null,
+      itemId?: string | null,
+      explicitKey?: string | null
+    ) => {
+      const explicit = (explicitKey || "").trim().toLowerCase();
+      if (explicit) return explicit;
+      const nCode = (itemCode || "").trim().toLowerCase();
+      const nId = (itemId || "").trim().toLowerCase();
+      const nName = (itemName || "").trim().toLowerCase();
+      const matched =
+        (nCode && itemMetaLookup.codeMap.get(nCode)) ||
+        (nId && (itemMetaLookup.idMap.get(nId) || itemMetaLookup.codeMap.get(nId))) ||
+        (nName && itemMetaLookup.nameMap.get(nName));
+      if (matched) return matched.key;
+      return buildCanonicalItemKey(itemCode, itemName) || buildCanonicalItemKey(itemId, undefined);
+    },
+    [itemMetaLookup]
+  );
 
   const activeTab: TabType =
     activeTabProp === "daily-sheet" ? "daily_sheet" : activeTabProp;
@@ -305,161 +329,242 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     ]
   );
 
-  // Available facet options derived from data
-  const availableFacets = useMemo(() => {
-    const prodMap = new Map<string, string>();
+  // Available options for the multi-select Filter Modal
+  const availableFilterOptions = useMemo(() => {
     const lineSet = new Set<string>();
-    const shiftSet = new Set<string>();
-    const machMap = new Map<string, { id: string; name: string; isTemp: boolean }>();
-    const opSet = new Set<string>();
-    const inchargeSet = new Set<string>();
+    const shiftSet = new Set<string>(["Shift A", "Shift B", "Shift C"]);
+    const itemMap = new Map<string, AnalyticsFilterOptionItem>();
+    const machMap = new Map<string, AnalyticsFilterOptionMachine>();
+
+    if (masterData?.lines) {
+      for (const l of masterData.lines) {
+        if (l.name?.trim()) lineSet.add(l.name.trim());
+      }
+    }
+    if (masterData?.machines) {
+      for (const m of masterData.machines) {
+        const id = (m.id || "").trim();
+        if (!id) continue;
+        machMap.set(id, {
+          id,
+          name: (m.name || m.code || id).trim(),
+          line: (m.line || "Other").trim(),
+          isTemp: Boolean(m.id?.startsWith("temp_")),
+        });
+        if (m.line?.trim()) lineSet.add(m.line.trim());
+      }
+    }
+    if (masterData?.items) {
+      for (const it of masterData.items) {
+        const key = resolveRowItemKey(it.itemName, it.itemCode, it.id);
+        if (!key) continue;
+        if (!itemMap.has(key)) {
+          itemMap.set(key, {
+            itemKey: key,
+            itemName: (it.itemName || it.itemCode || key).trim(),
+            itemCode: (it.itemCode || "").trim() || undefined,
+            hasData: false,
+            runsCount: 0,
+          });
+        }
+      }
+    }
 
     for (const r of enrichedAllRows) {
-      if (r.itemName || r.itemId) {
-        const pKey = (r.itemId || r.itemName || "").trim();
-        const pName = r.itemName || r.itemId || "";
-        if (pKey) prodMap.set(pKey, pName);
-      }
-      if (r.line) lineSet.add(r.line);
-      if (r.shift) shiftSet.add(r.shift);
-      const mId = r.machineId || r.machineName;
+      if (r.line?.trim()) lineSet.add(r.line.trim());
+      if (r.shift?.trim()) shiftSet.add(r.shift.trim());
+
+      const mId = (r.machineId || r.machineName || "").trim();
       if (mId && !machMap.has(mId)) {
         machMap.set(mId, {
           id: mId,
-          name: r.machineName || mId,
+          name: (r.machineName || mId).trim(),
+          line: (r.line || "Other").trim(),
           isTemp: Boolean(r.isTempMachine),
         });
       }
-      if (r.operatorName) opSet.add(r.operatorName);
-      if (r.inchargeName) inchargeSet.add(r.inchargeName);
-    }
-    for (const inc of historicalIncharges) {
-      if (inc.inchargeName) inchargeSet.add(inc.inchargeName);
+
+      const iKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
+      if (iKey) {
+        const existing = itemMap.get(iKey);
+        if (existing) {
+          existing.hasData = true;
+          existing.runsCount = (existing.runsCount || 0) + 1;
+          if (!existing.itemName && r.itemName) existing.itemName = r.itemName.trim();
+        } else {
+          itemMap.set(iKey, {
+            itemKey: iKey,
+            itemName: (r.itemName || r.itemId || iKey).trim(),
+            hasData: true,
+            runsCount: 1,
+          });
+        }
+      }
     }
 
     for (const itemProd of historicalItemProduction) {
-      if (itemProd.itemName || itemProd.itemId || itemProd.itemKey) {
-        const pKey = (itemProd.itemId || itemProd.itemName || itemProd.itemKey || "").trim();
-        const pName = itemProd.itemName || itemProd.itemCode || pKey;
-        if (pKey && !prodMap.has(pKey)) prodMap.set(pKey, pName);
+      if (itemProd.line?.trim()) lineSet.add(itemProd.line.trim());
+      if (itemProd.shift?.trim()) shiftSet.add(itemProd.shift.trim());
+
+      const iKey = resolveRowItemKey(
+        itemProd.itemName,
+        itemProd.itemCode,
+        itemProd.itemId,
+        itemProd.itemKey
+      );
+      if (iKey) {
+        const existing = itemMap.get(iKey);
+        if (existing) {
+          existing.hasData = true;
+          if (!existing.itemCode && itemProd.itemCode) {
+            existing.itemCode = itemProd.itemCode.trim();
+          }
+        } else {
+          itemMap.set(iKey, {
+            itemKey: iKey,
+            itemName: (itemProd.itemName || itemProd.itemCode || iKey).trim(),
+            itemCode: (itemProd.itemCode || "").trim() || undefined,
+            hasData: true,
+            runsCount: 0,
+          });
+        }
       }
-      if (itemProd.line) lineSet.add(itemProd.line);
-      if (itemProd.shift) shiftSet.add(itemProd.shift);
     }
 
-    // Include masterData lines if not yet in shift_logs
-    if (masterData?.lines) {
-      masterData.lines.forEach((l) => lineSet.add(l.name));
+    const items = Array.from(itemMap.values()).sort((a, b) => {
+      if (Boolean(a.hasData) !== Boolean(b.hasData)) return a.hasData ? -1 : 1;
+      return a.itemName.localeCompare(b.itemName);
+    });
+
+    const lines = Array.from(lineSet).sort((a, b) => a.localeCompare(b));
+    const shifts = Array.from(shiftSet).sort(compareShiftsCanonicallyLocal);
+    const machines = Array.from(machMap.values()).sort((a, b) => {
+      const lCmp = a.line.localeCompare(b.line);
+      if (lCmp !== 0) return lCmp;
+      return a.name.localeCompare(b.name);
+    });
+
+    return { lines, shifts, items, machines };
+  }, [enrichedAllRows, historicalItemProduction, masterData, resolveRowItemKey]);
+
+  const itemLabelByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of availableFilterOptions.items) {
+      map.set(it.itemKey, it.itemName);
     }
+    return map;
+  }, [availableFilterOptions.items]);
 
-    return {
-      products: Array.from(prodMap.entries()).map(([id, name]) => ({ id, name })),
-      lines: Array.from(lineSet).sort(),
-      shifts: Array.from(shiftSet).sort(),
-      machines: Array.from(machMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
-      operators: Array.from(opSet).sort(),
-      incharges: Array.from(inchargeSet).sort(),
-    };
-  }, [enrichedAllRows, historicalIncharges, historicalItemProduction, masterData]);
+  const machineLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of availableFilterOptions.machines) {
+      map.set(m.id, m.name);
+    }
+    return map;
+  }, [availableFilterOptions.machines]);
 
-  const hasActiveFacetFilters =
-    filterProduct !== "all" ||
-    filterLine !== "all" ||
-    filterShift !== "all" ||
-    filterMachine !== "all" ||
-    filterOperator !== "all" ||
-    filterIncharge !== "all" ||
-    !includeTempMachines ||
-    tempOnly ||
-    splitRunsOnly ||
-    otOnly;
+  const activeFilterSets = useMemo(
+    () => ({
+      lines: new Set(selectedLines.map((l) => l.trim().toLowerCase())),
+      shifts: new Set(selectedShifts.map((s) => s.trim().toLowerCase())),
+      itemKeys: new Set(selectedItemKeys.map((k) => k.trim().toLowerCase())),
+      machineIds: new Set(selectedMachineIds.map((m) => m.trim())),
+    }),
+    [selectedLines, selectedShifts, selectedItemKeys, selectedMachineIds]
+  );
 
-  // Filtered rows for analytics calculations
+  // Filtered rows for analytics calculations (instant 0ms client-side multi-select)
   const filteredRows: EnrichedAnalyticsRow[] = useMemo(() => {
+    const { lines, shifts, itemKeys, machineIds } = activeFilterSets;
     return enrichedAllRows.filter((r) => {
-      if (filterProduct !== "all") {
-        const target = filterProduct.toLowerCase();
-        const matchName = (r.itemName || "").toLowerCase() === target;
-        const matchId = (r.itemId || "").toLowerCase() === target;
-        if (!matchName && !matchId) return false;
-      }
-      if (filterLine !== "all" && (r.line || "").toLowerCase() !== filterLine.toLowerCase()) {
+      if (lines.size > 0 && !lines.has((r.line || "").trim().toLowerCase())) {
         return false;
       }
-      if (filterShift !== "all" && (r.shift || "").toLowerCase() !== filterShift.toLowerCase()) {
+      if (shifts.size > 0 && !shifts.has((r.shift || "").trim().toLowerCase())) {
         return false;
       }
-      if (filterMachine !== "all") {
-        const targetM = filterMachine.toLowerCase();
-        const matchMId = (r.machineId || "").toLowerCase() === targetM;
-        const matchMName = (r.machineName || "").toLowerCase() === targetM;
-        if (!matchMId && !matchMName) return false;
+      if (itemKeys.size > 0) {
+        const rKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
+        if (!itemKeys.has(rKey)) return false;
       }
-      if (
-        filterOperator !== "all" &&
-        (r.operatorName || "").toLowerCase() !== filterOperator.toLowerCase()
-      ) {
+      if (machineIds.size > 0) {
+        const mKey = (r.machineId || r.machineName || "").trim();
+        if (!machineIds.has(mKey)) return false;
+      }
+      return true;
+    });
+  }, [enrichedAllRows, activeFilterSets, resolveRowItemKey]);
+
+  const machineFilteredItemKeys = useMemo(() => {
+    if (activeFilterSets.machineIds.size === 0) return null;
+    const keys = new Set<string>();
+    for (const r of filteredRows) {
+      const rKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
+      if (rKey) keys.add(rKey);
+    }
+    return keys;
+  }, [activeFilterSets.machineIds.size, filteredRows, resolveRowItemKey]);
+
+  // Filtered shift-level finished goods totals reflecting active filters
+  const filteredShiftItemTotals = useMemo(() => {
+    const { lines, shifts, itemKeys } = activeFilterSets;
+    return historicalItemProduction.filter((r) => {
+      if (lines.size > 0 && !lines.has((r.line || "").trim().toLowerCase())) {
         return false;
       }
-      if (
-        filterIncharge !== "all" &&
-        (r.inchargeName || "").toLowerCase() !== filterIncharge.toLowerCase()
-      ) {
+      if (shifts.size > 0 && !shifts.has((r.shift || "").trim().toLowerCase())) {
         return false;
       }
-      if (!includeTempMachines && r.isTempMachine) {
+      const rKey = resolveRowItemKey(r.itemName, r.itemCode, r.itemId, r.itemKey);
+      if (itemKeys.size > 0 && !itemKeys.has(rKey)) {
         return false;
       }
-      if (tempOnly && !r.isTempMachine) {
+      if (machineFilteredItemKeys && !machineFilteredItemKeys.has(rKey)) {
         return false;
       }
-      if (splitRunsOnly && !r.isSplitRun) {
+      return true;
+    });
+  }, [historicalItemProduction, activeFilterSets, machineFilteredItemKeys, resolveRowItemKey]);
+
+  const inspectionIdsForMachines = useMemo(() => {
+    const ids = new Set<string>();
+    if (activeFilterSets.machineIds.size === 0) return ids;
+    for (const a of qcAttributions) {
+      const mKey = (a.machineId || a.machineName || "").trim();
+      if (mKey && activeFilterSets.machineIds.has(mKey) && a.inspectionId) {
+        ids.add(a.inspectionId);
+      }
+    }
+    return ids;
+  }, [qcAttributions, activeFilterSets.machineIds]);
+
+  const filteredQcInspections = useMemo(() => {
+    const { lines, shifts, itemKeys, machineIds } = activeFilterSets;
+    return qcInspections.filter((q) => {
+      if (lines.size > 0 && !lines.has((q.line || "").trim().toLowerCase())) {
         return false;
       }
-      if (otOnly && (Number(r.overtimeMinutes) || 0) <= 0) {
+      if (shifts.size > 0 && !shifts.has((q.shift || "").trim().toLowerCase())) {
         return false;
+      }
+      const qKey = resolveRowItemKey(q.itemName, q.itemCode, q.itemId, q.itemKey);
+      if (itemKeys.size > 0 && !itemKeys.has(qKey)) {
+        return false;
+      }
+      if (machineIds.size > 0 && itemKeys.size === 0) {
+        const hasBlamedMachine = inspectionIdsForMachines.has(q.id);
+        const ranOnMachine = machineFilteredItemKeys ? machineFilteredItemKeys.has(qKey) : false;
+        if (!hasBlamedMachine && !ranOnMachine) return false;
       }
       return true;
     });
   }, [
-    enrichedAllRows,
-    filterProduct,
-    filterLine,
-    filterShift,
-    filterMachine,
-    filterOperator,
-    filterIncharge,
-    includeTempMachines,
-    tempOnly,
-    splitRunsOnly,
-    otOnly,
+    qcInspections,
+    activeFilterSets,
+    inspectionIdsForMachines,
+    machineFilteredItemKeys,
+    resolveRowItemKey,
   ]);
-
-  // Filtered shift-level finished goods totals reflecting active filters
-  const filteredShiftItemTotals = useMemo(() => {
-    return historicalItemProduction.filter((r) => {
-      if (filterLine !== "all" && (r.line || "").toLowerCase() !== filterLine.toLowerCase()) {
-        return false;
-      }
-      if (filterShift !== "all" && (r.shift || "").toLowerCase() !== filterShift.toLowerCase()) {
-        return false;
-      }
-      if (filterProduct !== "all") {
-        const target = filterProduct.toLowerCase();
-        const matchName = (r.itemName || "").toLowerCase() === target;
-        const matchCode = (r.itemCode || "").toLowerCase() === target;
-        const matchId = (r.itemId || "").toLowerCase() === target;
-        const matchKey = (r.itemKey || "").toLowerCase() === target;
-        if (!matchName && !matchCode && !matchId && !matchKey) return false;
-      }
-      return true;
-    });
-  }, [historicalItemProduction, filterLine, filterShift, filterProduct]);
-
-  // Total finished goods produced across all items for active filter range
-  const totalFinishedProduction = useMemo(() => {
-    return filteredShiftItemTotals.reduce((sum, r) => sum + (Number(r.totalProduction) || 0), 0);
-  }, [filteredShiftItemTotals]);
 
   // Overall OEE Metrics reflecting active filters
   const overallMetrics: OeeMetrics = useMemo(() => {
@@ -472,31 +577,23 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   // Tab 1: Product Matrix
   const productMatrix = useMemo(() => {
-    const list = buildProductLineMachineMatrix(
+    return buildProductLineMachineMatrix(
       filteredRows,
       filteredShiftItemTotals,
       masterData?.machines,
-      qcInspections
+      filteredQcInspections
     );
-    if (!productSearch.trim()) return list;
-    const q = productSearch.trim().toLowerCase();
-    return list.filter(
-      (p) =>
-        p.productName.toLowerCase().includes(q) ||
-        p.productCode.toLowerCase().includes(q) ||
-        p.lines.some((l) => l.toLowerCase().includes(q))
-    );
-  }, [filteredRows, filteredShiftItemTotals, masterData?.machines, qcInspections, productSearch]);
+  }, [filteredRows, filteredShiftItemTotals, masterData?.machines, filteredQcInspections]);
 
   // Tab 2: Line Rollups
   const lineRollups = useMemo(() => {
-    return groupByLine(filteredRows, filteredShiftItemTotals, qcInspections);
-  }, [filteredRows, filteredShiftItemTotals, qcInspections]);
+    return groupByLine(filteredRows, filteredShiftItemTotals, filteredQcInspections);
+  }, [filteredRows, filteredShiftItemTotals, filteredQcInspections]);
 
   // Tab 3: Shift Rollups
   const shiftRollups = useMemo(() => {
-    return groupByShift(filteredRows, filteredShiftItemTotals, qcInspections);
-  }, [filteredRows, filteredShiftItemTotals, qcInspections]);
+    return groupByShift(filteredRows, filteredShiftItemTotals, filteredQcInspections);
+  }, [filteredRows, filteredShiftItemTotals, filteredQcInspections]);
 
   const [shiftSheetModal, setShiftSheetModal] = useState<{
     date: string;
@@ -504,15 +601,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     line?: string;
   } | null>(null);
 
-  const isMachineOrOperatorScoped = filterMachine !== "all" || filterOperator !== "all";
-  const hasActiveScopeFilter =
-    filterProduct !== "all" ||
-    filterMachine !== "all" ||
-    filterOperator !== "all" ||
-    !includeTempMachines ||
-    tempOnly ||
-    splitRunsOnly ||
-    otOnly;
+  const isMachineOrOperatorScoped = selectedMachineIds.length > 0;
+  const hasActiveScopeFilter = activeFilterCount > 0;
 
   // Tab 4: Period Rollups
   const periodRollups = useMemo(() => {
@@ -521,14 +611,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       periodGranularity,
       filteredShiftItemTotals,
       masterData?.items,
-      qcInspections
+      filteredQcInspections
     );
-  }, [filteredRows, periodGranularity, filteredShiftItemTotals, masterData?.items, qcInspections]);
+  }, [filteredRows, periodGranularity, filteredShiftItemTotals, masterData?.items, filteredQcInspections]);
 
   // Auto-expand single date row in Chronological Trends when in Single Date mode
   useEffect(() => {
     if (
-      activePreset === "single" &&
+      activePreset === "day" &&
       periodGranularity === "day" &&
       periodRollups.length === 1
     ) {
@@ -620,9 +710,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       machineComparator,
       filteredShiftItemTotals,
       masterData?.items,
-      qcInspections
+      filteredQcInspections
     );
-  }, [filteredRows, machineGroupBy, machineComparator, filteredShiftItemTotals, masterData?.items, qcInspections]);
+  }, [filteredRows, machineGroupBy, machineComparator, filteredShiftItemTotals, masterData?.items, filteredQcInspections]);
 
   const machineRollups = useMemo(() => {
     return groupByMachine(filteredRows).sort(machineComparator);
@@ -726,29 +816,28 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   // Sync top-bar filters into Daily Sheet selectors when top-bar filters change
   useEffect(() => {
-    setDsLine(filterLine !== "all" ? filterLine : "all");
-  }, [filterLine]);
+    setDsLine(selectedLines.length === 1 ? selectedLines[0] : "all");
+  }, [selectedLines]);
 
   useEffect(() => {
-    setDsShift(filterShift !== "all" ? filterShift : "all");
-  }, [filterShift]);
+    setDsShift(selectedShifts.length === 1 ? selectedShifts[0] : "all");
+  }, [selectedShifts]);
 
   useEffect(() => {
-    if (filterProduct === "all") {
-      setDsItemKey("all");
+    if (selectedItemKeys.length === 1) {
+      setDsItemKey(selectedItemKeys[0]);
     } else {
-      const resolved = dsItemResolver(filterProduct, filterProduct, filterProduct);
-      setDsItemKey(resolved ? resolved.key : filterProduct.toLowerCase());
+      setDsItemKey("all");
     }
-  }, [filterProduct, dsItemResolver]);
+  }, [selectedItemKeys]);
 
   useEffect(() => {
-    setDsMachineId(filterMachine !== "all" ? filterMachine : "all");
-  }, [filterMachine]);
+    setDsMachineId(selectedMachineIds.length === 1 ? selectedMachineIds[0] : "all");
+  }, [selectedMachineIds]);
 
   useEffect(() => {
-    setDsOperator(filterOperator !== "all" ? filterOperator : "all");
-  }, [filterOperator]);
+    setDsOperator("all");
+  }, []);
 
   // Dynamic options derived from the selected date
   const dsDateLogs = useMemo(() => {
@@ -803,7 +892,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       itemMap.set(dsItemKey, { key: dsItemKey, code: "", name: dsItemKey });
     }
     if (dsMachineId !== "all" && !machineMap.has(dsMachineId)) {
-      const mMatch = availableFacets.machines.find((m) => m.id === dsMachineId);
+      const mMatch = availableFilterOptions.machines.find((m) => m.id === dsMachineId);
       machineMap.set(dsMachineId, { id: dsMachineId, name: mMatch?.name || dsMachineId });
     }
     if (dsOperator !== "all") operatorSet.add(dsOperator);
@@ -824,7 +913,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     dsItemKey,
     dsMachineId,
     dsOperator,
-    availableFacets.machines,
+    availableFilterOptions.machines,
   ]);
 
   const dailySheetRows = useMemo(() => {
@@ -991,29 +1080,18 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     () => ({
       fromDate,
       toDate,
-      line: filterLine !== "all" ? filterLine : undefined,
-      shift: filterShift !== "all" ? filterShift : undefined,
-      product: filterProduct !== "all" ? filterProduct : undefined,
-      machine: filterMachine !== "all" ? filterMachine : undefined,
-      operator: filterOperator !== "all" ? filterOperator : undefined,
-      includeTemp: includeTempMachines,
-      tempOnly,
-      splitOnly: splitRunsOnly,
-      otOnly,
+      line: selectedLines.length > 0 ? selectedLines.join(", ") : undefined,
+      shift: selectedShifts.length > 0 ? selectedShifts.join(", ") : undefined,
+      product:
+        selectedItemKeys.length > 0
+          ? selectedItemKeys.map((k) => itemLabelByKey.get(k) || k).join(", ")
+          : undefined,
+      machine:
+        selectedMachineIds.length > 0
+          ? selectedMachineIds.map((id) => machineLabelById.get(id) || id).join(", ")
+          : undefined,
     }),
-    [
-      fromDate,
-      toDate,
-      filterLine,
-      filterShift,
-      filterProduct,
-      filterMachine,
-      filterOperator,
-      includeTempMachines,
-      tempOnly,
-      splitRunsOnly,
-      otOnly,
-    ]
+    [fromDate, toDate, selectedLines, selectedShifts, selectedItemKeys, selectedMachineIds, itemLabelByKey, machineLabelById]
   );
 
   const handleExportFilteredWorkbook = useCallback(async () => {
@@ -1022,6 +1100,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         notifyError("No Data to Export", "The current filters returned 0 records. Adjust filters to export.");
         return;
       }
+      setIsExportingFiltered(true);
       const { exportFilteredAnalyticsWorkbook } = await import("@/services/excelExport");
       await exportFilteredAnalyticsWorkbook({
         filteredRows,
@@ -1029,7 +1108,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         periodGranularity,
         masterData,
         shiftItemTotals: filteredShiftItemTotals,
-        qcInspections,
+        qcInspections: filteredQcInspections,
       });
       notifySuccess(
         "Excel Export Complete",
@@ -1038,6 +1117,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     } catch (err) {
       console.error("Filtered Excel export failed:", err);
       notifyError("Export Failed", "An error occurred while generating the filtered Excel workbook.");
+    } finally {
+      setIsExportingFiltered(false);
     }
   }, [
     filteredRows,
@@ -1045,7 +1126,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     periodGranularity,
     masterData,
     filteredShiftItemTotals,
-    qcInspections,
+    filteredQcInspections,
     fromDate,
     toDate,
     notifySuccess,
@@ -1057,10 +1138,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       e.stopPropagation();
       try {
         const itemRows = filteredRows.filter((r) => {
-          const rawName = (r.itemName || "").trim().toLowerCase();
-          const rawId = (r.itemId || "").trim().toLowerCase();
-          const target = prod.productKey.toLowerCase();
-          return rawName === target || rawId === target;
+          const rKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
+          return rKey === prod.productKey.toLowerCase();
         });
 
         if (itemRows.length === 0) {
@@ -1071,6 +1150,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           return;
         }
 
+        setExportingItemKey(prod.productKey);
         const { exportItemTraceabilityExcel } = await import("@/services/excelExport");
         await exportItemTraceabilityExcel({
           product: prod,
@@ -1089,15 +1169,31 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       } catch (err) {
         console.error("Item traceability Excel export failed:", err);
         notifyError("Export Failed", `Failed to generate Excel for ${prod.productName}.`);
+      } finally {
+        setExportingItemKey(null);
       }
     },
-    [filteredRows, activeFiltersMeta, filteredShiftItemTotals, productMatrixView, masterData?.machines, notifySuccess, notifyError]
+    [
+      filteredRows,
+      resolveRowItemKey,
+      activeFiltersMeta,
+      filteredShiftItemTotals,
+      productMatrixView,
+      masterData?.machines,
+      notifySuccess,
+      notifyError,
+    ]
   );
 
   const handleExportActiveTab = useCallback(
     async (tabKey: TabType) => {
       if (tabKey === "daily_sheet") {
-        await handleExportDailySheetExcel();
+        setIsExportingTab(true);
+        try {
+          await handleExportDailySheetExcel();
+        } finally {
+          setIsExportingTab(false);
+        }
         return;
       }
       try {
@@ -1106,6 +1202,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           return;
         }
 
+        setIsExportingTab(true);
         const { exportActiveAnalyticsTabExcel } = await import("@/services/excelExport");
         await exportActiveAnalyticsTabExcel({
           tab: tabKey,
@@ -1140,6 +1237,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       } catch (err) {
         console.error("Tab Excel export failed:", err);
         notifyError("Export Failed", "An error occurred while generating the tab Excel workbook.");
+      } finally {
+        setIsExportingTab(false);
       }
     },
     [
@@ -1159,971 +1258,318 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     ]
   );
 
-  const handleExportCSV = async () => {
-    const rangeTag = fromDate === toDate ? fromDate : `${fromDate}_to_${toDate}`;
-    const { exportHistoricalToCSV } = await import("@/services/excelExport");
-    exportHistoricalToCSV(
-      filteredRows,
-      fromDate,
-      toDate,
-      `neco_production_detail_${rangeTag}.csv`
-    );
-  };
-
-  // Color helper for OEE
-  const getOeeColorClass = (oee: number) => {
-    if (oee >= 85) return "text-emerald-700 bg-emerald-50 border-emerald-200";
-    if (oee >= 65) return "text-amber-700 bg-amber-50 border-amber-200";
-    return "text-rose-700 bg-rose-50 border-rose-200";
-  };
-
   const getOeeBadgeClass = (oee: number) => {
     if (oee >= 85) return "bg-emerald-100 text-emerald-800 border-emerald-300";
     if (oee >= 65) return "bg-amber-100 text-amber-800 border-amber-300";
     return "bg-rose-100 text-rose-800 border-rose-300";
   };
 
-  const activeMobileFilterCount =
-    (filterProduct !== "all" ? 1 : 0) +
-    (filterLine !== "all" ? 1 : 0) +
-    (filterShift !== "all" ? 1 : 0) +
-    (filterMachine !== "all" ? 1 : 0) +
-    (filterOperator !== "all" ? 1 : 0) +
-    (filterIncharge !== "all" ? 1 : 0) +
-    (!includeTempMachines || tempOnly || splitRunsOnly || otOnly ? 1 : 0);
+  const isSingleDayActive = activePreset === "day";
+  const singleDayButtonText = isSingleDayActive
+    ? fromDate === todayIso
+      ? `Today · ${formatDisplayDate(fromDate)}`
+      : `Date: ${formatDisplayDate(fromDate)}`
+    : `Today · ${formatDisplayDate(todayIso)}`;
+  const customButtonText =
+    activePreset === "custom"
+      ? formatDisplayDateRange(fromDate, toDate)
+      : "Custom Range";
 
   return (
     <div className="relative w-full space-y-4 pb-12">
       {/* ==================================================================== */}
-      {/* MOBILE COLLAPSIBLE FILTER BAR (< md)                                  */}
+      {/* BARE-MINIMUM CALM TOP BAR (Desktop & Mobile)                         */}
       {/* ==================================================================== */}
-      <div className="md:hidden bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Active Range
+      <div className="relative bg-white rounded-xl border border-slate-200 px-3.5 py-3 shadow-2xs">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+          {/* Left: Strictly 3 Date Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Control 1: Single-Day Pill (1-click Date Picker) */}
+            <div className="inline-flex items-center gap-1">
+              <DatePickerInput
+                value={isSingleDayActive ? fromDate : todayIso}
+                displayText={singleDayButtonText}
+                onClick={() => {
+                  setIsCustomRangeOpen(false);
+                  if (!isSingleDayActive) {
+                    selectDayMode(todayIso);
+                  }
+                }}
+                onChange={(v) => {
+                  if (v) {
+                    setIsCustomRangeOpen(false);
+                    selectDayMode(v);
+                  }
+                }}
+                aria-label="Select single date"
+                iconClassName={`w-3.5 h-3.5 shrink-0 ${
+                  isSingleDayActive ? "text-slate-200" : "text-slate-500"
+                }`}
+                textClassName="font-sans font-semibold text-xs sm:text-[13px]"
+                className={`min-h-[40px] px-3.5 py-2 rounded-lg border transition-colors ${
+                  isSingleDayActive
+                    ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+              />
+              {isSingleDayActive && fromDate !== todayIso && (
+                <button
+                  type="button"
+                  onClick={() => selectDayMode(todayIso)}
+                  className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer transition-colors"
+                  title="Jump back to Today"
+                >
+                  Today
+                </button>
+              )}
             </div>
-            <div className="text-xs font-mono font-bold text-slate-900 truncate">
-              {formatDisplayDateRange(fromDate, toDate)}
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Link
-              href={ROUTES.ANALYTICS_RUN_SHEET}
-              prefetch={true}
-              className="min-h-[40px] px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
-              title="Open Monthly Run Sheet (Production vs Dispatch vs Stock)"
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Run Sheet</span>
-            </Link>
+
+            {/* Control 2: Last 7 Days */}
             <button
               type="button"
-              disabled={filteredRows.length === 0}
-              onClick={handleExportFilteredWorkbook}
-              className="min-h-[40px] px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
-              title="Export Filtered Excel"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Excel</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsMobileFiltersOpen((v) => !v)}
-              className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                isMobileFiltersOpen || activeMobileFilterCount > 0
-                  ? "bg-slate-900 border-slate-900 text-white"
-                  : "bg-slate-50 border-slate-300 text-slate-800"
+              onClick={() => {
+                setIsCustomRangeOpen(false);
+                selectLast7Mode();
+              }}
+              className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
+                activePreset === "last7"
+                  ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Filters</span>
-              {activeMobileFilterCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-teal-500 text-white text-[10px] font-extrabold leading-none">
-                  {activeMobileFilterCount}
-                </span>
-              )}
-              {isMobileFiltersOpen ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
+              Last 7 Days
             </button>
-          </div>
-        </div>
 
-        {isMobileFiltersOpen && (
-          <div className="pt-2.5 border-t border-slate-200 space-y-3">
-            {/* Presets */}
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { key: "today", label: "Today" },
-                  { key: "yesterday", label: "Yesterday" },
-                  { key: "thisWeek", label: "This Week" },
-                  { key: "lastWeek", label: "Last Week" },
-                  { key: "thisMonth", label: "This Month" },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => handleSelectPreset(p.key)}
-                  className={`min-h-[38px] px-2 py-1 text-xs font-semibold rounded-lg cursor-pointer ${
-                    activePreset === p.key
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-700"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+            {/* Control 3: Custom Range Popover Trigger */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={handleSelectSingleDateMode}
-                className={`min-h-[38px] px-2 py-1 text-xs font-semibold rounded-lg cursor-pointer ${
-                  activePreset === "single"
-                    ? "bg-blue-700 text-white"
-                    : "bg-slate-100 text-slate-700"
-                }`}
-              >
-                Single Day
-              </button>
-            </div>
-
-            {/* Date Pickers */}
-            {activePreset === "single" ? (
-              <div className="flex items-center justify-between bg-slate-50 border border-blue-200 rounded-lg overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => handleSingleDateValueChange(shiftIsoDate(fromDate, -1))}
-                  className="min-h-[44px] px-3 text-slate-700 border-r border-slate-200 cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <DatePickerInput
-                  value={fromDate}
-                  onChange={(v) => {
-                    if (v) handleSingleDateValueChange(v);
-                  }}
-                  aria-label="Single Date"
-                  showIcon={false}
-                  className="bg-transparent text-sm font-mono font-bold text-slate-900 focus:outline-none text-center"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSingleDateValueChange(shiftIsoDate(fromDate, 1))}
-                  className="min-h-[44px] px-3 text-slate-700 border-l border-slate-200 cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                <div className="grid grid-cols-2 gap-2">
-                  <DatePickerInput
-                    value={customFromInput}
-                    onChange={(v) => {
-                      setCustomFromInput(v);
-                      setActivePreset("custom");
-                    }}
-                    aria-label="From Date"
-                    showIcon={false}
-                    className="w-full min-h-[44px] px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
-                  />
-                  <DatePickerInput
-                    value={customToInput}
-                    onChange={(v) => {
-                      setCustomToInput(v);
-                      setActivePreset("custom");
-                    }}
-                    aria-label="To Date"
-                    showIcon={false}
-                    className="w-full min-h-[44px] px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleApplyCustomDates}
-                  className="w-full min-h-[44px] bg-blue-600 text-white rounded-lg text-xs font-extrabold cursor-pointer"
-                >
-                  Apply Date Range
-                </button>
-              </div>
-            )}
-
-            {/* Facet Dropdowns */}
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={filterProduct}
-                onChange={(e) => setFilterProduct(e.target.value)}
-                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-              >
-                <option value="all">All Products</option>
-                {availableFacets.products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={filterLine}
-                onChange={(e) => setFilterLine(e.target.value)}
-                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-              >
-                <option value="all">All Lines</option>
-                {availableFacets.lines.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={filterShift}
-                onChange={(e) => setFilterShift(e.target.value)}
-                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-              >
-                <option value="all">All Shifts</option>
-                {availableFacets.shifts.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={filterMachine}
-                onChange={(e) => setFilterMachine(e.target.value)}
-                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-              >
-                <option value="all">All Machines</option>
-                {availableFacets.machines.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} {m.isTemp ? "[TEMP]" : ""}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={filterOperator}
-                onChange={(e) => setFilterOperator(e.target.value)}
-                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-              >
-                <option value="all">All Operators</option>
-                {availableFacets.operators.map((op) => (
-                  <option key={op} value={op}>
-                    {op}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={filterIncharge}
-                onChange={(e) => setFilterIncharge(e.target.value)}
-                className="w-full min-h-[44px] px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-              >
-                <option value="all">All Incharges</option>
-                {availableFacets.incharges.map((inc) => (
-                  <option key={inc} value={inc}>
-                    {inc}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Quick Toggles */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setIncludeTempMachines(!includeTempMachines)}
-                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
-                  includeTempMachines
-                    ? "bg-slate-100 text-slate-800 border-slate-300"
-                    : "bg-white text-slate-400 border-slate-200 line-through"
-                }`}
-              >
-                Temp Machines
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !tempOnly;
-                  setTempOnly(next);
-                  if (next) setIncludeTempMachines(true);
-                }}
-                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
-                  tempOnly
-                    ? "bg-amber-100 text-amber-900 border-amber-300 font-bold"
-                    : "bg-white text-slate-600 border-slate-200"
-                }`}
-              >
-                Temp Only
-              </button>
-              <button
-                type="button"
-                onClick={() => setSplitRunsOnly(!splitRunsOnly)}
-                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
-                  splitRunsOnly
-                    ? "bg-purple-100 text-purple-900 border-purple-300 font-bold"
-                    : "bg-white text-slate-600 border-slate-200"
-                }`}
-              >
-                Split Only
-              </button>
-              <button
-                type="button"
-                onClick={() => setOtOnly(!otOnly)}
-                className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
-                  otOnly
-                    ? "bg-amber-100 text-amber-950 border-amber-400 font-bold"
-                    : "bg-white text-slate-600 border-slate-200"
-                }`}
-              >
-                OT Only
-              </button>
-              {hasActiveFacetFilters && (
-                <button
-                  type="button"
-                  onClick={handleResetFilters}
-                  className="min-h-[36px] px-2.5 py-1 text-xs font-bold text-rose-700 bg-rose-50 rounded-lg border border-rose-200 ml-auto cursor-pointer"
-                >
-                  Reset
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ==================================================================== */}
-      {/* TOP UNIFIED FILTER BAR (Desktop Unchanged)                            */}
-      {/* ==================================================================== */}
-      <div className="hidden md:block bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2.5">
-        {/* ROW 1: Date Controls (Left) + Export Actions (Right) */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Left: Quick Preset Pills + Date / Custom Range Pickers Together */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                <span>Range:</span>
-              </span>
-              {(
-                [
-                  { key: "today", label: "Today" },
-                  { key: "yesterday", label: "Yesterday" },
-                  { key: "thisWeek", label: "This Week" },
-                  { key: "lastWeek", label: "Last Week" },
-                  { key: "thisMonth", label: "This Month" },
-                ] as const
-              ).map((p) => {
-                const isSelected = activePreset === p.key;
-                return (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => handleSelectPreset(p.key)}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
-                      isSelected
-                        ? "bg-slate-900 text-white shadow-2xs"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={handleSelectSingleDateMode}
-                className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
-                  activePreset === "single"
-                    ? "bg-blue-700 text-white shadow-2xs"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                }`}
-                title="Inspect a single specific calendar day"
-              >
-                Single Date
-              </button>
-              <button
-                type="button"
-                onClick={handleSelectCustomRangeMode}
-                className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                onClick={() => setIsCustomRangeOpen((v) => !v)}
+                className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                   activePreset === "custom"
-                    ? "bg-slate-900 text-white shadow-2xs"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                 }`}
-                title="Select custom From and To dates"
               >
-                Custom Range
+                <Calendar
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    activePreset === "custom" ? "text-slate-200" : "text-slate-500"
+                  }`}
+                />
+                <span>{customButtonText}</span>
               </button>
-            </div>
 
-            {/* Date Pickers + Apply (Right next to Range pills on the left) */}
-            <div className="flex items-center gap-1.5 flex-wrap sm:pl-2 sm:border-l sm:border-slate-200">
-              {activePreset === "single" ? (
-                <div className="flex items-center bg-slate-50 border border-blue-200 rounded overflow-hidden">
-                  <button
-                    type="button"
-                    title="Previous day"
-                    onClick={() => handleSingleDateValueChange(shiftIsoDate(fromDate, -1))}
-                    className="px-2 py-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200/80 border-r border-slate-200 transition-colors cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <div className="flex items-center gap-1.5 px-2 py-1 text-xs text-slate-700">
-                    <DatePickerInput
-                      value={fromDate}
-                      onChange={(v) => {
-                        if (v) {
-                          handleSingleDateValueChange(v);
-                        }
-                      }}
-                      aria-label="Single Date"
-                      showIcon={false}
-                      className="bg-transparent text-xs font-mono font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                    />
-                    {getShortWeekday(fromDate) && (
-                      <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 text-[10px] font-bold">
-                        {getShortWeekday(fromDate)}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    title="Next day"
-                    onClick={() => handleSingleDateValueChange(shiftIsoDate(fromDate, 1))}
-                    className="px-2 py-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200/80 border-l border-slate-200 transition-colors cursor-pointer"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
+              {isCustomRangeOpen && (
                 <>
-                  <div className="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
-                    <span className="text-[11px] font-semibold text-slate-500">From:</span>
-                    <DatePickerInput
-                      value={customFromInput}
-                      onChange={(v) => {
-                        setCustomFromInput(v);
-                        setActivePreset("custom");
-                      }}
-                      aria-label="From Date"
-                      showIcon={false}
-                      className="bg-transparent text-xs font-mono font-medium text-slate-800 focus:outline-none cursor-pointer"
-                    />
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setIsCustomRangeOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div className="absolute left-0 top-full mt-2 z-40 w-[290px] sm:w-[320px] bg-white rounded-xl border border-slate-200 shadow-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900">
+                        Custom Date Range
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomRangeOpen(false)}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                        aria-label="Close date range popover"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-600 block">
+                          From
+                        </label>
+                        <DatePickerInput
+                          value={customFromInput}
+                          onChange={(v) => setCustomFromInput(v)}
+                          aria-label="From Date"
+                          className="w-full min-h-[40px] px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-600 block">
+                          To
+                        </label>
+                        <DatePickerInput
+                          value={customToInput}
+                          onChange={(v) => setCustomToInput(v)}
+                          aria-label="To Date"
+                          className="w-full min-h-[40px] px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomRangeOpen(false)}
+                        className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyCustomRange(customFromInput, customToInput);
+                          setIsCustomRangeOpen(false);
+                        }}
+                        className="min-h-[38px] px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer shadow-2xs"
+                      >
+                        Apply
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
-                    <span className="text-[11px] font-semibold text-slate-500">To:</span>
-                    <DatePickerInput
-                      value={customToInput}
-                      onChange={(v) => {
-                        setCustomToInput(v);
-                        setActivePreset("custom");
-                      }}
-                      aria-label="To Date"
-                      showIcon={false}
-                      className="bg-transparent text-xs font-mono font-medium text-slate-800 focus:outline-none cursor-pointer"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleApplyCustomDates}
-                    className="px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-bold transition-colors cursor-pointer shadow-2xs"
-                  >
-                    Apply
-                  </button>
                 </>
               )}
             </div>
           </div>
 
-          {/* Right: Run Sheet & Export buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Link
-              href={ROUTES.ANALYTICS_RUN_SHEET}
-              prefetch={true}
-              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
-              title="Open Monthly Run Sheet (Production vs Dispatch vs Inventory Stock)"
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Run Sheet</span>
-            </Link>
-            <button
-              type="button"
-              disabled={filteredRows.length === 0}
-              onClick={handleExportFilteredWorkbook}
-              className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
-              title="Export complete filter-aware multi-sheet Excel workbook"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Export Filtered Excel</span>
-            </button>
-            <button
-              type="button"
-              disabled={filteredRows.length === 0}
-              onClick={handleExportCSV}
-              className="px-2 py-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-              title="Export raw shift logs as CSV"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>CSV</span>
-            </button>
-          </div>
-        </div>
-
-        {/* ROW 2: Instant Client-Side Facet Filters */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <div className="flex items-center gap-1 text-[11px] font-bold text-slate-500 uppercase tracking-wider mr-1">
-            <Filter className="w-3 h-3 text-slate-400" />
-            <span>Filters:</span>
-          </div>
-
-          {/* Product Filter */}
-          <select
-            value={filterProduct}
-            onChange={(e) => setFilterProduct(e.target.value)}
-            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800 max-w-[160px] truncate"
-          >
-            <option value="all">All Products ({availableFacets.products.length})</option>
-            {availableFacets.products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-
-          {/* Line Filter */}
-          <select
-            value={filterLine}
-            onChange={(e) => setFilterLine(e.target.value)}
-            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800"
-          >
-            <option value="all">All Lines ({availableFacets.lines.length})</option>
-            {availableFacets.lines.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
-
-          {/* Shift Filter */}
-          <select
-            value={filterShift}
-            onChange={(e) => setFilterShift(e.target.value)}
-            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800"
-          >
-            <option value="all">All Shifts ({availableFacets.shifts.length})</option>
-            {availableFacets.shifts.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-
-          {/* Machine Filter */}
-          <select
-            value={filterMachine}
-            onChange={(e) => setFilterMachine(e.target.value)}
-            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800 max-w-[160px] truncate"
-          >
-            <option value="all">All Machines ({availableFacets.machines.length})</option>
-            {availableFacets.machines.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name} {m.isTemp ? "[TEMP]" : ""}
-              </option>
-            ))}
-          </select>
-
-          {/* Operator Filter */}
-          <select
-            value={filterOperator}
-            onChange={(e) => setFilterOperator(e.target.value)}
-            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800 max-w-[140px] truncate"
-          >
-            <option value="all">All Operators ({availableFacets.operators.length})</option>
-            {availableFacets.operators.map((op) => (
-              <option key={op} value={op}>
-                {op}
-              </option>
-            ))}
-          </select>
-
-          {/* Incharge Filter */}
-          <select
-            value={filterIncharge}
-            onChange={(e) => setFilterIncharge(e.target.value)}
-            className="text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1 font-medium text-slate-800 focus:outline-none focus:border-slate-800 max-w-[150px] truncate"
-          >
-            <option value="all">All Incharges ({availableFacets.incharges.length})</option>
-            {availableFacets.incharges.map((inc) => (
-              <option key={inc} value={inc}>
-                {inc}
-              </option>
-            ))}
-          </select>
-
-          {/* Quick Toggle Chips */}
-          <div className="flex items-center gap-1.5 ml-auto">
-            <button
-              type="button"
-              onClick={() => setIncludeTempMachines(!includeTempMachines)}
-              className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                includeTempMachines
-                  ? "bg-slate-100 text-slate-800 border-slate-300"
-                  : "bg-white text-slate-400 border-slate-200 line-through"
-              }`}
-            >
-              Temp Machines
-            </button>
-
+          {/* Right: Strictly 3 Clean Action Buttons */}
+          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
             <button
               type="button"
               onClick={() => {
-                const next = !tempOnly;
-                setTempOnly(next);
-                if (next) setIncludeTempMachines(true);
+                setIsCustomRangeOpen(false);
+                setIsFilterModalOpen(true);
               }}
-              className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                tempOnly
-                  ? "bg-amber-100 text-amber-900 border-amber-300 font-bold"
-                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+              className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeFilterCount > 0
+                  ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                  : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
               }`}
             >
-              Temp Only
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSplitRunsOnly(!splitRunsOnly)}
-              className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                splitRunsOnly
-                  ? "bg-purple-100 text-purple-900 border-purple-300 font-bold"
-                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              Split Runs Only
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOtOnly(!otOnly)}
-              className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                otOnly
-                  ? "bg-amber-100 text-amber-950 border-amber-400 font-bold"
-                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
-              title="Filter only runs where machine overtime (OT > 0) was logged"
-            >
-              OT Only
-            </button>
-
-            {hasActiveFacetFilters && (
-              <button
-                type="button"
-                onClick={handleResetFilters}
-                className="px-2 py-0.5 text-[11px] font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 rounded border border-rose-200 flex items-center gap-1 cursor-pointer transition-colors"
-                title="Reset all filters"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ==================================================================== */}
-      {/* TOP OEE EXECUTIVE KPI STRIP (Reflects Active Filters)                 */}
-      {/* ==================================================================== */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
-        {/* HERO CARD: OEE % */}
-        <div
-          className={`col-span-2 lg:col-span-1 p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${getOeeColorClass(
-            overallMetrics.oeePct
-          )}`}
-          title={`OEE = Availability (${overallMetrics.availabilityPct}%) × Productivity (${overallMetrics.productivityPctDisplay !== null ? `${overallMetrics.productivityPctDisplay}%` : "–"}) × Quality (${overallMetrics.qualityPct}%)`}
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-xs font-bold uppercase tracking-wider">Overall OEE</span>
-            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/70 border border-current truncate">
-              Availability × Productivity × Quality
-            </span>
-          </div>
-          <div className="my-2">
-            <div className="text-4xl font-black tracking-tight">{overallMetrics.oeePct}%</div>
-            <div className="text-[11px] font-medium opacity-85 mt-0.5">
-              {overallMetrics.oeePct >= 85
-                ? "World-Class Manufacturing Level"
-                : overallMetrics.oeePct >= 65
-                ? "Typical Plant Performance Level"
-                : "Needs Process Improvement"}
-            </div>
-          </div>
-          <div className="text-[11px] font-mono flex items-center justify-between pt-2 border-t border-current/20 opacity-90 gap-1 flex-wrap">
-            <span>Avail: {overallMetrics.availableMinutes.toFixed(1)}m</span>
-            <span>Plan: {overallMetrics.plannedMinutes.toFixed(1)}m</span>
-            {overallMetrics.totalOvertimeMinutes > 0 && (
-              <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
-                +{overallMetrics.totalOvertimeMinutes}m OT
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* CARD 2: Availability */}
-        <div
-          className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.availability.cardBorderClass}`}
-          title="Availability % = (Total Time − Power − Break Down) / Total Time"
-        >
-          <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
-              <span className="flex items-center gap-1.5">
-                <Clock className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.availability.iconClass}`} />
-                <span>Availability</span>
-              </span>
-              <span className={`text-sm font-extrabold ${OEE_METRIC_COLORS.availability.textClass}`}>
-                {overallMetrics.availabilityPct}%
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-400">Excl. Power + Break Down</div>
-            <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
-              <div
-                className={`${OEE_METRIC_COLORS.availability.barClass} h-full rounded-full transition-all duration-300`}
-                style={{ width: `${Math.min(100, overallMetrics.availabilityPct)}%` }}
-              />
-            </div>
-          </div>
-          <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Available Time:</span>
-              <span className="font-mono font-bold text-slate-800">
-                {overallMetrics.availableMinutes.toLocaleString()} m
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Power + Break Down:</span>
-              <span className={`font-mono font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
-                {overallMetrics.availabilityLossMinutes.toLocaleString()} m
-              </span>
-            </div>
-            {overallMetrics.totalOvertimeMinutes > 0 && (
-              <div className="flex justify-between">
-                <span className="text-amber-700 font-semibold">OT Logged:</span>
-                <span className="font-mono font-bold text-amber-800">
-                  {(overallMetrics.totalOvertimeMinutes / 60).toFixed(1)} hrs ({overallMetrics.totalOvertimeMinutes.toLocaleString()} mins)
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-teal-500 text-white text-[10px] font-extrabold leading-none">
+                  {activeFilterCount}
                 </span>
-              </div>
-            )}
-          </div>
-        </div>
+              )}
+            </button>
 
-        {/* CARD 3: Productivity % */}
-        <div
-          className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.productivity.cardBorderClass}`}
-          title={buildProductivityTooltip(overallMetrics.totalActual, overallMetrics)}
-        >
-          <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
-              <span className="flex items-center gap-1.5">
-                <Cpu className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.productivity.iconClass}`} />
-                <span>Productivity</span>
-              </span>
-              <span
-                className={`text-sm font-extrabold ${
-                  overallMetrics.productivityPctDisplay !== null
-                    ? OEE_METRIC_COLORS.productivity.textClass
-                    : "text-slate-400"
-                }`}
-              >
-                {overallMetrics.productivityPctDisplay !== null
-                  ? `${overallMetrics.productivityPctDisplay}%`
-                  : "–"}
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-400">(Actual × CT) / Available Time</div>
-            <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
-              <div
-                className={`${OEE_METRIC_COLORS.productivity.barClass} h-full rounded-full transition-all duration-300`}
-                style={{ width: `${Math.min(100, overallMetrics.productivityPct)}%` }}
-              />
-            </div>
-          </div>
-          <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Productive Mins:</span>
-              <span className="font-mono font-bold text-slate-800">
-                {overallMetrics.productiveMinutes.toLocaleString()} m
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Available Time:</span>
-              <span className="font-mono font-bold text-slate-700">
-                {overallMetrics.availableMinutes.toLocaleString()} m
-              </span>
-            </div>
-          </div>
-        </div>
+            <Link
+              href={ROUTES.ANALYTICS_YESTERDAY}
+              prefetch={true}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+              title="Open Last Working Day Machine Report (Grouped by Line)"
+            >
+              <History className="w-3.5 h-3.5 shrink-0" />
+              <span>Yesterday</span>
+            </Link>
 
-        {/* CARD 4: Quality */}
-        <div
-          className={`bg-white p-4 rounded-lg border shadow-2xs flex flex-col justify-between ${OEE_METRIC_COLORS.quality.cardBorderClass}`}
-          title={`Post-QC Quality = Good Output (${overallMetrics.goodOutput}) / Actual (${overallMetrics.totalActual}) — ${overallMetrics.totalQcDefects ?? 0} QC defects (${overallMetrics.totalQcRework ?? 0} Rework, ${overallMetrics.totalQcScrap ?? 0} Rejected)`}
-        >
-          <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-0.5">
-              <span className="flex items-center gap-1.5">
-                <CheckCircle2 className={`w-3.5 h-3.5 ${OEE_METRIC_COLORS.quality.iconClass}`} />
-                <span>Quality</span>
-              </span>
-              <span className={`text-sm font-extrabold ${OEE_METRIC_COLORS.quality.textClass}`}>
-                {overallMetrics.qualityPct}%
-              </span>
-            </div>
-            <div className={`text-[10px] font-medium ${OEE_METRIC_COLORS.quality.textClass}`}>
-              {(overallMetrics.totalQcDefects ?? 0) > 0
-                ? `Post-QC (${overallMetrics.totalQcDefects} defects: ${overallMetrics.totalQcRework ?? 0} Rew / ${overallMetrics.totalQcScrap ?? 0} Rej)`
-                : "Post-QC Quality (100% if Pending QC)"}
-            </div>
-            <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
-              <div
-                className={`${OEE_METRIC_COLORS.quality.barClass} h-full rounded-full transition-all duration-300`}
-                style={{ width: `${Math.min(100, overallMetrics.qualityPct)}%` }}
-              />
-            </div>
-          </div>
-          <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Good Output:</span>
-              <span className="font-mono font-bold text-emerald-700">
-                {overallMetrics.goodOutput.toLocaleString()} pcs
-              </span>
-            </div>
-          </div>
-        </div>
+            <Link
+              href={ROUTES.ANALYTICS_RUN_SHEET}
+              prefetch={true}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+              title="Open Monthly Run Sheet"
+            >
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <span>Run Sheet</span>
+            </Link>
 
-        {/* CARD 5: Plan Achievement & Pre-QC */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
-              <span className="flex items-center gap-1.5">
-                <Target className="w-3.5 h-3.5 text-purple-600" />
-                <span>Plan Achievement</span>
-              </span>
-              <span className="text-sm font-extrabold text-slate-900">{overallMetrics.planAchievementPct}%</span>
-            </div>
-            <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden my-2">
-              <div
-                className="bg-purple-600 h-full rounded-full transition-all duration-300"
-                style={{ width: `${Math.min(100, overallMetrics.planAchievementPct)}%` }}
-              />
-            </div>
-          </div>
-          <div className="space-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Actual / Std:</span>
-              <span className="font-mono font-bold text-slate-800">
-                {overallMetrics.totalActual.toLocaleString()} / {overallMetrics.totalStd.toLocaleString()}
-              </span>
-            </div>
-            <div className="flex justify-between items-baseline pt-1 border-t border-slate-100">
-              <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                <Package className="w-3 h-3" />
-                <span>Pre-QC Prod:</span>
-              </span>
-              <span className="font-mono font-bold text-emerald-700">
-                {totalFinishedProduction.toLocaleString()} pcs
-              </span>
-            </div>
+            <button
+              type="button"
+              disabled={filteredRows.length === 0 || isExportingFiltered}
+              onClick={handleExportFilteredWorkbook}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Export filtered analytics report to Excel"
+            >
+              {isExportingFiltered ? (
+                <Spinner size="xs" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-emerald-700" />
+              )}
+              <span>{isExportingFiltered ? "Exporting..." : "Export"}</span>
+            </button>
           </div>
         </div>
       </div>
 
-      {/* 9-CATEGORY DOWNTIME STRIP */}
-      <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-2xs space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-              <span className={`w-2 h-2 rounded-full ${TOTAL_DOWNTIME_THEME.dotBgClass}`} />
-              <span>9 Breakdown Categories:</span>
-            </span>
-            <span className="text-slate-500 text-[11px]">
-              Total Downtime: <strong className={`font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>{overallMetrics.downtimeMinutes} mins</strong>
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 text-[11px] font-mono">
-            {overallMetrics.totalOvertimeMinutes > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold">
-                {overallMetrics.overtimeRowsCount} OT Runs (+{overallMetrics.totalOvertimeMinutes}m)
+      {/* ==================================================================== */}
+      {/* ACTIVE FILTER CHIPS ROW (Hidden completely when 0 filters active)    */}
+      {/* ==================================================================== */}
+      {activeFilterCount > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-1">
+          {selectedLines.map((line) => (
+            <button
+              key={`chip_line_${line}`}
+              type="button"
+              onClick={() => removeFilterChip("line", line)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+            >
+              <span>{line}</span>
+              <X className="w-3 h-3 text-slate-400" />
+            </button>
+          ))}
+          {selectedShifts.map((shift) => (
+            <button
+              key={`chip_shift_${shift}`}
+              type="button"
+              onClick={() => removeFilterChip("shift", shift)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+            >
+              <span>{getShortShiftLabel(shift)}</span>
+              <X className="w-3 h-3 text-slate-400" />
+            </button>
+          ))}
+          {selectedItemKeys.map((itemKey) => (
+            <button
+              key={`chip_item_${itemKey}`}
+              type="button"
+              onClick={() => removeFilterChip("item", itemKey)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+            >
+              <span className="max-w-[180px] truncate">
+                {itemLabelByKey.get(itemKey) || itemKey}
               </span>
-            )}
-            {overallMetrics.tempMachineRunsCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
-                {overallMetrics.tempMachineRunsCount} Temp Machine Runs
+              <X className="w-3 h-3 text-slate-400 shrink-0" />
+            </button>
+          ))}
+          {selectedMachineIds.map((machineId) => (
+            <button
+              key={`chip_mach_${machineId}`}
+              type="button"
+              onClick={() => removeFilterChip("machine", machineId)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+            >
+              <span className="max-w-[160px] truncate">
+                {machineLabelById.get(machineId) || machineId}
               </span>
-            )}
-            {overallMetrics.splitRunsCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
-                {overallMetrics.splitRunsCount} Split Runs
-              </span>
-            )}
-            <span className="text-slate-400">({overallMetrics.rowCount} log records)</span>
-          </div>
+              <X className="w-3 h-3 text-slate-400 shrink-0" />
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="px-2 py-1 text-xs font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+          >
+            Clear all
+          </button>
         </div>
-
-        {/* Stacked CSS Bar */}
-        {overallMetrics.downtimeMinutes > 0 && (
-          <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-100">
-            {BD_KEYS.map((k) => {
-              const val = overallMetrics.breakdownTotals[k];
-              if (val <= 0) return null;
-              return (
-                <div
-                  key={k}
-                  style={{
-                    width: `${(val / overallMetrics.downtimeMinutes) * 100}%`,
-                  }}
-                  className={`${DOWNTIME_PALETTE[k].barBgClass} h-full`}
-                  title={`${DOWNTIME_PALETTE[k].shortLabel}: ${val}m`}
-                />
-              );
-            })}
-          </div>
-        )}
-
-        {/* Breakdown category chips */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-2 pt-1">
-          {BD_KEYS.map((k) => {
-            const theme = DOWNTIME_PALETTE[k];
-            const val = overallMetrics.breakdownTotals[k];
-            const pct =
-              overallMetrics.downtimeMinutes > 0
-                ? Math.round((val / overallMetrics.downtimeMinutes) * 100)
-                : 0;
-            return (
-              <div key={k} className={`p-1.5 rounded border text-center ${theme.chipClass}`}>
-                <div className="text-[10px] font-bold uppercase truncate flex items-center justify-center gap-1">
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.dotBgClass}`} />
-                  <span className="truncate">{theme.shortLabel}</span>
-                </div>
-                <div className="text-xs font-mono font-bold mt-0.5">{val} m</div>
-                <div className="text-[10px] text-slate-500 font-mono">{pct}%</div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      )}
 
       {/* ==================================================================== */}
-      {/* 5-TAB ANALYTICS WORKSPACE                                             */}
+      {/* COMPACT 5-CARD EXECUTIVE KPI STRIP                                   */}
       {/* ==================================================================== */}
-      <div className="bg-white rounded-lg border border-slate-200 shadow-2xs overflow-hidden">
-        {/* Tab Navigation Header */}
-        <div className="flex border-b border-slate-200 bg-slate-50 overflow-x-auto">
+      <ExecutiveKpiStrip metrics={overallMetrics} />
+
+      {/* ==================================================================== */}
+      {/* ANALYTICS WORKSPACE                                                  */}
+      {/* ==================================================================== */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+        {/* Clean Section Tabs */}
+        <div className="flex border-b border-slate-200 bg-slate-50/80 overflow-x-auto">
           {[
-            { id: "product", slug: "product" as AnalyticsTabKey, label: "By Product (Lines & Machines)", icon: Package },
+            { id: "product", slug: "product" as AnalyticsTabKey, label: "By Product", icon: Package },
+            { id: "machine", slug: "machine" as AnalyticsTabKey, label: "By Machine", icon: Cpu },
             { id: "line", slug: "line" as AnalyticsTabKey, label: "By Line", icon: Layers },
             { id: "shift", slug: "shift" as AnalyticsTabKey, label: "By Shift", icon: Clock },
-            { id: "period", slug: "period" as AnalyticsTabKey, label: "By Day / Week", icon: Calendar },
-            { id: "machine", slug: "machine" as AnalyticsTabKey, label: "By Machine", icon: Cpu },
+            { id: "period", slug: "period" as AnalyticsTabKey, label: "By Day", icon: Calendar },
             { id: "daily_sheet", slug: "daily-sheet" as AnalyticsTabKey, label: "Daily Sheet", icon: FileText },
           ].map((t) => {
             const Icon = t.icon;
@@ -2140,86 +1586,69 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   groupBy: machineGroupBy,
                 })}
                 prefetch={true}
-                className={`min-h-[44px] md:min-h-0 px-3.5 md:px-4 py-2.5 text-xs font-bold flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-[44px] px-4 py-2.5 text-xs sm:text-[13px] font-bold flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer transition-colors ${
                   isActive
                     ? "border-slate-900 text-slate-900 bg-white"
-                    : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/70"
+                    : "border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/70"
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 ${isActive ? "text-blue-600" : "text-slate-400"}`} />
+                <Icon className={`w-3.5 h-3.5 ${isActive ? "text-slate-900" : "text-slate-400"}`} />
                 <span>{t.label}</span>
               </Link>
             );
           })}
         </div>
 
-        {/* TAB 1: BY PRODUCT (LINES & MACHINES) */}
+        {/* TAB 1: BY PRODUCT */}
         {activeTab === "product" && (
-          <div className="p-4 space-y-4">
+          <div className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Product Traceability & Machine Matrix</h3>
+                <h3 className="text-sm font-bold text-slate-900">Product Performance</h3>
                 <p className="text-xs text-slate-500">
-                  Detailed view of every Line, Machine, and Operation used to manufacture each component.
+                  Pre-QC production, machine operations, and Post-QC quality by item.
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                {/* Segmented View Toggle */}
-                <div className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-md">
+                {/* 2-Way View Toggle */}
+                <div className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setProductMatrixView("category")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer ${
                       productMatrixView === "category"
                         ? "bg-white text-slate-900 shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    By Category
+                    Summary
                   </button>
                   <button
                     type="button"
                     onClick={() => setProductMatrixView("line_machine")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
-                      productMatrixView === "line_machine"
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                      productMatrixView !== "category"
                         ? "bg-white text-slate-900 shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    By Line & Machine
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProductMatrixView("operation")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
-                      productMatrixView === "operation"
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    By Operation (Combined)
+                    By Machine &amp; Operation
                   </button>
                 </div>
 
-                <div className="relative w-64 sm:w-72">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                  <input
-                    type="text"
-                    placeholder="Search Product Name or Code..."
-                    value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
-                  />
-                </div>
                 <button
                   type="button"
-                  disabled={productMatrix.length === 0}
+                  disabled={productMatrix.length === 0 || isExportingTab}
                   onClick={() => handleExportActiveTab("product")}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded shadow-2xs transition-colors cursor-pointer"
-                  title="Export Product Traceability Matrix to Excel"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-2xs transition-colors cursor-pointer"
+                  title="Export Product Performance to Excel"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Export Product Matrix</span>
+                  {isExportingTab ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isExportingTab ? "Exporting..." : "Export"}</span>
                 </button>
               </div>
             </div>
@@ -2339,12 +1768,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           </div>
                           <button
                             type="button"
+                            disabled={exportingItemKey === prod.productKey}
                             onClick={(e) => handleExportItemTraceability(e, prod)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded shadow-2xs transition-colors cursor-pointer ml-1"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 rounded shadow-2xs transition-colors cursor-pointer ml-1"
                             title={`Export multi-sheet Excel workbook for ${prod.productName}`}
                           >
-                            <FileSpreadsheet className="w-3 h-3" />
-                            <span>Export Excel</span>
+                            {exportingItemKey === prod.productKey ? (
+                              <Spinner size="xs" />
+                            ) : (
+                              <FileSpreadsheet className="w-3 h-3" />
+                            )}
+                            <span>{exportingItemKey === prod.productKey ? "Exporting..." : "Export Excel"}</span>
                           </button>
                         </div>
                       </div>
@@ -2365,12 +1799,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             </span>
                             <button
                               type="button"
+                              disabled={exportingItemKey === prod.productKey}
                               onClick={(e) => handleExportItemTraceability(e, prod)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 rounded transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 disabled:opacity-60 border border-emerald-300 rounded transition-colors cursor-pointer"
                               title={`Export multi-sheet Excel workbook for ${prod.productName}`}
                             >
-                              <FileSpreadsheet className="w-3 h-3" />
-                              <span>Export Item Excel</span>
+                              {exportingItemKey === prod.productKey ? (
+                                <Spinner size="xs" />
+                              ) : (
+                                <FileSpreadsheet className="w-3 h-3" />
+                              )}
+                              <span>{exportingItemKey === prod.productKey ? "Exporting..." : "Export Item Excel"}</span>
                             </button>
                           </div>
                           <div className="md:hidden divide-y divide-slate-200 bg-white">
@@ -3025,13 +2464,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               </div>
               <button
                 type="button"
-                disabled={lineRollups.length === 0}
+                disabled={lineRollups.length === 0 || isExportingTab}
                 onClick={() => handleExportActiveTab("line")}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded shadow-2xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-2xs transition-colors cursor-pointer"
                 title="Export Line Performance Matrix to Excel"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Export Line Matrix</span>
+                {isExportingTab ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                )}
+                <span>{isExportingTab ? "Exporting..." : "Export"}</span>
               </button>
             </div>
 
@@ -3226,13 +2669,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 )}
                 <button
                   type="button"
-                  disabled={shiftRollups.length === 0}
+                  disabled={shiftRollups.length === 0 || isExportingTab}
                   onClick={() => handleExportActiveTab("shift")}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded shadow-2xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-2xs transition-colors cursor-pointer"
                   title="Export Shift Efficiency Matrix to Excel"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Export Shift Matrix</span>
+                  {isExportingTab ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isExportingTab ? "Exporting..." : "Export"}</span>
                 </button>
               </div>
             </div>
@@ -3695,13 +3142,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 </div>
                 <button
                   type="button"
-                  disabled={periodRollups.length === 0}
+                  disabled={periodRollups.length === 0 || isExportingTab}
                   onClick={() => handleExportActiveTab("period")}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded shadow-2xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-2xs transition-colors cursor-pointer"
                   title={`Export ${periodGranularity === "week" ? "Weekly" : "Daily"} Manufacturing Matrix to Excel`}
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Export {periodGranularity === "week" ? "Weekly" : "Daily"} Matrix</span>
+                  {isExportingTab ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isExportingTab ? "Exporting..." : "Export"}</span>
                 </button>
               </div>
             </div>
@@ -3796,7 +3247,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     setShiftSheetModal({
                                       date: p.periodKey,
                                       shift: st.shift,
-                                      line: filterLine !== "all" ? filterLine : undefined,
+                                      line: selectedLines.length === 1 ? selectedLines[0] : undefined,
                                     })
                                   }
                                   className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-800 cursor-pointer"
@@ -4211,7 +3662,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                     setShiftSheetModal({
                                                       date: p.periodKey,
                                                       shift: shiftRow.shift,
-                                                      line: filterLine !== "all" ? filterLine : undefined,
+                                                      line: selectedLines.length === 1 ? selectedLines[0] : undefined,
                                                     });
                                                   }}
                                                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer"
@@ -4243,59 +3694,22 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
         {/* TAB 5: BY MACHINE */}
         {activeTab === "machine" && (
-          <div className="p-4 space-y-4">
+          <div className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Machine OEE, Output & Downtime Matrix</h3>
+                <h3 className="text-sm font-bold text-slate-900">Machine Performance &amp; Downtime</h3>
                 <p className="text-xs text-slate-500">
-                  Comprehensive performance ranking across permanent and temporary machines.
+                  OEE, output, and 9-category breakdown across machines. Click column headers to sort.
                 </p>
               </div>
 
-              {/* Group Toggle, View DT Toggle, Sort Controls & Export */}
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-md">
-                  <button
-                    type="button"
-                    onClick={() => setMachineGroupBy("none")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
-                      machineGroupBy === "none"
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Flat (All)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMachineGroupBy("line")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
-                      machineGroupBy === "line"
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Group by Line
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMachineGroupBy("item")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
-                      machineGroupBy === "item"
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Group by Item
-                  </button>
-                </div>
-
-                {/* OEE Overview vs View DT Switch */}
-                <div className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-md">
+                {/* OEE Overview vs Downtime Breakdown 2-Way Toggle */}
+                <div className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setMachineMatrixView("oee")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer ${
                       machineMatrixView === "oee"
                         ? "bg-white text-slate-900 shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
@@ -4306,67 +3720,49 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   <button
                     type="button"
                     onClick={() => setMachineMatrixView("dt")}
-                    className={`px-2.5 py-1 text-xs font-bold rounded transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer ${
                       machineMatrixView === "dt"
                         ? "bg-rose-600 text-white shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
-                    title="Show all 7 breakdown downtime categories per machine"
+                    title="Show all 9 downtime categories per machine"
                   >
-                    View DT
+                    Downtime Breakdown
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <span className="font-semibold text-slate-500">Sort By:</span>
-                  <select
-                    value={machineSortKey}
-                    onChange={(e) =>
-                      setMachineSortKey(e.target.value as MachineSortKey)
-                    }
-                    className="bg-slate-50 border border-slate-200 rounded px-2 py-1 font-semibold text-slate-800"
-                  >
-                    <option value="oee">OEE %</option>
-                    <option value="availability">Availability %</option>
-                    <option value="productivity">Productivity %</option>
-                    <option value="quality">Quality %</option>
-                    <option value="actual">Actual Output</option>
-                    <option value="downtime">Downtime Minutes</option>
-                    <option value="name">Machine Name</option>
-                    <optgroup label="Downtime Categories">
-                      <option value="totalBd">Total BD (m)</option>
-                      <option value="bdPct">BD %</option>
-                      {MACHINE_DT_CATEGORIES.map((cat) => (
-                        <option key={cat.key} value={cat.key}>
-                          {cat.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setMachineSortOrder(machineSortOrder === "asc" ? "desc" : "asc")}
-                    className="p-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                    title="Toggle sort direction"
-                  >
-                    <ArrowUpDown className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                {/* Subtle Group by Line Toggle */}
                 <button
                   type="button"
-                  disabled={machineRollups.length === 0}
+                  onClick={() =>
+                    setMachineGroupBy(machineGroupBy === "line" ? "none" : "line")
+                  }
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    machineGroupBy === "line"
+                      ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  Group by Line
+                </button>
+
+                <button
+                  type="button"
+                  disabled={machineRollups.length === 0 || isExportingTab}
                   onClick={() => handleExportActiveTab("machine")}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded shadow-2xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-2xs transition-colors cursor-pointer"
                   title={
                     machineMatrixView === "dt"
-                      ? "Export Machine Downtime Categories Matrix to Excel"
-                      : "Export Machine Performance Matrix to Excel"
+                      ? "Export Machine Downtime Breakdown to Excel"
+                      : "Export Machine Performance to Excel"
                   }
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>
-                    {machineMatrixView === "dt" ? "Export DT Matrix" : "Export Machine Matrix"}
-                  </span>
+                  {isExportingTab ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isExportingTab ? "Exporting..." : "Export"}</span>
                 </button>
               </div>
             </div>
@@ -5455,6 +4851,20 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           );
         })()}
       </div>
+
+      <AnalyticsFilterModal
+        isOpen={isFilterModalOpen}
+        onClose={() => setIsFilterModalOpen(false)}
+        availableLines={availableFilterOptions.lines}
+        availableShifts={availableFilterOptions.shifts}
+        availableItems={availableFilterOptions.items}
+        availableMachines={availableFilterOptions.machines}
+        selectedLines={selectedLines}
+        selectedShifts={selectedShifts}
+        selectedItemKeys={selectedItemKeys}
+        selectedMachineIds={selectedMachineIds}
+        onApply={applyFilters}
+      />
 
       <ShiftSheetPreviewModal
         isOpen={Boolean(shiftSheetModal)}

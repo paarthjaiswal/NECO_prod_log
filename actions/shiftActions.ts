@@ -3445,3 +3445,76 @@ export async function getAnalyticsBundle(
     qcAttributions: qcData.attributions,
   };
 }
+
+function getTodayIstDateString(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+  }).format(new Date());
+}
+
+export async function getLastWorkingDayBundle(
+  beforeDateIso?: string,
+  exactDateIso?: string
+): Promise<{
+  date: string | null;
+  logs: MachineShiftRow[];
+  itemProduction: ShiftItemProductionRow[];
+  incharges: ShiftLineInchargeRecord[];
+  qcInspections: QcBatchInspection[];
+  qcAttributions: QcDefectAttribution[];
+}> {
+  const rawExact = (exactDateIso || "").trim();
+  let targetDate: string | null = /^\d{4}-\d{2}-\d{2}$/.test(rawExact)
+    ? rawExact
+    : null;
+
+  if (!targetDate) {
+    const rawBefore = (beforeDateIso || "").trim();
+    const cutoffDate = /^\d{4}-\d{2}-\d{2}$/.test(rawBefore)
+      ? rawBefore
+      : getTodayIstDateString();
+
+    const supabase = createAdminClient();
+    const { data: latestRow, error: latestError } = await supabase
+      .from("shift_logs")
+      .select("log_date")
+      .lt("log_date", cutoffDate)
+      .order("log_date", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (latestError) {
+      console.error("getLastWorkingDayBundle lookup error:", latestError.message);
+      throw new Error(`Failed to resolve last working day: ${latestError.message}`);
+    }
+
+    targetDate = (latestRow?.log_date || "").trim() || null;
+  }
+
+  if (!targetDate) {
+    return {
+      date: null,
+      logs: [],
+      itemProduction: [],
+      incharges: [],
+      qcInspections: [],
+      qcAttributions: [],
+    };
+  }
+
+  const [logs, itemProduction, incharges, qcData] = await Promise.all([
+    getAnalyticsLogs(targetDate, targetDate),
+    getAnalyticsItemProduction(targetDate, targetDate),
+    getAnalyticsShiftLineIncharges(targetDate, targetDate),
+    getAnalyticsQcData(targetDate, targetDate),
+  ]);
+
+  return {
+    date: targetDate,
+    logs,
+    itemProduction,
+    incharges,
+    qcInspections: qcData.inspections,
+    qcAttributions: qcData.attributions,
+  };
+}

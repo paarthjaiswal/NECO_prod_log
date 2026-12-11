@@ -27,14 +27,15 @@ import {
   ShiftLineInchargeRecord,
 } from "@/types";
 
-export type AnalyticsPresetKey =
-  | "today"
-  | "yesterday"
-  | "thisWeek"
-  | "lastWeek"
-  | "thisMonth"
-  | "single"
-  | "custom";
+export type AnalyticsDateMode = "day" | "last7" | "custom";
+export type AnalyticsPresetKey = AnalyticsDateMode;
+
+export interface AnalyticsFilterSelection {
+  lines: string[];
+  shifts: string[];
+  itemKeys: string[];
+  machineIds: string[];
+}
 
 export type MachineSortKey =
   | "oee"
@@ -67,52 +68,39 @@ function getLocalDateString(d: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function computeAnalyticsPresetDates(refDate?: string): Record<
-  "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth",
-  { from: string; to: string }
-> {
-  const now = refDate ? new Date(refDate + "T00:00:00") : new Date();
-  const todayStr = getLocalDateString(now);
+function shiftIsoDateLocal(iso: string, deltaDays: number): string {
+  const parts = (iso || "").split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => isNaN(n))) return iso;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return d.toISOString().slice(0, 10);
+}
 
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = getLocalDateString(yesterday);
-
-  // This Week (Monday to today)
-  const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0
-  const thisWeekMon = new Date(now);
-  thisWeekMon.setDate(now.getDate() - dayOfWeek);
-  const thisWeekStr = getLocalDateString(thisWeekMon);
-
-  // Last Week (Monday to Sunday of last week)
-  const lastWeekMon = new Date(thisWeekMon);
-  lastWeekMon.setDate(thisWeekMon.getDate() - 7);
-  const lastWeekSun = new Date(thisWeekMon);
-  lastWeekSun.setDate(thisWeekMon.getDate() - 1);
-
-  // This Month (1st of month to today)
-  const thisMonth1st = new Date(now.getFullYear(), now.getMonth(), 1);
-  const thisMonthStr = getLocalDateString(thisMonth1st);
+export function computeAnalyticsPresetDates(refDate?: string): {
+  day: { from: string; to: string };
+  last7: { from: string; to: string };
+  today: { from: string; to: string };
+} {
+  const fallbackToday = getLocalDateString(new Date());
+  const todayStr =
+    refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate) ? refDate : fallbackToday;
+  const last7From = shiftIsoDateLocal(todayStr, -6);
 
   return {
+    day: { from: todayStr, to: todayStr },
+    last7: { from: last7From, to: todayStr },
     today: { from: todayStr, to: todayStr },
-    yesterday: { from: yesterdayStr, to: yesterdayStr },
-    thisWeek: { from: thisWeekStr, to: todayStr },
-    lastWeek: {
-      from: getLocalDateString(lastWeekMon),
-      to: getLocalDateString(lastWeekSun),
-    },
-    thisMonth: { from: thisMonthStr, to: todayStr },
   };
 }
 
 export interface AnalyticsStateContextValue {
-  initialPresets: Record<
-    "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth",
-    { from: string; to: string }
-  >;
-  activePreset: AnalyticsPresetKey;
-  setActivePreset: React.Dispatch<React.SetStateAction<AnalyticsPresetKey>>;
+  initialPresets: {
+    day: { from: string; to: string };
+    last7: { from: string; to: string };
+    today: { from: string; to: string };
+  };
+  todayIso: string;
+  activePreset: AnalyticsDateMode;
+  setActivePreset: React.Dispatch<React.SetStateAction<AnalyticsDateMode>>;
   fromDate: string;
   setFromDate: React.Dispatch<React.SetStateAction<string>>;
   toDate: string;
@@ -132,39 +120,28 @@ export interface AnalyticsStateContextValue {
   isAnalyticsLoading: boolean;
   fetchRange: (from: string, to: string) => Promise<void>;
   invalidateCache: () => void;
+  selectDayMode: (dateIso?: string) => void;
+  selectLast7Mode: () => void;
+  applyCustomRange: (fromIso: string, toIso: string) => void;
   handleDateRangeChange: (from: string, to: string, preset?: string) => void;
-  handleSelectPreset: (
-    key: "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth"
-  ) => void;
   handleSelectSingleDateMode: () => void;
   handleSingleDateValueChange: (nextDate: string) => void;
   handleSelectCustomRangeMode: () => void;
   handleApplyCustomDates: () => void;
-  filterProduct: string;
-  setFilterProduct: React.Dispatch<React.SetStateAction<string>>;
-  filterLine: string;
-  setFilterLine: React.Dispatch<React.SetStateAction<string>>;
-  filterShift: string;
-  setFilterShift: React.Dispatch<React.SetStateAction<string>>;
-  filterMachine: string;
-  setFilterMachine: React.Dispatch<React.SetStateAction<string>>;
-  filterOperator: string;
-  setFilterOperator: React.Dispatch<React.SetStateAction<string>>;
-  filterIncharge: string;
-  setFilterIncharge: React.Dispatch<React.SetStateAction<string>>;
-  includeTempMachines: boolean;
-  setIncludeTempMachines: React.Dispatch<React.SetStateAction<boolean>>;
-  tempOnly: boolean;
-  setTempOnly: React.Dispatch<React.SetStateAction<boolean>>;
-  splitRunsOnly: boolean;
-  setSplitRunsOnly: React.Dispatch<React.SetStateAction<boolean>>;
-  otOnly: boolean;
-  setOtOnly: React.Dispatch<React.SetStateAction<boolean>>;
+  selectedLines: string[];
+  selectedShifts: string[];
+  selectedItemKeys: string[];
+  selectedMachineIds: string[];
+  activeFilterCount: number;
+  applyFilters: (next: AnalyticsFilterSelection) => void;
+  clearAllFilters: () => void;
+  removeFilterChip: (
+    type: "line" | "shift" | "item" | "machine",
+    value: string
+  ) => void;
   handleResetFilters: () => void;
   periodGranularity: PeriodGranularity;
   setPeriodGranularity: React.Dispatch<React.SetStateAction<PeriodGranularity>>;
-  productSearch: string;
-  setProductSearch: React.Dispatch<React.SetStateAction<string>>;
   productMatrixView: ProductMatrixView;
   setProductMatrixView: React.Dispatch<React.SetStateAction<ProductMatrixView>>;
   machineMatrixView: MachineMatrixView;
@@ -201,7 +178,9 @@ export function AnalyticsStateProvider({
 }) {
   const pathname = usePathname();
   const isAnalyticsRoute = Boolean(
-    pathname?.startsWith("/analytics") && !pathname?.startsWith("/analytics/run-sheet")
+    pathname?.startsWith("/analytics") &&
+      !pathname?.startsWith("/analytics/run-sheet") &&
+      !pathname?.startsWith("/analytics/yesterday")
   );
   const { runWithFeedback, cancelLoadingKey, setSourceLoading } = useFeedback();
 
@@ -210,15 +189,14 @@ export function AnalyticsStateProvider({
     [selectedDate]
   );
 
-  const [activePreset, setActivePreset] =
-    useState<AnalyticsPresetKey>("thisWeek");
-  const [fromDate, setFromDate] = useState<string>(initialPresets.thisWeek.from);
-  const [toDate, setToDate] = useState<string>(initialPresets.thisWeek.to);
+  const [activePreset, setActivePreset] = useState<AnalyticsDateMode>("last7");
+  const [fromDate, setFromDate] = useState<string>(initialPresets.last7.from);
+  const [toDate, setToDate] = useState<string>(initialPresets.last7.to);
   const [customFromInput, setCustomFromInput] = useState<string>(
-    initialPresets.thisWeek.from
+    initialPresets.last7.from
   );
   const [customToInput, setCustomToInput] = useState<string>(
-    initialPresets.thisWeek.to
+    initialPresets.last7.to
   );
   const [isUrlHydrated, setIsUrlHydrated] = useState<boolean>(false);
 
@@ -236,21 +214,14 @@ export function AnalyticsStateProvider({
   );
   const [hasSettledRange, setHasSettledRange] = useState<string>("");
 
-  // Facets & sub-view state preserved across route switches
-  const [filterProduct, setFilterProduct] = useState<string>("all");
-  const [filterLine, setFilterLine] = useState<string>("all");
-  const [filterShift, setFilterShift] = useState<string>("all");
-  const [filterMachine, setFilterMachine] = useState<string>("all");
-  const [filterOperator, setFilterOperator] = useState<string>("all");
-  const [filterIncharge, setFilterIncharge] = useState<string>("all");
-  const [includeTempMachines, setIncludeTempMachines] = useState<boolean>(true);
-  const [tempOnly, setTempOnly] = useState<boolean>(false);
-  const [splitRunsOnly, setSplitRunsOnly] = useState<boolean>(false);
-  const [otOnly, setOtOnly] = useState<boolean>(false);
+  // Multi-select filter arrays (empty array = All)
+  const [selectedLines, setSelectedLines] = useState<string[]>([]);
+  const [selectedShifts, setSelectedShifts] = useState<string[]>([]);
+  const [selectedItemKeys, setSelectedItemKeys] = useState<string[]>([]);
+  const [selectedMachineIds, setSelectedMachineIds] = useState<string[]>([]);
 
   const [periodGranularity, setPeriodGranularity] =
     useState<PeriodGranularity>("day");
-  const [productSearch, setProductSearch] = useState<string>("");
   const [productMatrixView, setProductMatrixView] =
     useState<ProductMatrixView>("category");
   const [machineMatrixView, setMachineMatrixView] =
@@ -280,49 +251,58 @@ export function AnalyticsStateProvider({
     try {
       if (window.location.pathname.startsWith("/analytics")) {
         const sp = new URLSearchParams(window.location.search);
-        const qPreset = sp.get("preset") as AnalyticsPresetKey | null;
+        const qPreset = sp.get("preset");
         const qFrom = sp.get("from");
         const qTo = sp.get("to");
         const qProdView = sp.get("productView") as ProductMatrixView | null;
         const qMachView = sp.get("machineView") as MachineMatrixView | null;
         const qGroupBy = sp.get("groupBy") as MachineGroupByMode | null;
 
-        if (
-          qPreset &&
-          (
-            [
-              "today",
-              "yesterday",
-              "thisWeek",
-              "lastWeek",
-              "thisMonth",
-              "single",
-              "custom",
-            ] as const
-          ).includes(qPreset)
-        ) {
-          setActivePreset(qPreset);
-          if (
-            (!qFrom || !qTo) &&
-            (qPreset === "today" ||
-              qPreset === "yesterday" ||
-              qPreset === "thisWeek" ||
-              qPreset === "lastWeek" ||
-              qPreset === "thisMonth")
+        const validFrom = qFrom && /^\d{4}-\d{2}-\d{2}$/.test(qFrom) ? qFrom : null;
+        const validTo = qTo && /^\d{4}-\d{2}-\d{2}$/.test(qTo) ? qTo : null;
+
+        if (validFrom && validTo) {
+          const [resolvedFrom, resolvedTo] =
+            validFrom <= validTo ? [validFrom, validTo] : [validTo, validFrom];
+          setFromDate(resolvedFrom);
+          setToDate(resolvedTo);
+          setCustomFromInput(resolvedFrom);
+          setCustomToInput(resolvedTo);
+
+          if (qPreset === "day" || qPreset === "last7" || qPreset === "custom") {
+            setActivePreset(qPreset);
+          } else if (resolvedFrom === resolvedTo) {
+            setActivePreset("day");
+          } else if (
+            resolvedFrom === initialPresets.last7.from &&
+            resolvedTo === initialPresets.last7.to
           ) {
-            setFromDate(initialPresets[qPreset].from);
-            setToDate(initialPresets[qPreset].to);
-            setCustomFromInput(initialPresets[qPreset].from);
-            setCustomToInput(initialPresets[qPreset].to);
+            setActivePreset("last7");
+          } else {
+            setActivePreset("custom");
           }
-        }
-        if (qFrom && /^\d{4}-\d{2}-\d{2}$/.test(qFrom)) {
-          setFromDate(qFrom);
-          setCustomFromInput(qFrom);
-        }
-        if (qTo && /^\d{4}-\d{2}-\d{2}$/.test(qTo)) {
-          setToDate(qTo);
-          setCustomToInput(qTo);
+        } else if (qPreset) {
+          if (qPreset === "day" || qPreset === "today" || qPreset === "single") {
+            setActivePreset("day");
+            setFromDate(initialPresets.day.from);
+            setToDate(initialPresets.day.to);
+            setCustomFromInput(initialPresets.day.from);
+            setCustomToInput(initialPresets.day.to);
+          } else if (qPreset === "last7") {
+            setActivePreset("last7");
+            setFromDate(initialPresets.last7.from);
+            setToDate(initialPresets.last7.to);
+            setCustomFromInput(initialPresets.last7.from);
+            setCustomToInput(initialPresets.last7.to);
+          } else if (qPreset === "custom") {
+            setActivePreset("custom");
+          } else {
+            setActivePreset("last7");
+            setFromDate(initialPresets.last7.from);
+            setToDate(initialPresets.last7.to);
+            setCustomFromInput(initialPresets.last7.from);
+            setCustomToInput(initialPresets.last7.to);
+          }
         }
         if (
           qProdView &&
@@ -533,129 +513,142 @@ export function AnalyticsStateProvider({
     [isAnalyticsRoute]
   );
 
-  const handleDateRangeChange = useCallback(
-    (from: string, to: string, preset?: string) => {
-      const presetKey =
-        preset &&
-        (
-          [
-            "today",
-            "yesterday",
-            "thisWeek",
-            "lastWeek",
-            "thisMonth",
-            "single",
-            "custom",
-          ] as const
-        ).includes(preset as AnalyticsPresetKey)
-          ? (preset as AnalyticsPresetKey)
-          : "custom";
+  const todayIso = initialPresets.day.from;
 
-      let resolvedFrom = from;
-      let resolvedTo = to;
-      if (
-        (!resolvedFrom || !resolvedTo) &&
-        (presetKey === "today" ||
-          presetKey === "yesterday" ||
-          presetKey === "thisWeek" ||
-          presetKey === "lastWeek" ||
-          presetKey === "thisMonth")
-      ) {
-        resolvedFrom = initialPresets[presetKey].from;
-        resolvedTo = initialPresets[presetKey].to;
-      }
-      if (!resolvedFrom || !resolvedTo) return;
-
-      beginLoadingIfRangeChanged(resolvedFrom, resolvedTo);
-      setFromDate(resolvedFrom);
-      setToDate(resolvedTo);
-      setCustomFromInput(resolvedFrom);
-      setCustomToInput(resolvedTo);
-      setActivePreset(presetKey);
+  const selectDayMode = useCallback(
+    (dateIso?: string) => {
+      const target =
+        dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso) ? dateIso : todayIso;
+      beginLoadingIfRangeChanged(target, target);
+      setActivePreset("day");
+      setFromDate(target);
+      setToDate(target);
+      setCustomFromInput(target);
+      setCustomToInput(target);
     },
-    [initialPresets, beginLoadingIfRangeChanged]
+    [todayIso, beginLoadingIfRangeChanged]
   );
 
-  const handleSelectPreset = useCallback(
-    (key: "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth") => {
-      const dates = initialPresets[key];
-      beginLoadingIfRangeChanged(dates.from, dates.to);
-      setActivePreset(key);
-      setFromDate(dates.from);
-      setToDate(dates.to);
-      setCustomFromInput(dates.from);
-      setCustomToInput(dates.to);
+  const selectLast7Mode = useCallback(() => {
+    const { from, to } = initialPresets.last7;
+    beginLoadingIfRangeChanged(from, to);
+    setActivePreset("last7");
+    setFromDate(from);
+    setToDate(to);
+    setCustomFromInput(from);
+    setCustomToInput(to);
+  }, [initialPresets.last7, beginLoadingIfRangeChanged]);
+
+  const applyCustomRange = useCallback(
+    (rawFrom: string, rawTo: string) => {
+      const fallback = fromDate || todayIso;
+      const candidateFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : fallback;
+      const candidateTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo)
+        ? rawTo
+        : toDate || candidateFrom;
+      const [nextFrom, nextTo] =
+        candidateFrom <= candidateTo
+          ? [candidateFrom, candidateTo]
+          : [candidateTo, candidateFrom];
+
+      setActivePreset("custom");
+      setCustomFromInput(nextFrom);
+      setCustomToInput(nextTo);
+      beginLoadingIfRangeChanged(nextFrom, nextTo);
+
+      if (nextFrom === fromDate && nextTo === toDate) {
+        lastFetchedRangeRef.current = "";
+        setIsAnalyticsLoading(true);
+        fetchRange(nextFrom, nextTo);
+      } else {
+        setFromDate(nextFrom);
+        setToDate(nextTo);
+      }
     },
-    [initialPresets, beginLoadingIfRangeChanged]
+    [fromDate, toDate, todayIso, beginLoadingIfRangeChanged, fetchRange]
+  );
+
+  const handleDateRangeChange = useCallback(
+    (from: string, to: string, preset?: string) => {
+      if (preset === "day" || preset === "today" || preset === "single") {
+        const target =
+          from && /^\d{4}-\d{2}-\d{2}$/.test(from) ? from : todayIso;
+        selectDayMode(target);
+        return;
+      }
+      if (preset === "last7") {
+        selectLast7Mode();
+        return;
+      }
+      if (from && to) {
+        applyCustomRange(from, to);
+      } else {
+        selectLast7Mode();
+      }
+    },
+    [todayIso, selectDayMode, selectLast7Mode, applyCustomRange]
   );
 
   const handleSelectSingleDateMode = useCallback(() => {
-    const targetDate = toDate || fromDate || initialPresets.today.from;
-    beginLoadingIfRangeChanged(targetDate, targetDate);
-    setActivePreset("single");
-    setFromDate(targetDate);
-    setToDate(targetDate);
-    setCustomFromInput(targetDate);
-    setCustomToInput(targetDate);
-  }, [toDate, fromDate, initialPresets, beginLoadingIfRangeChanged]);
+    selectDayMode(todayIso);
+  }, [selectDayMode, todayIso]);
 
   const handleSingleDateValueChange = useCallback(
     (nextDate: string) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
-      beginLoadingIfRangeChanged(nextDate, nextDate);
-      setActivePreset("single");
-      setFromDate(nextDate);
-      setToDate(nextDate);
-      setCustomFromInput(nextDate);
-      setCustomToInput(nextDate);
+      selectDayMode(nextDate);
     },
-    [beginLoadingIfRangeChanged]
+    [selectDayMode]
   );
 
   const handleSelectCustomRangeMode = useCallback(() => {
-    const fallback = fromDate || toDate || initialPresets.today.from;
+    const fallback = fromDate || toDate || todayIso;
     const nextFrom = fromDate || fallback;
     const nextTo = toDate || fallback;
     setCustomFromInput(nextFrom);
     setCustomToInput(nextTo);
     setActivePreset("custom");
-  }, [fromDate, toDate, initialPresets]);
+  }, [fromDate, toDate, todayIso]);
 
   const handleApplyCustomDates = useCallback(() => {
-    const nextFrom = customFromInput || fromDate || initialPresets.today.from;
-    const nextTo = customToInput || toDate || nextFrom;
-    setActivePreset("custom");
-    beginLoadingIfRangeChanged(nextFrom, nextTo);
-    if (nextFrom === fromDate && nextTo === toDate) {
-      lastFetchedRangeRef.current = "";
-      setIsAnalyticsLoading(true);
-      fetchRange(nextFrom, nextTo);
-    } else {
-      setFromDate(nextFrom);
-      setToDate(nextTo);
-    }
-  }, [
-    customFromInput,
-    customToInput,
-    fromDate,
-    toDate,
-    initialPresets,
-    fetchRange,
-    beginLoadingIfRangeChanged,
-  ]);
+    applyCustomRange(customFromInput, customToInput);
+  }, [applyCustomRange, customFromInput, customToInput]);
 
-  const handleResetFilters = useCallback(() => {
-    setFilterProduct("all");
-    setFilterLine("all");
-    setFilterShift("all");
-    setFilterMachine("all");
-    setFilterOperator("all");
-    setFilterIncharge("all");
-    setIncludeTempMachines(true);
-    setTempOnly(false);
-    setSplitRunsOnly(false);
-    setOtOnly(false);
+  const applyFilters = useCallback((next: AnalyticsFilterSelection) => {
+    setSelectedLines(next.lines);
+    setSelectedShifts(next.shifts);
+    setSelectedItemKeys(next.itemKeys);
+    setSelectedMachineIds(next.machineIds);
   }, []);
+
+  const clearAllFilters = useCallback(() => {
+    setSelectedLines([]);
+    setSelectedShifts([]);
+    setSelectedItemKeys([]);
+    setSelectedMachineIds([]);
+  }, []);
+
+  const removeFilterChip = useCallback(
+    (type: "line" | "shift" | "item" | "machine", value: string) => {
+      if (type === "line") {
+        setSelectedLines((prev) => prev.filter((v) => v !== value));
+      } else if (type === "shift") {
+        setSelectedShifts((prev) => prev.filter((v) => v !== value));
+      } else if (type === "item") {
+        setSelectedItemKeys((prev) => prev.filter((v) => v !== value));
+      } else if (type === "machine") {
+        setSelectedMachineIds((prev) => prev.filter((v) => v !== value));
+      }
+    },
+    []
+  );
+
+  const activeFilterCount =
+    selectedLines.length +
+    selectedShifts.length +
+    selectedItemKeys.length +
+    selectedMachineIds.length;
+
+  const handleResetFilters = clearAllFilters;
 
   const mergedLogs = useMemo(() => {
     const map = new Map<string, MachineShiftRow>();
@@ -699,6 +692,7 @@ export function AnalyticsStateProvider({
 
   const value: AnalyticsStateContextValue = {
     initialPresets,
+    todayIso,
     activePreset,
     setActivePreset,
     fromDate,
@@ -720,37 +714,25 @@ export function AnalyticsStateProvider({
     isAnalyticsLoading: effectiveIsAnalyticsLoading,
     fetchRange,
     invalidateCache,
+    selectDayMode,
+    selectLast7Mode,
+    applyCustomRange,
     handleDateRangeChange,
-    handleSelectPreset,
     handleSelectSingleDateMode,
     handleSingleDateValueChange,
     handleSelectCustomRangeMode,
     handleApplyCustomDates,
-    filterProduct,
-    setFilterProduct,
-    filterLine,
-    setFilterLine,
-    filterShift,
-    setFilterShift,
-    filterMachine,
-    setFilterMachine,
-    filterOperator,
-    setFilterOperator,
-    filterIncharge,
-    setFilterIncharge,
-    includeTempMachines,
-    setIncludeTempMachines,
-    tempOnly,
-    setTempOnly,
-    splitRunsOnly,
-    setSplitRunsOnly,
-    otOnly,
-    setOtOnly,
+    selectedLines,
+    selectedShifts,
+    selectedItemKeys,
+    selectedMachineIds,
+    activeFilterCount,
+    applyFilters,
+    clearAllFilters,
+    removeFilterChip,
     handleResetFilters,
     periodGranularity,
     setPeriodGranularity,
-    productSearch,
-    setProductSearch,
     productMatrixView,
     setProductMatrixView,
     machineMatrixView,
