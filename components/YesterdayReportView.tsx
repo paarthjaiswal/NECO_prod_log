@@ -10,18 +10,20 @@ import {
   ExternalLink,
   FileSpreadsheet,
   History,
+  Layers,
 } from "lucide-react";
-import { DatePickerInput } from "@/components/DatePickerInput";
 import {
   MachineShiftRow,
   QcBatchInspection,
   QcDefectAttribution,
+  ShiftItemProductionRow,
   ShiftLineInchargeRecord,
 } from "@/types";
 import { getLastWorkingDayBundle } from "@/actions/shiftActions";
 import { useDashboardShell } from "@/components/DashboardShellContext";
 import { useFeedback } from "@/context/FeedbackContext";
 import { ExecutiveKpiStrip } from "@/components/ExecutiveKpiStrip";
+import { DatePickerInput } from "@/components/DatePickerInput";
 import { Spinner, triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { formatDisplayDate } from "@/lib/dateFormat";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
@@ -34,8 +36,12 @@ import {
   EnrichedAnalyticsRow,
 } from "@/services/analyticsEngine";
 import {
-  buildYesterdayLineGroups,
+  buildYesterdayTree,
+  createItemMetaResolver,
   DtPillItem,
+  getYesterdayGroupByButtonLabel,
+  YesterdayLeafMachineRow,
+  YesterdaySecondaryGroup,
   YesterdaySortKey,
 } from "@/lib/yesterdayDt";
 
@@ -96,19 +102,33 @@ const DtPillList: React.FC<{ pills: DtPillItem[]; compact?: boolean }> = ({
 
 export const YesterdayReportView: React.FC = () => {
   const { setSourceLoading, notifySuccess, notifyError } = useFeedback();
-  useDashboardShell();
+  const { masterData } = useDashboardShell();
 
-  const [defaultLastWorkingDate, setDefaultLastWorkingDate] = useState<string | null>(null);
+  const [defaultLastWorkingDate, setDefaultLastWorkingDate] = useState<
+    string | null
+  >(null);
   const [lastWorkingDate, setLastWorkingDate] = useState<string | null>(null);
   const [logs, setLogs] = useState<MachineShiftRow[]>([]);
+  const [itemProduction, setItemProduction] = useState<
+    ShiftItemProductionRow[]
+  >([]);
   const [incharges, setIncharges] = useState<ShiftLineInchargeRecord[]>([]);
   const [qcInspections, setQcInspections] = useState<QcBatchInspection[]>([]);
-  const [qcAttributions, setQcAttributions] = useState<QcDefectAttribution[]>([]);
+  const [qcAttributions, setQcAttributions] = useState<QcDefectAttribution[]>(
+    []
+  );
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [hasLoaded, setHasLoaded] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // Filters & Grouping
   const [selectedLineFilter, setSelectedLineFilter] = useState<string>("ALL");
+  const [groupByShift, setGroupByShift] = useState<boolean>(false);
+  const [groupBySecondary, setGroupBySecondary] =
+    useState<YesterdaySecondaryGroup>("line");
+  const [isGroupByOpen, setIsGroupByOpen] = useState<boolean>(false);
+
+  // Sorting & Expansion
   const [sortKey, setSortKey] = useState<YesterdaySortKey>("oee");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
   const [expandedMachineKeys, setExpandedMachineKeys] = useState<Set<string>>(
@@ -118,6 +138,7 @@ export const YesterdayReportView: React.FC = () => {
 
   const isMountedRef = useRef(true);
   const activeRequestIdRef = useRef(0);
+  const groupByDropdownRef = useRef<HTMLDivElement | null>(null);
 
   const todayIst = useMemo(
     () =>
@@ -132,6 +153,28 @@ export const YesterdayReportView: React.FC = () => {
     return () => setSourceLoading("yesterday", false);
   }, [isLoading, setSourceLoading]);
 
+  // Close Group By popover on outside click or Escape
+  useEffect(() => {
+    if (!isGroupByOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        groupByDropdownRef.current &&
+        !groupByDropdownRef.current.contains(e.target as Node)
+      ) {
+        setIsGroupByOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsGroupByOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isGroupByOpen]);
+
   const fetchReportForDate = useCallback(
     async (exactDate?: string) => {
       const reqId = ++activeRequestIdRef.current;
@@ -145,6 +188,7 @@ export const YesterdayReportView: React.FC = () => {
           setDefaultLastWorkingDate(bundle.date);
         }
         setLogs(bundle.logs || []);
+        setItemProduction(bundle.itemProduction || []);
         setIncharges(bundle.incharges || []);
         setQcInspections(bundle.qcInspections || []);
         setQcAttributions(bundle.qcAttributions || []);
@@ -154,9 +198,7 @@ export const YesterdayReportView: React.FC = () => {
       } catch (err) {
         if (!isMountedRef.current || reqId !== activeRequestIdRef.current) return;
         const msg =
-          err instanceof Error
-            ? err.message
-            : "Failed to load day report.";
+          err instanceof Error ? err.message : "Failed to load day report.";
         setLoadError(msg);
         notifyError("Report Load Failed", msg);
       } finally {
@@ -227,20 +269,44 @@ export const YesterdayReportView: React.FC = () => {
     [filteredRows]
   );
 
-  const lineGroups = useMemo(
-    () => buildYesterdayLineGroups(filteredRows, sortKey, sortOrder),
-    [filteredRows, sortKey, sortOrder]
+  const resolveItem = useMemo(
+    () => createItemMetaResolver(masterData?.items, itemProduction),
+    [masterData?.items, itemProduction]
   );
 
+  const treeGroups = useMemo(
+    () =>
+      buildYesterdayTree({
+        enrichedRows: filteredRows,
+        groupByShift,
+        groupBySecondary,
+        resolveItem,
+        sortKey,
+        sortOrder,
+      }),
+    [filteredRows, groupByShift, groupBySecondary, resolveItem, sortKey, sortOrder]
+  );
+
+  const groupByButtonLabel = useMemo(
+    () => getYesterdayGroupByButtonLabel(groupByShift, groupBySecondary),
+    [groupByShift, groupBySecondary]
+  );
+
+  // Clear stale row-expansion keys when switching grouping structure
+  useEffect(() => {
+    setExpandedMachineKeys(new Set());
+  }, [groupByShift, groupBySecondary]);
+
   const expandableKeys = useMemo(() => {
+    if (groupByShift) return [];
     const keys: string[] = [];
-    for (const grp of lineGroups) {
+    for (const grp of treeGroups) {
       for (const m of grp.machines) {
         if (m.shifts.length > 1) keys.push(m.rowKey);
       }
     }
     return keys;
-  }, [lineGroups]);
+  }, [treeGroups, groupByShift]);
 
   const allExpandableExpanded =
     expandableKeys.length > 0 &&
@@ -263,12 +329,27 @@ export const YesterdayReportView: React.FC = () => {
     }
   };
 
+  const handleToggleShiftCheckbox = () => {
+    setGroupByShift((prev) => !prev);
+  };
+
+  const handleToggleSecondaryCheckbox = (target: "line" | "item") => {
+    setGroupBySecondary((prev) => (prev === target ? null : target));
+  };
+
+  const handleResetGrouping = () => {
+    setGroupByShift(false);
+    setGroupBySecondary("line");
+  };
+
   const handleSort = (nextKey: YesterdaySortKey) => {
     if (sortKey === nextKey) {
       setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
     } else {
       setSortKey(nextKey);
-      setSortOrder(nextKey === "machine" ? "asc" : "desc");
+      setSortOrder(
+        nextKey === "machine" || nextKey === "line" ? "asc" : "desc"
+      );
     }
   };
 
@@ -284,8 +365,17 @@ export const YesterdayReportView: React.FC = () => {
     [lastWorkingDate]
   );
 
+  const uniqueMachinesCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const r of filteredRows) {
+      const id = (r.machineId || r.machineName || "").trim();
+      if (id) ids.add(id);
+    }
+    return ids.size;
+  }, [filteredRows]);
+
   const handleExportExcel = async () => {
-    if (!lastWorkingDate || lineGroups.length === 0) {
+    if (!lastWorkingDate || treeGroups.length === 0) {
       notifyError("No Data to Export", "No machine logs available for export.");
       return;
     }
@@ -296,13 +386,15 @@ export const YesterdayReportView: React.FC = () => {
       );
       await exportYesterdayReportExcel({
         date: lastWorkingDate,
-        lineGroups,
+        groups: treeGroups,
         overallMetrics,
+        groupByLabel: groupByButtonLabel,
         activeLineFilter: selectedLineFilter,
+        uniqueMachinesCount,
       });
       notifySuccess(
         "Excel Export Complete",
-        `Exported Yesterday Report (${formatDisplayDate(lastWorkingDate)}).`
+        `Exported Yesterday Report (${formatDisplayDate(lastWorkingDate)} · ${groupByButtonLabel}).`
       );
     } catch (err) {
       console.error("Yesterday Excel export failed:", err);
@@ -315,18 +407,458 @@ export const YesterdayReportView: React.FC = () => {
     }
   };
 
-  const totalMachinesCount = useMemo(
-    () => lineGroups.reduce((s, g) => s + g.machines.length, 0),
-    [lineGroups]
-  );
-  const totalRunsCount = useMemo(
-    () =>
-      lineGroups.reduce(
-        (s, g) => s + g.machines.reduce((ms, m) => ms + m.runsCount, 0),
-        0
-      ),
-    [lineGroups]
-  );
+  const renderDesktopMachineBlock = (m: YesterdayLeafMachineRow) => {
+    const isExpanded = !groupByShift && expandedMachineKeys.has(m.rowKey);
+    const canExpand = !groupByShift && m.shifts.length > 1;
+    return (
+      <React.Fragment key={m.rowKey}>
+        <tr className="hover:bg-slate-50/90 transition-colors">
+          <td className="px-3 py-2 font-sans whitespace-nowrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {!groupByShift ? (
+                <button
+                  type="button"
+                  disabled={!canExpand}
+                  onClick={() => canExpand && toggleExpandMachine(m.rowKey)}
+                  className={`inline-flex items-center gap-1.5 text-left ${
+                    canExpand
+                      ? "cursor-pointer text-slate-900 hover:text-blue-700"
+                      : "cursor-default text-slate-900"
+                  }`}
+                  title={
+                    canExpand
+                      ? "Click to expand per-shift breakdown"
+                      : "Single shift run"
+                  }
+                >
+                  <span
+                    className={`w-4 h-4 inline-flex items-center justify-center rounded ${
+                      canExpand
+                        ? "bg-slate-100 text-slate-700"
+                        : "text-slate-300"
+                    }`}
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                  <span className="font-bold text-slate-900">
+                    {m.machineName}
+                  </span>
+                </button>
+              ) : (
+                <span className="font-bold text-slate-900">{m.machineName}</span>
+              )}
+              {!groupByShift && (
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                    canExpand
+                      ? "bg-slate-100 text-slate-700 border border-slate-200"
+                      : "text-slate-400"
+                  }`}
+                >
+                  {m.shifts.length}{" "}
+                  {m.shifts.length === 1 ? "shift" : "shifts"}
+                </span>
+              )}
+              {groupByShift && m.operators.length > 0 && (
+                <span className="text-[10px] text-slate-500 font-medium truncate max-w-[140px]">
+                  ({m.operators.join(", ")})
+                </span>
+              )}
+              {m.isTempMachine && (
+                <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                  TEMP
+                </span>
+              )}
+              {m.metrics.totalOvertimeMinutes > 0 && (
+                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-mono font-bold">
+                  +{m.metrics.totalOvertimeMinutes}m OT
+                </span>
+              )}
+            </div>
+          </td>
+          <td className="px-2.5 py-2 font-sans font-medium text-slate-700 whitespace-nowrap">
+            {m.line}
+          </td>
+          <td className="px-2.5 py-2 text-center tabular-nums">
+            <span className="font-semibold text-slate-700">{m.runsCount}</span>
+            {m.splitRunsCount > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+                Split
+              </span>
+            )}
+          </td>
+          <td className="px-2.5 py-2 text-right text-slate-600 tabular-nums">
+            {Math.round(m.metrics.totalStd).toLocaleString()}
+          </td>
+          <td className="px-2.5 py-2 text-right font-bold text-slate-900 tabular-nums">
+            {m.metrics.totalActual.toLocaleString()}
+          </td>
+          <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">
+            {m.metrics.goodOutput.toLocaleString()}
+          </td>
+          <td
+            className={`px-2.5 py-2 text-right font-semibold tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
+          >
+            {m.metrics.downtimeMinutes}m
+          </td>
+          <td className="px-3 py-2 align-middle">
+            <DtPillList pills={m.dtPills} />
+          </td>
+          <td
+            className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
+          >
+            {m.metrics.availabilityPct}%
+          </td>
+          <td className="px-2.5 py-2 text-right tabular-nums">
+            {renderProdBadge(m.metrics.productivityPctDisplay)}
+          </td>
+          <td
+            className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
+            title={`Good: ${m.metrics.goodOutput.toLocaleString()} / ${m.metrics.totalActual.toLocaleString()} pcs (${
+              m.metrics.totalQcDefects ?? 0
+            } QC defects: ${m.metrics.totalQcRework ?? 0} Rework, ${
+              m.metrics.totalQcScrap ?? 0
+            } Rejected)`}
+          >
+            {m.metrics.qualityPct}%
+          </td>
+          <td className="px-2.5 py-2 text-right">
+            <span
+              className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                m.metrics.oeePct
+              )}`}
+            >
+              {m.metrics.oeePct}%
+            </span>
+          </td>
+          <td className="px-2.5 py-2 text-center">
+            <Link
+              href={buildMachineDrilldownHref(m.machineId)}
+              prefetch={true}
+              onClick={() =>
+                triggerRouteProgressStart(buildMachineDrilldownHref(m.machineId))
+              }
+              className="inline-flex p-1 text-slate-400 hover:text-blue-600 transition-colors"
+              title="View Machine Analytics Drilldown"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          </td>
+        </tr>
+
+        {canExpand &&
+          isExpanded &&
+          m.shifts.map((sh) => (
+            <tr
+              key={sh.shiftKey}
+              className="bg-slate-50/80 hover:bg-slate-100/70 transition-colors text-[11px]"
+            >
+              <td className="py-1.5 pr-3 pl-7 border-l-2 border-slate-300 font-sans whitespace-nowrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold">
+                    {sh.shiftLabel}
+                  </span>
+                  {sh.operators.length > 0 && (
+                    <span className="text-[11px] text-slate-600 truncate max-w-[160px]">
+                      {sh.operators.join(", ")}
+                    </span>
+                  )}
+                </div>
+              </td>
+              <td className="px-2.5 py-1.5 font-sans text-slate-500 whitespace-nowrap">
+                {m.line}
+              </td>
+              <td className="px-2.5 py-1.5 text-center text-slate-600 tabular-nums">
+                {sh.runsCount}
+                {sh.splitRunsCount > 0 && (
+                  <span className="ml-1 text-[10px] font-semibold text-purple-700">
+                    (Split)
+                  </span>
+                )}
+              </td>
+              <td className="px-2.5 py-1.5 text-right text-slate-500 tabular-nums">
+                {Math.round(sh.metrics.totalStd).toLocaleString()}
+              </td>
+              <td className="px-2.5 py-1.5 text-right font-semibold text-slate-800 tabular-nums">
+                {sh.metrics.totalActual.toLocaleString()}
+              </td>
+              <td className="px-2.5 py-1.5 text-right font-semibold text-emerald-700 tabular-nums">
+                {sh.metrics.goodOutput.toLocaleString()}
+              </td>
+              <td
+                className={`px-2.5 py-1.5 text-right font-medium tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
+              >
+                {sh.metrics.downtimeMinutes}m
+              </td>
+              <td className="px-3 py-1.5 align-middle">
+                <DtPillList pills={sh.dtPills} />
+              </td>
+              <td
+                className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
+              >
+                {sh.metrics.availabilityPct}%
+              </td>
+              <td className="px-2.5 py-1.5 text-right tabular-nums">
+                {renderProdBadge(sh.metrics.productivityPctDisplay)}
+              </td>
+              <td
+                className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
+                title={`Good: ${sh.metrics.goodOutput.toLocaleString()} / ${sh.metrics.totalActual.toLocaleString()} pcs (${
+                  sh.metrics.totalQcDefects ?? 0
+                } QC defects: ${sh.metrics.totalQcRework ?? 0} Rework, ${
+                  sh.metrics.totalQcScrap ?? 0
+                } Rejected)`}
+              >
+                {sh.metrics.qualityPct}%
+              </td>
+              <td className="px-2.5 py-1.5 text-right">
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold border ${getOeeBadgeClass(
+                    sh.metrics.oeePct
+                  )}`}
+                >
+                  {sh.metrics.oeePct}%
+                </span>
+              </td>
+              <td className="px-2.5 py-1.5 text-center">
+                <Link
+                  href={buildMachineDrilldownHref(m.machineId)}
+                  prefetch={true}
+                  onClick={() =>
+                    triggerRouteProgressStart(
+                      buildMachineDrilldownHref(m.machineId)
+                    )
+                  }
+                  className="inline-flex p-1 text-slate-300 hover:text-blue-600 transition-colors"
+                  title="View Machine Analytics Drilldown"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                </Link>
+              </td>
+            </tr>
+          ))}
+      </React.Fragment>
+    );
+  };
+
+  const renderMobileMachineCard = (m: YesterdayLeafMachineRow) => {
+    const isExpanded = !groupByShift && expandedMachineKeys.has(m.rowKey);
+    const canExpand = !groupByShift && m.shifts.length > 1;
+    return (
+      <div
+        key={`mob_m_${m.rowKey}`}
+        className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden"
+      >
+        <div className="p-3 space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {canExpand ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleExpandMachine(m.rowKey)}
+                    className="inline-flex items-center gap-1 text-left cursor-pointer"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
+                    )}
+                    <span className="text-sm font-extrabold text-slate-900 truncate">
+                      {m.machineName}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-sm font-extrabold text-slate-900 truncate">
+                    {m.machineName}
+                  </span>
+                )}
+                {m.isTempMachine && (
+                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                    TEMP
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 flex-wrap">
+                <span className="font-semibold text-slate-700">{m.line}</span>
+                <span>·</span>
+                {!groupByShift && (
+                  <>
+                    <span>
+                      {m.shifts.length}{" "}
+                      {m.shifts.length === 1 ? "shift" : "shifts"}
+                    </span>
+                    <span>·</span>
+                  </>
+                )}
+                <span>
+                  {m.runsCount} {m.runsCount === 1 ? "run" : "runs"}
+                </span>
+                {groupByShift && m.operators.length > 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="truncate">{m.operators.join(", ")}</span>
+                  </>
+                )}
+                {canExpand && (
+                  <button
+                    type="button"
+                    onClick={() => toggleExpandMachine(m.rowKey)}
+                    className="text-blue-600 font-semibold underline underline-offset-2 cursor-pointer"
+                  >
+                    {isExpanded ? "Hide shifts" : "View shifts"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <span
+              className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                m.metrics.oeePct
+              )}`}
+            >
+              {m.metrics.oeePct}%
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+            <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+              <div className="text-[9px] font-sans text-slate-500 uppercase">
+                Act / Target
+              </div>
+              <div className="font-bold text-slate-900">
+                {m.metrics.totalActual.toLocaleString()} /{" "}
+                {Math.round(m.metrics.totalStd).toLocaleString()}
+              </div>
+            </div>
+            <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+              <div className="text-[9px] font-sans text-emerald-700 uppercase">
+                Good
+              </div>
+              <div className="font-bold text-emerald-800">
+                {m.metrics.goodOutput.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+              <div className="text-[9px] font-sans text-rose-700 uppercase">
+                Downtime
+              </div>
+              <div className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                {m.metrics.downtimeMinutes}m
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+            <div
+              className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}
+            >
+              A: {m.metrics.availabilityPct}%
+            </div>
+            <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+              P:{" "}
+              {m.metrics.productivityPctDisplay !== null
+                ? `${m.metrics.productivityPctDisplay}%`
+                : "–"}
+            </div>
+            <div
+              className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}
+            >
+              Q: {m.metrics.qualityPct}%
+            </div>
+          </div>
+
+          {m.dtPills.length > 0 && (
+            <div className="pt-1 border-t border-slate-100">
+              <DtPillList pills={m.dtPills} compact />
+            </div>
+          )}
+
+          <div className="pt-1 flex justify-end">
+            <Link
+              href={buildMachineDrilldownHref(m.machineId)}
+              prefetch={true}
+              onClick={() =>
+                triggerRouteProgressStart(buildMachineDrilldownHref(m.machineId))
+              }
+              className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-800"
+            >
+              <span>Inspect Machine</span>
+              <ExternalLink className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
+
+        {canExpand && isExpanded && (
+          <div className="border-t border-slate-200 bg-slate-50/90 divide-y divide-slate-200">
+            {m.shifts.map((sh) => (
+              <div
+                key={`mob_sh_${sh.shiftKey}`}
+                className="p-3 pl-4 border-l-2 border-slate-300 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-900 text-[10px] font-bold">
+                      {sh.shiftLabel}
+                    </span>
+                    {sh.operators.length > 0 && (
+                      <span className="text-[11px] text-slate-600 truncate">
+                        {sh.operators.join(", ")}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[11px] font-black border shrink-0 ${getOeeBadgeClass(
+                      sh.metrics.oeePct
+                    )}`}
+                  >
+                    {sh.metrics.oeePct}%
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-700">
+                  <span>
+                    Act: <strong>{sh.metrics.totalActual}</strong> /{" "}
+                    {Math.round(sh.metrics.totalStd)}
+                  </span>
+                  <span className="text-emerald-700 font-bold">
+                    Good: {sh.metrics.goodOutput}
+                  </span>
+                  <span className={TOTAL_DOWNTIME_THEME.textClass}>
+                    DT: {sh.metrics.downtimeMinutes}m
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
+                  <div
+                    className={`px-1.5 py-0.5 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}
+                  >
+                    A: {sh.metrics.availabilityPct}%
+                  </div>
+                  <div className="px-1.5 py-0.5 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
+                    P:{" "}
+                    {sh.metrics.productivityPctDisplay !== null
+                      ? `${sh.metrics.productivityPctDisplay}%`
+                      : "–"}
+                  </div>
+                  <div
+                    className={`px-1.5 py-0.5 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}
+                  >
+                    Q: {sh.metrics.qualityPct}%
+                  </div>
+                </div>
+                {sh.dtPills.length > 0 && (
+                  <DtPillList pills={sh.dtPills} compact />
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="w-full space-y-4 pb-16 md:pb-12">
@@ -380,7 +912,9 @@ export const YesterdayReportView: React.FC = () => {
                 />
                 <button
                   type="button"
-                  disabled={!lastWorkingDate || lastWorkingDate >= todayIst || isLoading}
+                  disabled={
+                    !lastWorkingDate || lastWorkingDate >= todayIst || isLoading
+                  }
                   onClick={() =>
                     lastWorkingDate &&
                     handleSelectReportDate(shiftIsoDateLocal(lastWorkingDate, 1))
@@ -398,9 +932,13 @@ export const YesterdayReportView: React.FC = () => {
                   <button
                     type="button"
                     disabled={isLoading}
-                    onClick={() => handleSelectReportDate(defaultLastWorkingDate)}
+                    onClick={() =>
+                      handleSelectReportDate(defaultLastWorkingDate)
+                    }
                     className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
-                    title={`Jump back to Last Working Day (${formatDisplayDate(defaultLastWorkingDate)})`}
+                    title={`Jump back to Last Working Day (${formatDisplayDate(
+                      defaultLastWorkingDate
+                    )})`}
                   >
                     Last Working Day
                   </button>
@@ -409,7 +947,103 @@ export const YesterdayReportView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {expandableKeys.length > 0 && (
+            {/* Group By Checkbox Popover Dropdown */}
+            <div className="relative" ref={groupByDropdownRef}>
+              <button
+                type="button"
+                onClick={() => setIsGroupByOpen((v) => !v)}
+                aria-expanded={isGroupByOpen}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  isGroupByOpen || groupByShift || groupBySecondary !== "line"
+                    ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
+                    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>{groupByButtonLabel}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                    isGroupByOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {isGroupByOpen && (
+                <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white shadow-xl p-2 z-40 space-y-1">
+                  <label className="min-h-[40px] px-2.5 py-1.5 rounded-lg hover:bg-slate-50 flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={groupByShift}
+                      onChange={handleToggleShiftCheckbox}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">
+                        Shifts
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-tight">
+                        Split Shift A, B, C separately
+                      </div>
+                    </div>
+                  </label>
+
+                  <div className="px-2.5 pt-1.5 pb-0.5 border-t border-slate-100">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Sub-group (choose one)
+                    </span>
+                  </div>
+
+                  <label className="min-h-[40px] px-2.5 py-1.5 rounded-lg hover:bg-slate-50 flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={groupBySecondary === "line"}
+                      onChange={() => handleToggleSecondaryCheckbox("line")}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">
+                        Line
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-tight">
+                        Group by production line (default)
+                      </div>
+                    </div>
+                  </label>
+
+                  <label className="min-h-[40px] px-2.5 py-1.5 rounded-lg hover:bg-slate-50 flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={groupBySecondary === "item"}
+                      onChange={() => handleToggleSecondaryCheckbox("item")}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">
+                        Items
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-tight">
+                        Group by item produced
+                      </div>
+                    </div>
+                  </label>
+
+                  <div className="px-2.5 pt-2 pb-1 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-400 leading-tight">
+                      Line and Items cannot be combined — pair either with Shifts.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleResetGrouping}
+                      className="text-[11px] font-bold text-slate-700 hover:text-slate-900 underline underline-offset-2 shrink-0 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {!groupByShift && expandableKeys.length > 0 && (
               <button
                 type="button"
                 onClick={handleToggleExpandAllShifts}
@@ -421,7 +1055,7 @@ export const YesterdayReportView: React.FC = () => {
 
             <button
               type="button"
-              disabled={!hasLoaded || totalMachinesCount === 0 || isExporting}
+              disabled={!hasLoaded || uniqueMachinesCount === 0 || isExporting}
               onClick={handleExportExcel}
               className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
             >
@@ -479,7 +1113,7 @@ export const YesterdayReportView: React.FC = () => {
         <div className="bg-rose-50 border border-rose-200 rounded-xl p-6 text-center text-xs text-rose-800 font-semibold">
           {loadError}
         </div>
-      ) : hasLoaded && totalMachinesCount === 0 ? (
+      ) : hasLoaded && uniqueMachinesCount === 0 ? (
         <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
           {lastWorkingDate
             ? `No machine logs found on ${formatDisplayDate(lastWorkingDate)}${
@@ -493,235 +1127,79 @@ export const YesterdayReportView: React.FC = () => {
           {/* MOBILE CARDS (< md)                                              */}
           {/* ================================================================ */}
           <div className="md:hidden p-3 space-y-3">
-            {lineGroups.map((grp) => (
-              <div key={`mob_grp_${grp.line}`} className="space-y-2">
-                <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-slate-900 truncate">
-                      {grp.line}
+            {treeGroups.map((grp) => (
+              <div key={`mob_grp_${grp.groupKey}`} className="space-y-2.5">
+                {grp.groupType !== "flat" && (
+                  <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-900 truncate flex items-center gap-1.5">
+                        <span>{grp.label}</span>
+                        {grp.subLabel && (
+                          <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-mono">
+                            {grp.subLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-600">
+                        {grp.subGroups.length > 0
+                          ? `${grp.subGroups.length} ${
+                              grp.subGroups[0].groupType === "line"
+                                ? "Lines"
+                                : "Items"
+                            }`
+                          : `${grp.machines.length} ${
+                              grp.machines.length === 1 ? "Machine" : "Machines"
+                            }`}{" "}
+                        · {grp.metrics.totalActual.toLocaleString()} pcs ·{" "}
+                        {grp.metrics.downtimeMinutes}m DT
+                      </div>
                     </div>
-                    <div className="text-[10px] text-slate-600">
-                      {grp.machines.length}{" "}
-                      {grp.machines.length === 1 ? "Machine" : "Machines"} ·{" "}
-                      {grp.metrics.totalActual.toLocaleString()} pcs
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
-                      grp.metrics.oeePct
-                    )}`}
-                  >
-                    {grp.metrics.oeePct}%
-                  </span>
-                </div>
-
-                {grp.machines.map((m) => {
-                  const isExpanded = expandedMachineKeys.has(m.rowKey);
-                  const canExpand = m.shifts.length > 1;
-                  return (
-                    <div
-                      key={`mob_m_${m.rowKey}`}
-                      className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden"
+                    <span
+                      className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                        grp.metrics.oeePct
+                      )}`}
                     >
-                      <div className="p-3 space-y-2.5">
-                        <div className="flex items-start justify-between gap-2">
+                      {grp.metrics.oeePct}%
+                    </span>
+                  </div>
+                )}
+
+                {grp.subGroups.length > 0
+                  ? grp.subGroups.map((sub) => (
+                      <div
+                        key={`mob_sub_${sub.groupKey}`}
+                        className="pl-2 space-y-2 border-l-2 border-slate-200"
+                      >
+                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {canExpand ? (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleExpandMachine(m.rowKey)}
-                                  className="inline-flex items-center gap-1 text-left cursor-pointer"
-                                >
-                                  {isExpanded ? (
-                                    <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
-                                  ) : (
-                                    <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
-                                  )}
-                                  <span className="text-sm font-extrabold text-slate-900 truncate">
-                                    {m.machineName}
-                                  </span>
-                                </button>
-                              ) : (
-                                <span className="text-sm font-extrabold text-slate-900 truncate">
-                                  {m.machineName}
-                                </span>
-                              )}
-                              {m.isTempMachine && (
-                                <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                  TEMP
+                            <div className="text-xs font-bold text-slate-800 truncate flex items-center gap-1.5">
+                              <span>↳ {sub.label}</span>
+                              {sub.subLabel && (
+                                <span className="px-1 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-mono">
+                                  {sub.subLabel}
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 flex-wrap">
-                              <span>
-                                {m.shifts.length}{" "}
-                                {m.shifts.length === 1 ? "shift" : "shifts"}
-                              </span>
-                              <span>·</span>
-                              <span>
-                                {m.runsCount}{" "}
-                                {m.runsCount === 1 ? "run" : "runs"}
-                              </span>
-                              {canExpand && (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleExpandMachine(m.rowKey)}
-                                  className="text-blue-600 font-semibold underline underline-offset-2 cursor-pointer"
-                                >
-                                  {isExpanded ? "Hide shifts" : "View shifts"}
-                                </button>
-                              )}
+                            <div className="text-[10px] text-slate-500">
+                              {sub.machines.length}{" "}
+                              {sub.machines.length === 1
+                                ? "Machine"
+                                : "Machines"}{" "}
+                              · {sub.metrics.totalActual.toLocaleString()} pcs
                             </div>
                           </div>
-
                           <span
-                            className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
-                              m.metrics.oeePct
+                            className={`px-1.5 py-0.5 rounded text-[11px] font-black border shrink-0 ${getOeeBadgeClass(
+                              sub.metrics.oeePct
                             )}`}
                           >
-                            {m.metrics.oeePct}%
+                            {sub.metrics.oeePct}%
                           </span>
                         </div>
-
-                        <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
-                          <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
-                            <div className="text-[9px] font-sans text-slate-500 uppercase">
-                              Act / Target
-                            </div>
-                            <div className="font-bold text-slate-900">
-                              {m.metrics.totalActual.toLocaleString()} /{" "}
-                              {Math.round(m.metrics.totalStd).toLocaleString()}
-                            </div>
-                          </div>
-                          <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
-                            <div className="text-[9px] font-sans text-emerald-700 uppercase">
-                              Good
-                            </div>
-                            <div className="font-bold text-emerald-800">
-                              {m.metrics.goodOutput.toLocaleString()}
-                            </div>
-                          </div>
-                          <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
-                            <div className="text-[9px] font-sans text-rose-700 uppercase">
-                              Downtime
-                            </div>
-                            <div
-                              className={`font-bold ${TOTAL_DOWNTIME_THEME.textClass}`}
-                            >
-                              {m.metrics.downtimeMinutes}m
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
-                          <div
-                            className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}
-                          >
-                            A: {m.metrics.availabilityPct}%
-                          </div>
-                          <div className="px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
-                            P:{" "}
-                            {m.metrics.productivityPctDisplay !== null
-                              ? `${m.metrics.productivityPctDisplay}%`
-                              : "–"}
-                          </div>
-                          <div
-                            className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}
-                          >
-                            Q: {m.metrics.qualityPct}%
-                          </div>
-                        </div>
-
-                        {m.dtPills.length > 0 && (
-                          <div className="pt-1 border-t border-slate-100">
-                            <DtPillList pills={m.dtPills} compact />
-                          </div>
-                        )}
-
-                        <div className="pt-1 flex justify-end">
-                          <Link
-                            href={buildMachineDrilldownHref(m.machineId)}
-                            prefetch={true}
-                            onClick={() =>
-                              triggerRouteProgressStart(
-                                buildMachineDrilldownHref(m.machineId)
-                              )
-                            }
-                            className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-800"
-                          >
-                            <span>Inspect Machine</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </Link>
-                        </div>
+                        {sub.machines.map((m) => renderMobileMachineCard(m))}
                       </div>
-
-                      {canExpand && isExpanded && (
-                        <div className="border-t border-slate-200 bg-slate-50/90 divide-y divide-slate-200">
-                          {m.shifts.map((sh) => (
-                            <div
-                              key={`mob_sh_${sh.shiftKey}`}
-                              className="p-3 pl-4 border-l-2 border-slate-300 space-y-2"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-900 text-[10px] font-bold">
-                                    {sh.shiftLabel}
-                                  </span>
-                                  {sh.operators.length > 0 && (
-                                    <span className="text-[11px] text-slate-600 truncate">
-                                      {sh.operators.join(", ")}
-                                    </span>
-                                  )}
-                                </div>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[11px] font-black border shrink-0 ${getOeeBadgeClass(
-                                    sh.metrics.oeePct
-                                  )}`}
-                                >
-                                  {sh.metrics.oeePct}%
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] font-mono text-slate-700">
-                                <span>
-                                  Act: <strong>{sh.metrics.totalActual}</strong> /{" "}
-                                  {Math.round(sh.metrics.totalStd)}
-                                </span>
-                                <span className="text-emerald-700 font-bold">
-                                  Good: {sh.metrics.goodOutput}
-                                </span>
-                                <span className={TOTAL_DOWNTIME_THEME.textClass}>
-                                  DT: {sh.metrics.downtimeMinutes}m
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
-                                <div
-                                  className={`px-1.5 py-0.5 rounded border text-center ${OEE_METRIC_COLORS.availability.badgeClass}`}
-                                >
-                                  A: {sh.metrics.availabilityPct}%
-                                </div>
-                                <div className="px-1.5 py-0.5 rounded border border-violet-200 bg-violet-50 text-violet-800 font-bold text-center">
-                                  P:{" "}
-                                  {sh.metrics.productivityPctDisplay !== null
-                                    ? `${sh.metrics.productivityPctDisplay}%`
-                                    : "–"}
-                                </div>
-                                <div
-                                  className={`px-1.5 py-0.5 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}
-                                >
-                                  Q: {sh.metrics.qualityPct}%
-                                </div>
-                              </div>
-                              {sh.dtPills.length > 0 && (
-                                <DtPillList pills={sh.dtPills} compact />
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                    ))
+                  : grp.machines.map((m) => renderMobileMachineCard(m))}
               </div>
             ))}
           </div>
@@ -739,6 +1217,17 @@ export const YesterdayReportView: React.FC = () => {
                   >
                     Machine
                     {sortKey === "machine" && (
+                      <span className="ml-1 text-sky-300">
+                        {sortOrder === "asc" ? "↑" : "↓"}
+                      </span>
+                    )}
+                  </th>
+                  <th
+                    onClick={() => handleSort("line")}
+                    className="px-2.5 py-2.5 cursor-pointer hover:text-white select-none whitespace-nowrap"
+                  >
+                    Line
+                    {sortKey === "line" && (
                       <span className="ml-1 text-sky-300">
                         {sortOrder === "asc" ? "↑" : "↓"}
                       </span>
@@ -851,329 +1340,194 @@ export const YesterdayReportView: React.FC = () => {
                 {!hasLoaded ? (
                   <tr>
                     <td
-                      colSpan={12}
+                      colSpan={13}
                       className="px-4 py-10 text-center text-slate-400 font-sans"
                     >
                       Loading last working day data...
                     </td>
                   </tr>
                 ) : (
-                  lineGroups.map((grp) => (
-                    <React.Fragment key={`grp_${grp.line}`}>
-                      {/* LINE GROUP HEADER ROW */}
-                      <tr className="bg-slate-100 border-t-2 border-slate-300 font-semibold text-slate-900">
-                        <td colSpan={2} className="px-3 py-2 font-sans">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-extrabold text-slate-900 text-xs">
-                              {grp.line}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
-                              {grp.machines.length}{" "}
-                              {grp.machines.length === 1
-                                ? "Machine"
-                                : "Machines"}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2 text-right text-slate-700 tabular-nums">
-                          {Math.round(grp.metrics.totalStd).toLocaleString()}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-bold text-slate-900 tabular-nums">
-                          {grp.metrics.totalActual.toLocaleString()}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">
-                          {grp.metrics.goodOutput.toLocaleString()}
-                        </td>
-                        <td
-                          className={`px-2.5 py-2 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
-                        >
-                          {grp.metrics.downtimeMinutes}m
-                        </td>
-                        <td className="px-3 py-2">
-                          <DtPillList pills={grp.dtPills} />
-                        </td>
-                        <td
-                          className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
-                        >
-                          {grp.metrics.availabilityPct}%
-                        </td>
-                        <td className="px-2.5 py-2 text-right tabular-nums">
-                          {renderProdBadge(grp.metrics.productivityPctDisplay)}
-                        </td>
-                        <td
-                          className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
-                        >
-                          {grp.metrics.qualityPct}%
-                        </td>
-                        <td className="px-2.5 py-2 text-right">
-                          <span
-                            className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
-                              grp.metrics.oeePct
-                            )}`}
+                  treeGroups.map((grp) => (
+                    <React.Fragment key={grp.groupKey}>
+                      {/* LEVEL 1 GROUP HEADER ROW (hidden in Flat mode) */}
+                      {grp.groupType !== "flat" && (
+                        <tr className="bg-slate-100/95 border-y border-slate-200 font-semibold text-slate-900">
+                          <td colSpan={2} className="px-3 py-2 font-sans">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`px-2 py-0.5 rounded text-xs font-extrabold ${
+                                  grp.groupType === "shift"
+                                    ? "bg-slate-900 text-white"
+                                    : "bg-slate-200 text-slate-900"
+                                }`}
+                              >
+                                {grp.label}
+                              </span>
+                              {grp.subLabel && (
+                                <span className="text-[10px] font-mono font-bold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                                  {grp.subLabel}
+                                </span>
+                              )}
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-bold">
+                                {grp.subGroups.length > 0
+                                  ? `${grp.subGroups.reduce(
+                                      (s, sg) => s + sg.machines.length,
+                                      0
+                                    )} Machines`
+                                  : `${grp.machines.length} ${
+                                      grp.machines.length === 1
+                                        ? "Machine"
+                                        : "Machines"
+                                    }`}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2 text-center text-slate-700 tabular-nums">
+                            {grp.runsCount}
+                          </td>
+                          <td className="px-2.5 py-2 text-right text-slate-700 tabular-nums">
+                            {Math.round(grp.metrics.totalStd).toLocaleString()}
+                          </td>
+                          <td className="px-2.5 py-2 text-right font-bold text-slate-900 tabular-nums">
+                            {grp.metrics.totalActual.toLocaleString()}
+                          </td>
+                          <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">
+                            {grp.metrics.goodOutput.toLocaleString()}
+                          </td>
+                          <td
+                            className={`px-2.5 py-2 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
                           >
-                            {grp.metrics.oeePct}%
-                          </span>
-                        </td>
-                        <td className="px-2.5 py-2" />
-                      </tr>
+                            {grp.metrics.downtimeMinutes}m
+                          </td>
+                          <td className="px-3 py-2">
+                            <DtPillList pills={grp.dtPills} />
+                          </td>
+                          <td
+                            className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
+                          >
+                            {grp.metrics.availabilityPct}%
+                          </td>
+                          <td className="px-2.5 py-2 text-right tabular-nums">
+                            {renderProdBadge(
+                              grp.metrics.productivityPctDisplay
+                            )}
+                          </td>
+                          <td
+                            className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
+                          >
+                            {grp.metrics.qualityPct}%
+                          </td>
+                          <td className="px-2.5 py-2 text-right">
+                            <span
+                              className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                                grp.metrics.oeePct
+                              )}`}
+                            >
+                              {grp.metrics.oeePct}%
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-2" />
+                        </tr>
+                      )}
 
-                      {/* MACHINE ROWS (MERGED ACROSS SHIFTS) */}
-                      {grp.machines.map((m) => {
-                        const isExpanded = expandedMachineKeys.has(m.rowKey);
-                        const canExpand = m.shifts.length > 1;
-                        return (
-                          <React.Fragment key={m.rowKey}>
-                            <tr className="hover:bg-slate-50/90 transition-colors">
-                              <td className="px-3 py-2 font-sans whitespace-nowrap">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <button
-                                    type="button"
-                                    disabled={!canExpand}
-                                    onClick={() =>
-                                      canExpand && toggleExpandMachine(m.rowKey)
-                                    }
-                                    className={`inline-flex items-center gap-1.5 text-left ${
-                                      canExpand
-                                        ? "cursor-pointer text-slate-900 hover:text-blue-700"
-                                        : "cursor-default text-slate-900"
-                                    }`}
-                                    title={
-                                      canExpand
-                                        ? "Click to expand per-shift breakdown"
-                                        : "Single shift run"
-                                    }
-                                  >
-                                    <span
-                                      className={`w-4 h-4 inline-flex items-center justify-center rounded ${
-                                        canExpand
-                                          ? "bg-slate-100 text-slate-700"
-                                          : "text-slate-300"
-                                      }`}
-                                    >
-                                      {isExpanded ? (
-                                        <ChevronDown className="w-3.5 h-3.5" />
-                                      ) : (
-                                        <ChevronRight className="w-3.5 h-3.5" />
-                                      )}
+                      {/* LEVEL 2 SUB-GROUP HEADER + MACHINES OR LEVEL 1 MACHINES */}
+                      {grp.subGroups.length > 0
+                        ? grp.subGroups.map((sub) => (
+                            <React.Fragment key={sub.groupKey}>
+                              <tr className="bg-slate-50 border-b border-slate-200/80 font-semibold text-slate-800">
+                                <td
+                                  colSpan={2}
+                                  className="py-1.5 pr-3 pl-6 border-l-2 border-slate-300 font-sans"
+                                >
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-slate-400">↳</span>
+                                    <span className="font-bold text-slate-900 text-xs">
+                                      {sub.label}
                                     </span>
-                                    <span className="font-bold text-slate-900">
-                                      {m.machineName}
+                                    {sub.subLabel && (
+                                      <span className="text-[10px] font-mono font-bold text-slate-600 bg-slate-200/80 px-1.5 py-0.5 rounded">
+                                        {sub.subLabel}
+                                      </span>
+                                    )}
+                                    <span className="px-1.5 py-0.2 rounded bg-slate-200/70 text-slate-700 text-[10px] font-semibold">
+                                      {sub.machines.length}{" "}
+                                      {sub.machines.length === 1
+                                        ? "Machine"
+                                        : "Machines"}
                                     </span>
-                                  </button>
+                                  </div>
+                                </td>
+                                <td className="px-2.5 py-1.5 text-center text-slate-600 tabular-nums">
+                                  {sub.runsCount}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right text-slate-700 tabular-nums">
+                                  {Math.round(
+                                    sub.metrics.totalStd
+                                  ).toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-bold text-slate-900 tabular-nums">
+                                  {sub.metrics.totalActual.toLocaleString()}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-bold text-emerald-700 tabular-nums">
+                                  {sub.metrics.goodOutput.toLocaleString()}
+                                </td>
+                                <td
+                                  className={`px-2.5 py-1.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
+                                >
+                                  {sub.metrics.downtimeMinutes}m
+                                </td>
+                                <td className="px-3 py-1.5">
+                                  <DtPillList pills={sub.dtPills} />
+                                </td>
+                                <td
+                                  className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
+                                >
+                                  {sub.metrics.availabilityPct}%
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                  {renderProdBadge(
+                                    sub.metrics.productivityPctDisplay
+                                  )}
+                                </td>
+                                <td
+                                  className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
+                                >
+                                  {sub.metrics.qualityPct}%
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right">
                                   <span
-                                    className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
-                                      canExpand
-                                        ? "bg-slate-100 text-slate-700 border border-slate-200"
-                                        : "text-slate-400"
-                                    }`}
+                                    className={`px-2 py-0.5 rounded text-[11px] font-black border ${getOeeBadgeClass(
+                                      sub.metrics.oeePct
+                                    )}`}
                                   >
-                                    {m.shifts.length}{" "}
-                                    {m.shifts.length === 1 ? "shift" : "shifts"}
+                                    {sub.metrics.oeePct}%
                                   </span>
-                                  <span className="text-[10px] font-medium text-slate-400">
-                                    {m.line}
-                                  </span>
-                                  {m.isTempMachine && (
-                                    <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                      TEMP
-                                    </span>
-                                  )}
-                                  {m.metrics.totalOvertimeMinutes > 0 && (
-                                    <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-mono font-bold">
-                                      +{m.metrics.totalOvertimeMinutes}m OT
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-2.5 py-2 text-center tabular-nums">
-                                <span className="font-semibold text-slate-700">
-                                  {m.runsCount}
-                                </span>
-                                {m.splitRunsCount > 0 && (
-                                  <span className="ml-1 px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
-                                    Split
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-2.5 py-2 text-right text-slate-600 tabular-nums">
-                                {Math.round(m.metrics.totalStd).toLocaleString()}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-bold text-slate-900 tabular-nums">
-                                {m.metrics.totalActual.toLocaleString()}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">
-                                {m.metrics.goodOutput.toLocaleString()}
-                              </td>
-                              <td
-                                className={`px-2.5 py-2 text-right font-semibold tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
-                              >
-                                {m.metrics.downtimeMinutes}m
-                              </td>
-                              <td className="px-3 py-2 align-middle">
-                                <DtPillList pills={m.dtPills} />
-                              </td>
-                              <td
-                                className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
-                              >
-                                {m.metrics.availabilityPct}%
-                              </td>
-                              <td className="px-2.5 py-2 text-right tabular-nums">
-                                {renderProdBadge(
-                                  m.metrics.productivityPctDisplay
-                                )}
-                              </td>
-                              <td
-                                className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
-                                title={`Good: ${m.metrics.goodOutput.toLocaleString()} / ${m.metrics.totalActual.toLocaleString()} pcs (${
-                                  m.metrics.totalQcDefects ?? 0
-                                } QC defects: ${
-                                  m.metrics.totalQcRework ?? 0
-                                } Rework, ${
-                                  m.metrics.totalQcScrap ?? 0
-                                } Rejected)`}
-                              >
-                                {m.metrics.qualityPct}%
-                              </td>
-                              <td className="px-2.5 py-2 text-right">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
-                                    m.metrics.oeePct
-                                  )}`}
-                                >
-                                  {m.metrics.oeePct}%
-                                </span>
-                              </td>
-                              <td className="px-2.5 py-2 text-center">
-                                <Link
-                                  href={buildMachineDrilldownHref(m.machineId)}
-                                  prefetch={true}
-                                  onClick={() =>
-                                    triggerRouteProgressStart(
-                                      buildMachineDrilldownHref(m.machineId)
-                                    )
-                                  }
-                                  className="inline-flex p-1 text-slate-400 hover:text-blue-600 transition-colors"
-                                  title="View Machine Analytics Drilldown"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </Link>
-                              </td>
-                            </tr>
-
-                            {/* EXPANDED PER-SHIFT SUB-ROWS (Exact Same Columns) */}
-                            {canExpand &&
-                              isExpanded &&
-                              m.shifts.map((sh) => (
-                                <tr
-                                  key={sh.shiftKey}
-                                  className="bg-slate-50/80 hover:bg-slate-100/70 transition-colors text-[11px]"
-                                >
-                                  <td className="py-1.5 pr-3 pl-7 border-l-2 border-slate-300 font-sans whitespace-nowrap">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold">
-                                        {sh.shiftLabel}
-                                      </span>
-                                      {sh.operators.length > 0 && (
-                                        <span className="text-[11px] text-slate-600 truncate max-w-[160px]">
-                                          {sh.operators.join(", ")}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-center text-slate-600 tabular-nums">
-                                    {sh.runsCount}
-                                    {sh.splitRunsCount > 0 && (
-                                      <span className="ml-1 text-[10px] font-semibold text-purple-700">
-                                        (Split)
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-right text-slate-500 tabular-nums">
-                                    {Math.round(
-                                      sh.metrics.totalStd
-                                    ).toLocaleString()}
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-right font-semibold text-slate-800 tabular-nums">
-                                    {sh.metrics.totalActual.toLocaleString()}
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-right font-semibold text-emerald-700 tabular-nums">
-                                    {sh.metrics.goodOutput.toLocaleString()}
-                                  </td>
-                                  <td
-                                    className={`px-2.5 py-1.5 text-right font-medium tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
-                                  >
-                                    {sh.metrics.downtimeMinutes}m
-                                  </td>
-                                  <td className="px-3 py-1.5 align-middle">
-                                    <DtPillList pills={sh.dtPills} />
-                                  </td>
-                                  <td
-                                    className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
-                                  >
-                                    {sh.metrics.availabilityPct}%
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-right tabular-nums">
-                                    {renderProdBadge(
-                                      sh.metrics.productivityPctDisplay
-                                    )}
-                                  </td>
-                                  <td
-                                    className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
-                                    title={`Good: ${sh.metrics.goodOutput.toLocaleString()} / ${sh.metrics.totalActual.toLocaleString()} pcs (${
-                                      sh.metrics.totalQcDefects ?? 0
-                                    } QC defects: ${
-                                      sh.metrics.totalQcRework ?? 0
-                                    } Rework, ${
-                                      sh.metrics.totalQcScrap ?? 0
-                                    } Rejected)`}
-                                  >
-                                    {sh.metrics.qualityPct}%
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-right">
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[11px] font-bold border ${getOeeBadgeClass(
-                                        sh.metrics.oeePct
-                                      )}`}
-                                    >
-                                      {sh.metrics.oeePct}%
-                                    </span>
-                                  </td>
-                                  <td className="px-2.5 py-1.5 text-center">
-                                    <Link
-                                      href={buildMachineDrilldownHref(
-                                        m.machineId
-                                      )}
-                                      prefetch={true}
-                                      onClick={() =>
-                                        triggerRouteProgressStart(
-                                          buildMachineDrilldownHref(m.machineId)
-                                        )
-                                      }
-                                      className="inline-flex p-1 text-slate-300 hover:text-blue-600 transition-colors"
-                                      title="View Machine Analytics Drilldown"
-                                    >
-                                      <ExternalLink className="w-3 h-3" />
-                                    </Link>
-                                  </td>
-                                </tr>
-                              ))}
-                          </React.Fragment>
-                        );
-                      })}
+                                </td>
+                                <td className="px-2.5 py-1.5" />
+                              </tr>
+                              {sub.machines.map((m) =>
+                                renderDesktopMachineBlock(m)
+                              )}
+                            </React.Fragment>
+                          ))
+                        : grp.machines.map((m) => renderDesktopMachineBlock(m))}
                     </React.Fragment>
                   ))
                 )}
               </tbody>
 
-              {hasLoaded && totalMachinesCount > 0 && (
+              {hasLoaded && uniqueMachinesCount > 0 && (
                 <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold text-slate-900 sticky bottom-0 z-10">
                   <tr>
-                    <td className="px-3 py-2.5 font-sans font-extrabold text-slate-900">
-                      GRAND TOTALS ({lineGroups.length} Lines ·{" "}
-                      {totalMachinesCount} Machines)
+                    <td
+                      colSpan={2}
+                      className="px-3 py-2.5 font-sans font-extrabold text-slate-900"
+                    >
+                      GRAND TOTALS ({uniqueMachinesCount}{" "}
+                      {uniqueMachinesCount === 1 ? "Machine" : "Machines"})
                     </td>
                     <td className="px-2.5 py-2.5 text-center tabular-nums">
-                      {totalRunsCount}
+                      {filteredRows.length}
                     </td>
                     <td className="px-2.5 py-2.5 text-right text-slate-700 tabular-nums">
                       {Math.round(overallMetrics.totalStd).toLocaleString()}

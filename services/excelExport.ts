@@ -67,7 +67,8 @@ import {
 } from "@/lib/splitAllocation";
 import { formatDisplayDate, formatDisplayDateRange } from "@/lib/dateFormat";
 import {
-  YesterdayLineGroup,
+  YesterdayLevel1Group,
+  YesterdayLeafMachineRow,
   formatDtPillsSummaryText,
 } from "@/lib/yesterdayDt";
 
@@ -5640,15 +5641,24 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
 
 export interface ExportYesterdayReportParams {
   date: string;
-  lineGroups: YesterdayLineGroup[];
+  groups: YesterdayLevel1Group[];
   overallMetrics: OeeMetrics;
+  groupByLabel: string;
   activeLineFilter?: string;
+  uniqueMachinesCount: number;
 }
 
 export async function exportYesterdayReportExcel(
   params: ExportYesterdayReportParams
 ): Promise<void> {
-  const { date, lineGroups, overallMetrics, activeLineFilter } = params;
+  const {
+    date,
+    groups,
+    overallMetrics,
+    groupByLabel,
+    activeLineFilter,
+    uniqueMachinesCount,
+  } = params;
   const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const ws: XLSXTypes.WorkSheet = {};
@@ -5659,7 +5669,7 @@ export async function exportYesterdayReportExcel(
   const fileDateTag = displayDate.replace(/\//g, "-");
   const headers = [
     "Line",
-    "Machine / Shift",
+    "Machine / Group / Shift",
     "Runs",
     "Target (Std)",
     "Actual Output",
@@ -5681,7 +5691,7 @@ export async function exportYesterdayReportExcel(
     ws[XLSX.utils.encode_cell({ r, c })] = {
       v:
         c === 0
-          ? `LAST WORKING DAY PERFORMANCE REPORT — ${displayDate}${
+          ? `LAST WORKING DAY PERFORMANCE REPORT — ${displayDate} · ${groupByLabel}${
               activeLineFilter && activeLineFilter !== "ALL"
                 ? ` (${activeLineFilter})`
                 : ""
@@ -5703,7 +5713,7 @@ export async function exportYesterdayReportExcel(
   r++;
 
   // 2. KPI Strip
-  const totalMachines = lineGroups.reduce((s, g) => s + g.machines.length, 0);
+  const totalRunsAll = groups.reduce((s, g) => s + g.runsCount, 0);
   const planPct =
     overallMetrics.totalStd > 0
       ? round2((overallMetrics.totalActual / overallMetrics.totalStd) * 100)
@@ -5884,86 +5894,121 @@ export async function exportYesterdayReportExcel(
     r++;
   };
 
-  for (const grp of lineGroups) {
-    // Line summary row
-    const lineRuns = grp.machines.reduce((s, m) => s + m.runsCount, 0);
+  const appendMachineAndShifts = (m: YesterdayLeafMachineRow) => {
+    const opSuffix =
+      m.shifts.length === 0 && m.operators.length > 0
+        ? ` (${m.operators.join(", ")})`
+        : "";
     writeMetricsRow(
       [
-        grp.line,
-        `${grp.line} Summary (${grp.machines.length} Machines)`,
-        lineRuns,
-        Math.round(grp.metrics.totalStd),
-        grp.metrics.totalActual,
-        grp.metrics.goodOutput,
-        grp.metrics.downtimeMinutes,
-        formatDtPillsSummaryText(grp.dtPills),
-        `${grp.metrics.availabilityPct}%`,
-        grp.metrics.productivityPctDisplay !== null
-          ? `${grp.metrics.productivityPctDisplay}%`
+        m.line,
+        `${m.machineName}${m.isTempMachine ? " [TEMP]" : ""}${opSuffix}`,
+        m.runsCount,
+        Math.round(m.metrics.totalStd),
+        m.metrics.totalActual,
+        m.metrics.goodOutput,
+        m.metrics.downtimeMinutes,
+        formatDtPillsSummaryText(m.dtPills),
+        `${m.metrics.availabilityPct}%`,
+        m.metrics.productivityPctDisplay !== null
+          ? `${m.metrics.productivityPctDisplay}%`
           : "—",
-        `${grp.metrics.qualityPct}%`,
-        `${grp.metrics.oeePct}%`,
+        `${m.metrics.qualityPct}%`,
+        `${m.metrics.oeePct}%`,
       ],
-      { rowType: "line", oeePct: grp.metrics.oeePct }
+      { rowType: "machine", oeePct: m.metrics.oeePct }
     );
 
-    for (const m of grp.machines) {
+    for (const sh of m.shifts) {
+      const shOps =
+        sh.operators.length > 0 ? ` (${sh.operators.join(", ")})` : "";
       writeMetricsRow(
         [
           m.line,
-          `${m.machineName}${m.isTempMachine ? " [TEMP]" : ""}`,
-          m.runsCount,
-          Math.round(m.metrics.totalStd),
-          m.metrics.totalActual,
-          m.metrics.goodOutput,
-          m.metrics.downtimeMinutes,
-          formatDtPillsSummaryText(m.dtPills),
-          `${m.metrics.availabilityPct}%`,
-          m.metrics.productivityPctDisplay !== null
-            ? `${m.metrics.productivityPctDisplay}%`
+          `   ↳ ${sh.shiftLabel}${shOps}`,
+          sh.runsCount,
+          Math.round(sh.metrics.totalStd),
+          sh.metrics.totalActual,
+          sh.metrics.goodOutput,
+          sh.metrics.downtimeMinutes,
+          formatDtPillsSummaryText(sh.dtPills),
+          `${sh.metrics.availabilityPct}%`,
+          sh.metrics.productivityPctDisplay !== null
+            ? `${sh.metrics.productivityPctDisplay}%`
             : "—",
-          `${m.metrics.qualityPct}%`,
-          `${m.metrics.oeePct}%`,
+          `${sh.metrics.qualityPct}%`,
+          `${sh.metrics.oeePct}%`,
         ],
-        { rowType: "machine", oeePct: m.metrics.oeePct }
+        { rowType: "shift", oeePct: sh.metrics.oeePct }
       );
+    }
+  };
 
-      for (const sh of m.shifts) {
-        const opSuffix =
-          sh.operators.length > 0 ? ` (${sh.operators.join(", ")})` : "";
+  for (const grp of groups) {
+    if (grp.groupType !== "flat") {
+      const countText =
+        grp.subGroups.length > 0
+          ? `${grp.subGroups.reduce((s, sg) => s + sg.machines.length, 0)} Machines`
+          : `${grp.machines.length} Machines`;
+      writeMetricsRow(
+        [
+          grp.groupType === "line" ? grp.label : grp.groupType.toUpperCase(),
+          `${grp.label}${grp.subLabel ? ` [${grp.subLabel}]` : ""} (${countText})`,
+          grp.runsCount,
+          Math.round(grp.metrics.totalStd),
+          grp.metrics.totalActual,
+          grp.metrics.goodOutput,
+          grp.metrics.downtimeMinutes,
+          formatDtPillsSummaryText(grp.dtPills),
+          `${grp.metrics.availabilityPct}%`,
+          grp.metrics.productivityPctDisplay !== null
+            ? `${grp.metrics.productivityPctDisplay}%`
+            : "—",
+          `${grp.metrics.qualityPct}%`,
+          `${grp.metrics.oeePct}%`,
+        ],
+        { rowType: "line", oeePct: grp.metrics.oeePct }
+      );
+    }
+
+    if (grp.subGroups.length > 0) {
+      for (const sub of grp.subGroups) {
         writeMetricsRow(
           [
-            m.line,
-            `   ↳ ${sh.shiftLabel}${opSuffix}`,
-            sh.runsCount,
-            Math.round(sh.metrics.totalStd),
-            sh.metrics.totalActual,
-            sh.metrics.goodOutput,
-            sh.metrics.downtimeMinutes,
-            formatDtPillsSummaryText(sh.dtPills),
-            `${sh.metrics.availabilityPct}%`,
-            sh.metrics.productivityPctDisplay !== null
-              ? `${sh.metrics.productivityPctDisplay}%`
+            sub.groupType === "line" ? sub.label : sub.groupType.toUpperCase(),
+            `  ↳ ${sub.label}${sub.subLabel ? ` [${sub.subLabel}]` : ""} (${sub.machines.length} Machines)`,
+            sub.runsCount,
+            Math.round(sub.metrics.totalStd),
+            sub.metrics.totalActual,
+            sub.metrics.goodOutput,
+            sub.metrics.downtimeMinutes,
+            formatDtPillsSummaryText(sub.dtPills),
+            `${sub.metrics.availabilityPct}%`,
+            sub.metrics.productivityPctDisplay !== null
+              ? `${sub.metrics.productivityPctDisplay}%`
               : "—",
-            `${sh.metrics.qualityPct}%`,
-            `${sh.metrics.oeePct}%`,
+            `${sub.metrics.qualityPct}%`,
+            `${sub.metrics.oeePct}%`,
           ],
-          { rowType: "shift", oeePct: sh.metrics.oeePct }
+          { rowType: "line", oeePct: sub.metrics.oeePct }
         );
+        for (const m of sub.machines) {
+          appendMachineAndShifts(m);
+        }
+      }
+    } else {
+      for (const m of grp.machines) {
+        appendMachineAndShifts(m);
       }
     }
   }
 
-  if (totalMachines > 0) {
-    const totalRuns = lineGroups.reduce(
-      (s, g) => s + g.machines.reduce((ms, m) => ms + m.runsCount, 0),
-      0
-    );
+  if (uniqueMachinesCount > 0) {
     writeMetricsRow(
       [
         "ALL",
-        `GRAND TOTALS (${lineGroups.length} Lines · ${totalMachines} Machines)`,
-        totalRuns,
+        `GRAND TOTALS (${uniqueMachinesCount} Unique Machines)`,
+        totalRunsAll,
         Math.round(overallMetrics.totalStd),
         overallMetrics.totalActual,
         overallMetrics.goodOutput,
