@@ -4,6 +4,7 @@ import React, { useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { OperatorKiosk, PRODUCTION_STEP_ID } from "@/components/OperatorKiosk";
 import { useDashboardShell } from "@/components/DashboardShellContext";
+import { triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { ROUTES, withShiftParams } from "@/lib/routes";
 
 export default function MachinesDirectoryPage() {
@@ -50,6 +51,7 @@ export default function MachinesDirectoryPage() {
         runNo && runNo > 1 && machineId !== PRODUCTION_STEP_ID
           ? `${url}${url.includes("?") ? "&" : "?"}run=${runNo}`
           : url;
+      triggerRouteProgressStart(finalUrl);
       router.push(finalUrl);
     },
     [router, selectedDate, selectedShift, selectedLine]

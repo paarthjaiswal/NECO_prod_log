@@ -30,14 +30,10 @@ import {
   ShiftType,
   OpenMachineParams,
 } from "@/types";
-import {
-  exportHistoricalToCSV,
-  exportItemTraceabilityExcel,
-  exportFilteredAnalyticsWorkbook,
-  exportActiveAnalyticsTabExcel,
-  exportDailySheetViewExcel,
-} from "@/services/excelExport";
 import { buildCanonicalItemKey } from "@/services/storageService";
+import { formatDisplayDate, formatDisplayDateRange, formatDisplayDateWithWeekday } from "@/lib/dateFormat";
+import { DatePickerInput } from "@/components/DatePickerInput";
+import { triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
   calculateOeeMetrics,
@@ -169,9 +165,8 @@ function shiftIsoDate(dateStr: string, deltaDays: number): string {
 }
 
 function formatDateWithWeekday(dateStr: string): string {
-  if (!dateStr) return "—";
-  const wd = getShortWeekday(dateStr);
-  return wd ? `${dateStr} (${wd})` : dateStr;
+    if (!dateStr) return "—";
+    return formatDisplayDateWithWeekday(dateStr);
 }
 
 function getShortShiftLabel(shift: string): string {
@@ -273,27 +268,30 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   const handleSelectAnalyticsMachine = useCallback(
     (machineId: string | null) => {
       if (machineId) {
-        router.push(
-          withAnalyticsParams(ROUTES.ANALYTICS_MACHINE_DETAIL(machineId), {
+        const targetUrl = withAnalyticsParams(
+          ROUTES.ANALYTICS_MACHINE_DETAIL(machineId),
+          {
             preset: activePreset,
             from: fromDate,
             to: toDate,
             productView: productMatrixView,
             machineView: machineMatrixView,
             groupBy: machineGroupBy,
-          })
+          }
         );
+        triggerRouteProgressStart(targetUrl);
+        router.push(targetUrl);
       } else {
-        router.push(
-          withAnalyticsParams(ROUTES.ANALYTICS_TAB("machine"), {
-            preset: activePreset,
-            from: fromDate,
-            to: toDate,
-            productView: productMatrixView,
-            machineView: machineMatrixView,
-            groupBy: machineGroupBy,
-          })
-        );
+        const targetUrl = withAnalyticsParams(ROUTES.ANALYTICS_TAB("machine"), {
+          preset: activePreset,
+          from: fromDate,
+          to: toDate,
+          productView: productMatrixView,
+          machineView: machineMatrixView,
+          groupBy: machineGroupBy,
+        });
+        triggerRouteProgressStart(targetUrl);
+        router.push(targetUrl);
       }
     },
     [
@@ -919,7 +917,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     return Array.from(set).join(", ");
   }, [dsDate, dsLine, dsShift, dailySheetRows, inchargeLookupMap, historicalIncharges]);
 
-  const handleExportDailySheetExcel = useCallback(() => {
+  const handleExportDailySheetExcel = useCallback(async () => {
     try {
       if (!dsDate || (dailySheetRows.length === 0 && dailySheetItemProdRows.length === 0)) {
         notifyError(
@@ -930,7 +928,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       }
       const selectedItemObj = dsOptions.items.find((it) => it.key === dsItemKey);
       const selectedMachObj = dsOptions.machines.find((m) => m.id === dsMachineId);
-      exportDailySheetViewExcel({
+      const { exportDailySheetViewExcel } = await import("@/services/excelExport");
+      await exportDailySheetViewExcel({
         date: dsDate,
         line: dsLine,
         shift: dsShift,
@@ -953,7 +952,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       });
       notifySuccess(
         "Daily Sheet Exported",
-        `Exported Daily Shift Sheet for ${dsDate} (${dsLine === "all" ? "All Lines" : dsLine}).`
+        `Exported Daily Shift Sheet for ${formatDisplayDate(dsDate)} (${dsLine === "all" ? "All Lines" : dsLine}).`
       );
     } catch (err) {
       console.error("Daily sheet Excel export failed:", err);
@@ -1017,13 +1016,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     ]
   );
 
-  const handleExportFilteredWorkbook = useCallback(() => {
+  const handleExportFilteredWorkbook = useCallback(async () => {
     try {
       if (filteredRows.length === 0) {
         notifyError("No Data to Export", "The current filters returned 0 records. Adjust filters to export.");
         return;
       }
-      exportFilteredAnalyticsWorkbook({
+      const { exportFilteredAnalyticsWorkbook } = await import("@/services/excelExport");
+      await exportFilteredAnalyticsWorkbook({
         filteredRows,
         activeFilters: activeFiltersMeta,
         periodGranularity,
@@ -1033,9 +1033,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       });
       notifySuccess(
         "Excel Export Complete",
-        `Exported filtered analytics report (${filteredRows.length} logs, ${
-          fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`
-        }).`
+        `Exported filtered analytics report (${filteredRows.length} logs, ${formatDisplayDateRange(fromDate, toDate)}).`
       );
     } catch (err) {
       console.error("Filtered Excel export failed:", err);
@@ -1055,7 +1053,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   ]);
 
   const handleExportItemTraceability = useCallback(
-    (e: React.MouseEvent, prod: ProductMatrixItem) => {
+    async (e: React.MouseEvent, prod: ProductMatrixItem) => {
       e.stopPropagation();
       try {
         const itemRows = filteredRows.filter((r) => {
@@ -1073,7 +1071,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           return;
         }
 
-        exportItemTraceabilityExcel({
+        const { exportItemTraceabilityExcel } = await import("@/services/excelExport");
+        await exportItemTraceabilityExcel({
           product: prod,
           itemRows,
           activeFilters: activeFiltersMeta,
@@ -1096,9 +1095,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   );
 
   const handleExportActiveTab = useCallback(
-    (tabKey: TabType) => {
+    async (tabKey: TabType) => {
       if (tabKey === "daily_sheet") {
-        handleExportDailySheetExcel();
+        await handleExportDailySheetExcel();
         return;
       }
       try {
@@ -1107,7 +1106,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           return;
         }
 
-        exportActiveAnalyticsTabExcel({
+        const { exportActiveAnalyticsTabExcel } = await import("@/services/excelExport");
+        await exportActiveAnalyticsTabExcel({
           tab: tabKey,
           filteredRows,
           activeFilters: activeFiltersMeta,
@@ -1135,9 +1135,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
         notifySuccess(
           "Tab Export Complete",
-          `Exported ${tabNames[tabKey]} (${
-            fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`
-          }).`
+          `Exported ${tabNames[tabKey]} (${formatDisplayDateRange(fromDate, toDate)}).`
         );
       } catch (err) {
         console.error("Tab Excel export failed:", err);
@@ -1161,8 +1159,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     ]
   );
 
-  const handleExportCSV = () => {
+  const handleExportCSV = async () => {
     const rangeTag = fromDate === toDate ? fromDate : `${fromDate}_to_${toDate}`;
+    const { exportHistoricalToCSV } = await import("@/services/excelExport");
     exportHistoricalToCSV(
       filteredRows,
       fromDate,
@@ -1194,7 +1193,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     (!includeTempMachines || tempOnly || splitRunsOnly || otOnly ? 1 : 0);
 
   return (
-    <div className="w-full space-y-4 pb-12">
+    <div className="relative w-full space-y-4 pb-12">
       {/* ==================================================================== */}
       {/* MOBILE COLLAPSIBLE FILTER BAR (< md)                                  */}
       {/* ==================================================================== */}
@@ -1205,10 +1204,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               Active Range
             </div>
             <div className="text-xs font-mono font-bold text-slate-900 truncate">
-              {fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`}
+              {formatDisplayDateRange(fromDate, toDate)}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <Link
+              href={ROUTES.ANALYTICS_RUN_SHEET}
+              prefetch={true}
+              className="min-h-[40px] px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
+              title="Open Monthly Run Sheet (Production vs Dispatch vs Stock)"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Run Sheet</span>
+            </Link>
             <button
               type="button"
               disabled={filteredRows.length === 0}
@@ -1293,12 +1301,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <input
-                  type="date"
+                <DatePickerInput
                   value={fromDate}
-                  onChange={(e) => {
-                    if (e.target.value) handleSingleDateValueChange(e.target.value);
+                  onChange={(v) => {
+                    if (v) handleSingleDateValueChange(v);
                   }}
+                  aria-label="Single Date"
+                  showIcon={false}
                   className="bg-transparent text-sm font-mono font-bold text-slate-900 focus:outline-none text-center"
                 />
                 <button
@@ -1312,22 +1321,24 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             ) : (
               <div className="space-y-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                 <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="date"
+                  <DatePickerInput
                     value={customFromInput}
-                    onChange={(e) => {
-                      setCustomFromInput(e.target.value);
+                    onChange={(v) => {
+                      setCustomFromInput(v);
                       setActivePreset("custom");
                     }}
+                    aria-label="From Date"
+                    showIcon={false}
                     className="w-full min-h-[44px] px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                   />
-                  <input
-                    type="date"
+                  <DatePickerInput
                     value={customToInput}
-                    onChange={(e) => {
-                      setCustomToInput(e.target.value);
+                    onChange={(v) => {
+                      setCustomToInput(v);
                       setActivePreset("custom");
                     }}
+                    aria-label="To Date"
+                    showIcon={false}
                     className="w-full min-h-[44px] px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1558,14 +1569,15 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                   <div className="flex items-center gap-1.5 px-2 py-1 text-xs text-slate-700">
-                    <input
-                      type="date"
+                    <DatePickerInput
                       value={fromDate}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleSingleDateValueChange(e.target.value);
+                      onChange={(v) => {
+                        if (v) {
+                          handleSingleDateValueChange(v);
                         }
                       }}
+                      aria-label="Single Date"
+                      showIcon={false}
                       className="bg-transparent text-xs font-mono font-semibold text-slate-900 focus:outline-none cursor-pointer"
                     />
                     {getShortWeekday(fromDate) && (
@@ -1587,25 +1599,27 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 <>
                   <div className="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
                     <span className="text-[11px] font-semibold text-slate-500">From:</span>
-                    <input
-                      type="date"
+                    <DatePickerInput
                       value={customFromInput}
-                      onChange={(e) => {
-                        setCustomFromInput(e.target.value);
+                      onChange={(v) => {
+                        setCustomFromInput(v);
                         setActivePreset("custom");
                       }}
+                      aria-label="From Date"
+                      showIcon={false}
                       className="bg-transparent text-xs font-mono font-medium text-slate-800 focus:outline-none cursor-pointer"
                     />
                   </div>
                   <div className="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
                     <span className="text-[11px] font-semibold text-slate-500">To:</span>
-                    <input
-                      type="date"
+                    <DatePickerInput
                       value={customToInput}
-                      onChange={(e) => {
-                        setCustomToInput(e.target.value);
+                      onChange={(v) => {
+                        setCustomToInput(v);
                         setActivePreset("custom");
                       }}
+                      aria-label="To Date"
+                      showIcon={false}
                       className="bg-transparent text-xs font-mono font-medium text-slate-800 focus:outline-none cursor-pointer"
                     />
                   </div>
@@ -1621,8 +1635,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             </div>
           </div>
 
-          {/* Right: Export buttons */}
+          {/* Right: Run Sheet & Export buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <Link
+              href={ROUTES.ANALYTICS_RUN_SHEET}
+              prefetch={true}
+              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
+              title="Open Monthly Run Sheet (Production vs Dispatch vs Inventory Stock)"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Run Sheet</span>
+            </Link>
             <button
               type="button"
               disabled={filteredRows.length === 0}
@@ -4192,7 +4215,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                     });
                                                   }}
                                                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer"
-                                                  title={`View Daily Shift Sheet for ${p.periodKey} · ${shiftRow.shiftShortLabel}`}
+                                                  title={`View Daily Shift Sheet for ${formatDisplayDate(p.periodKey)} · ${shiftRow.shiftShortLabel}`}
                                                 >
                                                   <FileText className="w-3 h-3" />
                                                   <span>View Shift Sheet</span>
@@ -5308,7 +5331,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         }
                         title={
                           openTargetShift && openTargetLine
-                            ? `Open editable Daily Shift Sheet for ${dsDate} · ${getShortShiftLabel(
+                            ? `Open editable Daily Shift Sheet for ${formatDisplayDate(dsDate)} · ${getShortShiftLabel(
                                 openTargetShift
                               )} · ${openTargetLine}`
                             : "Select a date with active shift data"
@@ -5423,7 +5446,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 qcInspections={qcInspections}
                 emptyMessage={
                   dsDate
-                    ? `No machine log rows recorded for ${dsDate} matching the selected sheet filters.`
+                    ? `No machine log rows recorded for ${formatDisplayDate(dsDate)} matching the selected sheet filters.`
                     : "No production logs loaded in the selected date range."
                 }
                 onSelectMachine={(machineId) => handleSelectAnalyticsMachine(machineId)}

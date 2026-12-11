@@ -1,4 +1,30 @@
-import * as XLSX from "xlsx-js-style";
+import type * as XLSXTypes from "xlsx-js-style";
+
+let _xlsxModule: typeof XLSXTypes | null = null;
+let _xlsxLoadPromise: Promise<typeof XLSXTypes> | null = null;
+
+async function loadXlsx(): Promise<typeof XLSXTypes> {
+  if (_xlsxModule) return _xlsxModule;
+  if (!_xlsxLoadPromise) {
+    _xlsxLoadPromise = import("xlsx-js-style").then((mod) => {
+      const resolved = (
+        mod && "utils" in mod
+          ? mod
+          : (mod as unknown as { default: typeof XLSXTypes }).default
+      ) as typeof XLSXTypes;
+      _xlsxModule = resolved;
+      return resolved;
+    });
+  }
+  return _xlsxLoadPromise;
+}
+
+function getLoadedXlsx(): typeof XLSXTypes {
+  if (!_xlsxModule) {
+    throw new Error("Excel module is not loaded yet.");
+  }
+  return _xlsxModule;
+}
 import {
   MachineShiftRow,
   MachineMaster,
@@ -6,6 +32,7 @@ import {
   ItemProductionRollup,
   ShiftItemProductionRow,
   QcBatchInspection,
+  RunSheetMonthData,
 } from "@/types";
 import { calculateTotalBreakdown, buildCanonicalItemKey } from "@/services/storageService";
 import { INITIAL_MACHINES, PRODUCTION_LINES } from "@/data/initialData";
@@ -38,6 +65,7 @@ import {
   extractCombinedSplitTotals,
   isMergedSplitGroup,
 } from "@/lib/splitAllocation";
+import { formatDisplayDate, formatDisplayDateRange } from "@/lib/dateFormat";
 
 // ============================================================================
 // STYLING PALETTE & CONSTANTS (Lightweight Executive Design)
@@ -593,9 +621,10 @@ export interface StyledWorksheetOptions {
  * 8. Summary Totals Row (#E2E8F0, medium top/bottom border, height 22)
  * 9. Auto-fit column widths & freeze panes
  */
-export function buildStyledWorksheet(options: StyledWorksheetOptions): XLSX.WorkSheet {
-  const ws: XLSX.WorkSheet = {};
-  const merges: XLSX.Range[] = [];
+export function buildStyledWorksheet(options: StyledWorksheetOptions): XLSXTypes.WorkSheet {
+  const XLSX = getLoadedXlsx();
+  const ws: XLSXTypes.WorkSheet = {};
+  const merges: XLSXTypes.Range[] = [];
   const rowHeights: Array<{ hpt: number }> = [];
 
   // Determine total column span
@@ -1088,7 +1117,7 @@ export function formatRowForExport(row: MachineShiftRow): Record<string, string 
     Number(((totalBd / totalWorking) * 100).toFixed(2));
 
   return {
-    "Date": row.date,
+    "Date": formatDisplayDate(row.date),
     "Shift": row.shift,
     "Line": row.line || "Line 1",
     "Sr No": row.srNo,
@@ -1160,7 +1189,7 @@ function formatEnrichedLogRow(r: EnrichedAnalyticsRow): (string | number)[] {
   const rowMetrics = calculateOeeMetrics([r]);
 
   return [
-    r.date,
+    formatDisplayDate(r.date),
     r.shift,
     r.line || "Line 1",
     r.machineName || r.machineId,
@@ -1242,7 +1271,7 @@ export interface ActiveFiltersMetadata {
 }
 
 const formatDateRangeValue = (fromDate: string, toDate: string): string =>
-  fromDate && toDate && fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`;
+  formatDisplayDateRange(fromDate, toDate);
 
 const formatDateRangeFileTag = (fromDate: string, toDate: string): string =>
   fromDate && toDate && fromDate === toDate ? fromDate : `${fromDate}_to_${toDate}`;
@@ -1840,7 +1869,7 @@ export function buildProductLineMachineMatrixData(
         "Quality %": `${m.metrics.qualityPct}%`,
         "OEE %": `${m.metrics.oeePct}%`,
         "Plan Achievement %": `${m.metrics.planAchievementPct}%`,
-        "Latest Date": m.latestDate,
+        "Latest Date": m.latestDate ? formatDisplayDate(m.latestDate) : "",
         "Latest Shift": m.latestShift,
       });
     }
@@ -1853,7 +1882,7 @@ export function buildProductLineMachineMatrixData(
 // EXPORT ACTION 1: Shift to Excel (Daily Shift Sheet / Multi-Sheet Export)
 // ============================================================================
 
-export function exportShiftToExcel(
+export async function exportShiftToExcel(
   rows: MachineShiftRow[],
   dateArg?: string,
   shiftArg?: string,
@@ -1861,9 +1890,10 @@ export function exportShiftToExcel(
   customFilename?: string,
   masterData?: MasterDataState,
   itemRollups?: ItemProductionRollup[]
-): void {
+): Promise<void> {
   if (rows && rows.length > 0) {
     try {
+      const XLSX = await loadXlsx();
       const wb = XLSX.utils.book_new();
       const sampleRow = rows[0];
       const date = dateArg || sampleRow?.date || new Date().toISOString().split("T")[0];
@@ -1871,7 +1901,7 @@ export function exportShiftToExcel(
       const line = lineArg || sampleRow?.line || "All_Lines";
 
       const commonMeta = [
-        { label: "DATE", value: date },
+        { label: "DATE", value: formatDisplayDate(date) },
         { label: "SHIFT", value: shift },
         { label: "LINE", value: line },
         { label: "OEE FORMULA", value: OEE_FORMULA_NOTE },
@@ -2043,7 +2073,8 @@ export interface ExportItemTraceabilityParams {
   machines?: MachineMaster[];
 }
 
-export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams): void {
+export async function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams): Promise<void> {
+  const XLSX = await loadXlsx();
   const { product, itemRows, activeFilters, groupByOperation = false } = params;
   const effectiveViewMode: "category" | "line_machine" | "operation" =
     params.viewMode ?? (groupByOperation ? "operation" : "line_machine");
@@ -2506,7 +2537,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
     const dayPreQc = product.dailyPreQcProduction?.[d] ?? product.dailyFinishedProduction?.[d] ?? 0;
 
     return [
-      d,
+      formatDisplayDate(d),
       lines,
       mCount,
       shifts,
@@ -2643,22 +2674,27 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
         "-",
       ];
 
+      const displayDay = formatDisplayDate(d);
       const wsD = buildStyledWorksheet({
-        title: `Day Matrix — ${d} — ${product.productName}`,
+        title: `Day Matrix — ${displayDay} — ${product.productName}`,
         metadata: [
-          { label: "DATE", value: d },
+          { label: "DATE", value: displayDay },
           { label: "PRODUCT", value: product.productName },
           { label: "PRODUCT CODE", value: product.productCode || "—" },
           { label: "ACTIVE RUNS", value: `${dRows.length} runs` },
           { label: "OEE FORMULA", value: OEE_FORMULA_NOTE },
         ],
         kpiStrip: dKpis,
-        sectionTitle: `MACHINE ALLOCATIONS & SHIFT PRODUCTION — ${d}`,
+        sectionTitle: `MACHINE ALLOCATIONS & SHIFT PRODUCTION — ${displayDay}`,
         headers: dayMatrixHeaders,
         rows: dTableRows,
         totalsRow: dTotals,
       });
-      XLSX.utils.book_append_sheet(wb, wsD, sanitizeSheetName(d, usedNames));
+      XLSX.utils.book_append_sheet(
+        wb,
+        wsD,
+        sanitizeSheetName(displayDay.replace(/\//g, "-"), usedNames)
+      );
     }
   } else {
     // Consolidated sheet if > 45 dates
@@ -2732,7 +2768,7 @@ export function exportItemTraceabilityExcel(params: ExportItemTraceabilityParams
 }
 
 function appendDailyShiftItemSheet(params: {
-  wb: XLSX.WorkBook;
+  wb: XLSXTypes.WorkBook;
   usedNames: Set<string>;
   filteredRows: EnrichedAnalyticsRow[];
   shiftItemTotals?: ShiftItemProductionRow[];
@@ -2740,6 +2776,7 @@ function appendDailyShiftItemSheet(params: {
   metadataList: { label: string; value: string | number }[];
   overallMetrics: OeeMetrics;
 }): void {
+  const XLSX = getLoadedXlsx();
   const { wb, usedNames, filteredRows, shiftItemTotals, masterData, metadataList, overallMetrics } = params;
   const dailyPeriods = groupByPeriod(filteredRows, "day", shiftItemTotals, masterData?.items);
 
@@ -2846,7 +2883,8 @@ export interface ExportFilteredAnalyticsParams {
   qcInspections?: QcBatchInspection[];
 }
 
-export function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsParams): void {
+export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsParams): Promise<void> {
+  const XLSX = await loadXlsx();
   const { filteredRows, activeFilters, periodGranularity = "day", masterData, shiftItemTotals, qcInspections = [] } = params;
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
@@ -3502,7 +3540,8 @@ export interface ExportActiveAnalyticsTabParams {
   machineMatrixView?: "oee" | "dt";
 }
 
-export function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabParams): void {
+export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabParams): Promise<void> {
+  const XLSX = await loadXlsx();
   const {
     tab,
     filteredRows,
@@ -4305,7 +4344,8 @@ export interface ExportMachineDetailParams {
   };
 }
 
-export function exportMachineDetailExcel(params: ExportMachineDetailParams): void {
+export async function exportMachineDetailExcel(params: ExportMachineDetailParams): Promise<void> {
+  const XLSX = await loadXlsx();
   const { machineAnalytics, fromDate, toDate, shiftFilter = "ALL" } = params;
   const {
     machineMeta,
@@ -4666,7 +4706,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
     dailySummary.length === 0
       ? [["No daily production records found", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]]
       : dailySummary.map((d) => [
-          d.date,
+          formatDisplayDate(d.date),
           d.itemName,
           d.itemCode || "—",
           d.operation,
@@ -4756,7 +4796,7 @@ export function exportMachineDetailExcel(params: ExportMachineDetailParams): voi
       : shiftLogHistory.map((s) => {
           const sGood = s.actualOutput || 0;
           return [
-            s.date,
+            formatDisplayDate(s.date),
             s.shift,
             s.line,
             s.runNo,
@@ -4867,7 +4907,8 @@ function compareShiftsExport(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): void {
+export async function exportDailySheetViewExcel(params: ExportDailySheetViewParams): Promise<void> {
+  const XLSX = await loadXlsx();
   const {
     date,
     line,
@@ -4887,7 +4928,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
 
   const metadataList: Array<{ label: string; value: string | number }> = [
     { label: "Report", value: "Daily Shift Sheet View" },
-    { label: "Date", value: date || "—" },
+    { label: "Date", value: date ? formatDisplayDate(date) : "—" },
     { label: "Line", value: line === "all" ? "All Lines" : line },
     { label: "Shift", value: isAllShifts ? "All Shifts" : shift },
     { label: "Shift / Line Incharge", value: inchargeLabel || "Not assigned" },
@@ -5180,7 +5221,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
         : p.itemName || p.itemCode || p.itemKey;
 
     return [
-      p.date || date || "—",
+      p.date ? formatDisplayDate(p.date) : date ? formatDisplayDate(date) : "—",
       p.line || "—",
       p.shift || "—",
       itemDisplay,
@@ -5204,7 +5245,7 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
         ];
 
   const ws2 = buildStyledWorksheet({
-    title: `Pre-QC & Post-QC Item Production — ${date || "All Dates"}`,
+    title: `Pre-QC & Post-QC Item Production — ${date ? formatDisplayDate(date) : "All Dates"}`,
     metadata: metadataList,
     sectionTitle: "SHIFT FINISHED PRODUCTION (PRE-QC & COMPLETED QC PASSED)",
     headers: prodHeaders,
@@ -5217,4 +5258,378 @@ export function exportDailySheetViewExcel(params: ExportDailySheetViewParams): v
   const shiftTag = sanitizeFileName(shift === "all" ? "AllShifts" : shift);
   const filename = `DailySheet_${date || "Report"}_${lineTag}_${shiftTag}.xlsx`;
   XLSX.writeFile(wb, filename);
+}
+
+// ============================================================================
+// MONTHLY RUN SHEET EXPORT (Opening Stock + Daily Prod vs Dispatch + Closing)
+// ============================================================================
+
+function formatRunSheetDayHeader(isoDate: string): string {
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => isNaN(n))) return isoDate;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const dayStr = String(parts[2]).padStart(2, "0");
+  const monStr = d.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+  return `${dayStr} ${monStr}`;
+}
+
+export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void> {
+  const XLSX = await loadXlsx();
+  const wb = XLSX.utils.book_new();
+  const ws: XLSXTypes.WorkSheet = {};
+  const merges: XLSXTypes.Range[] = [];
+  const rowHeights: Array<{ hpt: number }> = [];
+
+  const leftCols = 6; // Item Name, Item Code, Opening Stock, Closing Stock, Total Prod, Total Disp
+  const daySubCols = 5; // Prod, Cum. P, Disp, Cum. D, Stock
+  const totalCols = leftCols + data.daysInMonth * daySubCols;
+
+  let r = 0;
+
+  // 1. Title Banner
+  merges.push({ s: { r, c: 0 }, e: { r, c: totalCols - 1 } });
+  rowHeights.push({ hpt: 28 });
+  for (let c = 0; c < totalCols; c++) {
+    const addr = XLSX.utils.encode_cell({ r, c });
+    ws[addr] = {
+      v: c === 0 ? `MONTHLY ITEM RUN SHEET — ${data.monthKey}` : "",
+      t: "s",
+      s: {
+        fill: { fgColor: { rgb: EXCEL_PALETTE.navySlate } },
+        font: { name: "Calibri", sz: 13, bold: true, color: { rgb: EXCEL_PALETTE.white } },
+        alignment: { vertical: "center", horizontal: "left" },
+      },
+    };
+  }
+  r++;
+
+  // 2. Metadata Summary Row
+  const summaryItems: Array<[string, string | number]> = [
+    ["Month", data.monthKey],
+    ["Items Shown", data.rows.length],
+    ["Opening Stock", data.totals.openingStock],
+    ["Month Production", data.totals.totalProd],
+    ["Month Dispatch", data.totals.totalDispatch],
+    ["Closing Stock", data.totals.currentStock],
+  ];
+  rowHeights.push({ hpt: 20 });
+  summaryItems.forEach(([label, val], idx) => {
+    const labelCol = idx * 2;
+    const valCol = idx * 2 + 1;
+    ws[XLSX.utils.encode_cell({ r, c: labelCol })] = {
+      v: label,
+      t: "s",
+      s: {
+        fill: { fgColor: { rgb: EXCEL_PALETTE.softBg } },
+        font: { name: "Calibri", sz: 9, bold: true, color: { rgb: EXCEL_PALETTE.mutedSlate } },
+        border: {
+          top: thinBorder(EXCEL_PALETTE.gridBorder),
+          bottom: thinBorder(EXCEL_PALETTE.gridBorder),
+          left: thinBorder(EXCEL_PALETTE.gridBorder),
+          right: thinBorder(EXCEL_PALETTE.gridBorder),
+        },
+      },
+    };
+    ws[XLSX.utils.encode_cell({ r, c: valCol })] = {
+      v: val,
+      t: typeof val === "number" ? "n" : "s",
+      s: {
+        fill: { fgColor: { rgb: EXCEL_PALETTE.white } },
+        font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.darkSlate } },
+        numFmt: typeof val === "number" ? "#,##0" : undefined,
+        border: {
+          top: thinBorder(EXCEL_PALETTE.gridBorder),
+          bottom: thinBorder(EXCEL_PALETTE.gridBorder),
+          left: thinBorder(EXCEL_PALETTE.gridBorder),
+          right: thinBorder(EXCEL_PALETTE.gridBorder),
+        },
+      },
+    };
+  });
+  r++;
+
+  // 3. Spacer Row
+  rowHeights.push({ hpt: 10 });
+  r++;
+
+  // 4. Two-Row Merged Table Headers
+  const headerTopRow = r;
+  const headerSubRow = r + 1;
+  rowHeights.push({ hpt: 22 });
+  rowHeights.push({ hpt: 20 });
+
+  const pinnedLabels = [
+    "Item Name",
+    "Item Code",
+    "Opening Stock",
+    "Closing Stock",
+    "Total Prod",
+    "Total Disp",
+  ];
+  pinnedLabels.forEach((label, c) => {
+    merges.push({ s: { r: headerTopRow, c }, e: { r: headerSubRow, c } });
+    const headerFill =
+      c === 3
+        ? EXCEL_PALETTE.deepEmerald
+        : c === 4
+          ? EXCEL_PALETTE.royalBlue
+          : c === 5
+            ? "4338CA"
+            : EXCEL_PALETTE.navySlate;
+    [headerTopRow, headerSubRow].forEach((rr) => {
+      ws[XLSX.utils.encode_cell({ r: rr, c })] = {
+        v: rr === headerTopRow ? label : "",
+        t: "s",
+        s: {
+          fill: { fgColor: { rgb: headerFill } },
+          font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.white } },
+          alignment: {
+            vertical: "center",
+            horizontal: c <= 1 ? "left" : "right",
+            wrapText: true,
+          },
+          border: {
+            top: mediumBorder(EXCEL_PALETTE.darkSlate),
+            bottom: mediumBorder(EXCEL_PALETTE.darkSlate),
+            left: thinBorder(EXCEL_PALETTE.borderSlate),
+            right: thinBorder(EXCEL_PALETTE.borderSlate),
+          },
+        },
+      };
+    });
+  });
+
+  const subLabels = ["Prod", "Cum. P", "Disp", "Cum. D", "Stock"];
+  data.dates.forEach((dateStr, dIdx) => {
+    const startC = leftCols + dIdx * daySubCols;
+    const endC = startC + daySubCols - 1;
+    merges.push({ s: { r: headerTopRow, c: startC }, e: { r: headerTopRow, c: endC } });
+
+    const dayHeaderFill = dIdx % 2 === 0 ? EXCEL_PALETTE.navySlate : "334155";
+    for (let sc = 0; sc < daySubCols; sc++) {
+      const c = startC + sc;
+      ws[XLSX.utils.encode_cell({ r: headerTopRow, c })] = {
+        v: sc === 0 ? formatRunSheetDayHeader(dateStr) : "",
+        t: "s",
+        s: {
+          fill: { fgColor: { rgb: dayHeaderFill } },
+          font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.white } },
+          alignment: { vertical: "center", horizontal: "center" },
+          border: {
+            top: mediumBorder(EXCEL_PALETTE.darkSlate),
+            bottom: thinBorder(EXCEL_PALETTE.borderSlate),
+            left: sc === 0 ? mediumBorder(EXCEL_PALETTE.darkSlate) : thinBorder(EXCEL_PALETTE.borderSlate),
+            right: sc === daySubCols - 1 ? mediumBorder(EXCEL_PALETTE.darkSlate) : thinBorder(EXCEL_PALETTE.borderSlate),
+          },
+        },
+      };
+
+      const subFill =
+        sc === 0 || sc === 1
+          ? EXCEL_PALETTE.royalBlue
+          : sc === 2 || sc === 3
+            ? "4338CA"
+            : EXCEL_PALETTE.deepEmerald;
+      ws[XLSX.utils.encode_cell({ r: headerSubRow, c })] = {
+        v: subLabels[sc],
+        t: "s",
+        s: {
+          fill: { fgColor: { rgb: subFill } },
+          font: { name: "Calibri", sz: 9, bold: true, color: { rgb: EXCEL_PALETTE.white } },
+          alignment: { vertical: "center", horizontal: "right" },
+          border: {
+            top: thinBorder(EXCEL_PALETTE.borderSlate),
+            bottom: mediumBorder(EXCEL_PALETTE.darkSlate),
+            left: sc === 0 ? mediumBorder(EXCEL_PALETTE.darkSlate) : thinBorder(EXCEL_PALETTE.borderSlate),
+            right: sc === daySubCols - 1 ? mediumBorder(EXCEL_PALETTE.darkSlate) : thinBorder(EXCEL_PALETTE.borderSlate),
+          },
+        },
+      };
+    }
+  });
+  r += 2;
+  const firstDataRow = r;
+
+  // 5. Item Rows
+  data.rows.forEach((row, rowIdx) => {
+    rowHeights.push({ hpt: 19 });
+    const baseBg = rowIdx % 2 === 0 ? EXCEL_PALETTE.white : EXCEL_PALETTE.softBg;
+
+    const pinnedVals: Array<string | number> = [
+      row.itemName,
+      row.itemCode || "—",
+      row.openingStock,
+      row.currentStock,
+      row.totalProd,
+      row.totalDispatch,
+    ];
+    pinnedVals.forEach((val, c) => {
+      const isNegativeStock = c === 3 && row.currentStock < 0;
+      const cellBg = isNegativeStock
+        ? EXCEL_PALETTE.oeeRedBg
+        : c === 3
+          ? EXCEL_PALETTE.oeeGreenBg
+          : baseBg;
+      const cellColor = isNegativeStock
+        ? EXCEL_PALETTE.oeeRedText
+        : c === 3
+          ? EXCEL_PALETTE.oeeGreenText
+          : EXCEL_PALETTE.darkSlate;
+      ws[XLSX.utils.encode_cell({ r, c })] = {
+        v: val,
+        t: typeof val === "number" ? "n" : "s",
+        s: {
+          fill: { fgColor: { rgb: cellBg } },
+          font: { name: "Calibri", sz: 10, bold: c === 0 || c === 3, color: { rgb: cellColor } },
+          alignment: { vertical: "center", horizontal: c <= 1 ? "left" : "right" },
+          numFmt: typeof val === "number" ? "#,##0" : undefined,
+          border: {
+            top: thinBorder(EXCEL_PALETTE.gridBorder),
+            bottom: thinBorder(EXCEL_PALETTE.gridBorder),
+            left: thinBorder(EXCEL_PALETTE.gridBorder),
+            right: c === leftCols - 1 ? mediumBorder(EXCEL_PALETTE.navySlate) : thinBorder(EXCEL_PALETTE.gridBorder),
+          },
+        },
+      };
+    });
+
+    row.days.forEach((dayCell, dIdx) => {
+      const startC = leftCols + dIdx * daySubCols;
+      const vals = [
+        dayCell.prod,
+        dayCell.cumProd,
+        dayCell.dispatch,
+        dayCell.cumDispatch,
+        dayCell.closingStock,
+      ];
+      vals.forEach((val, sc) => {
+        const c = startC + sc;
+        const isNeg = sc === 4 && dayCell.closingStock < 0;
+        const bg = isNeg
+          ? EXCEL_PALETTE.oeeRedBg
+          : sc === 0 && dayCell.prod > 0
+            ? EXCEL_PALETTE.blueTint
+            : sc === 2 && dayCell.dispatch > 0
+              ? EXCEL_PALETTE.indigoTint
+              : baseBg;
+        const color = isNeg
+          ? EXCEL_PALETTE.oeeRedText
+          : sc === 1 || sc === 3
+            ? EXCEL_PALETTE.mutedSlate
+            : EXCEL_PALETTE.darkSlate;
+        ws[XLSX.utils.encode_cell({ r, c })] = {
+          v: val,
+          t: "n",
+          s: {
+            fill: { fgColor: { rgb: bg } },
+            font: { name: "Calibri", sz: 9, bold: (sc === 0 || sc === 2) && val > 0, color: { rgb: color } },
+            alignment: { vertical: "center", horizontal: "right" },
+            numFmt: "#,##0",
+            border: {
+              top: thinBorder(EXCEL_PALETTE.gridBorder),
+              bottom: thinBorder(EXCEL_PALETTE.gridBorder),
+              left: sc === 0 ? mediumBorder(EXCEL_PALETTE.borderSlate) : thinBorder(EXCEL_PALETTE.gridBorder),
+              right: thinBorder(EXCEL_PALETTE.gridBorder),
+            },
+          },
+        };
+      });
+    });
+
+    r++;
+  });
+
+  // 6. Grand Total Footer Row
+  if (data.rows.length > 0) {
+    rowHeights.push({ hpt: 22 });
+    const pinnedTotals: Array<string | number> = [
+      `GRAND TOTALS (${data.rows.length} Items)`,
+      "—",
+      data.totals.openingStock,
+      data.totals.currentStock,
+      data.totals.totalProd,
+      data.totals.totalDispatch,
+    ];
+    pinnedTotals.forEach((val, c) => {
+      ws[XLSX.utils.encode_cell({ r, c })] = {
+        v: val,
+        t: typeof val === "number" ? "n" : "s",
+        s: {
+          fill: { fgColor: { rgb: EXCEL_PALETTE.dividerBorder } },
+          font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.darkSlate } },
+          alignment: { vertical: "center", horizontal: c <= 1 ? "left" : "right" },
+          numFmt: typeof val === "number" ? "#,##0" : undefined,
+          border: {
+            top: mediumBorder(EXCEL_PALETTE.navySlate),
+            bottom: mediumBorder(EXCEL_PALETTE.navySlate),
+            left: thinBorder(EXCEL_PALETTE.kpiBorder),
+            right: c === leftCols - 1 ? mediumBorder(EXCEL_PALETTE.navySlate) : thinBorder(EXCEL_PALETTE.kpiBorder),
+          },
+        },
+      };
+    });
+
+    data.totals.byDay.forEach((dayTot, dIdx) => {
+      const startC = leftCols + dIdx * daySubCols;
+      const vals = [
+        dayTot.prod,
+        dayTot.cumProd,
+        dayTot.dispatch,
+        dayTot.cumDispatch,
+        dayTot.closingStock,
+      ];
+      vals.forEach((val, sc) => {
+        const c = startC + sc;
+        ws[XLSX.utils.encode_cell({ r, c })] = {
+          v: val,
+          t: "n",
+          s: {
+            fill: { fgColor: { rgb: EXCEL_PALETTE.dividerBorder } },
+            font: { name: "Calibri", sz: 9, bold: true, color: { rgb: EXCEL_PALETTE.darkSlate } },
+            alignment: { vertical: "center", horizontal: "right" },
+            numFmt: "#,##0",
+            border: {
+              top: mediumBorder(EXCEL_PALETTE.navySlate),
+              bottom: mediumBorder(EXCEL_PALETTE.navySlate),
+              left: sc === 0 ? mediumBorder(EXCEL_PALETTE.borderSlate) : thinBorder(EXCEL_PALETTE.kpiBorder),
+              right: thinBorder(EXCEL_PALETTE.kpiBorder),
+            },
+          },
+        };
+      });
+    });
+
+    r++;
+  }
+
+  ws["!ref"] = XLSX.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: Math.max(0, r - 1), c: totalCols - 1 },
+  });
+  ws["!merges"] = merges;
+  ws["!rows"] = rowHeights;
+
+  const cols: Array<{ wch: number }> = [
+    { wch: 24 },
+    { wch: 11 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 11 },
+    { wch: 11 },
+  ];
+  for (let d = 0; d < data.daysInMonth; d++) {
+    cols.push({ wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 9 });
+  }
+  ws["!cols"] = cols;
+  ws["!views"] = [
+    {
+      state: "frozen",
+      xSplit: leftCols,
+      ySplit: firstDataRow,
+      activeCell: XLSX.utils.encode_cell({ r: firstDataRow, c: leftCols }),
+    },
+  ];
+
+  XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(`Item Run Sheet ${data.monthKey}`, new Set()));
+  XLSX.writeFile(wb, `Item_Run_Sheet_${sanitizeFileName(data.monthKey)}.xlsx`);
 }

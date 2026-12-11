@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { MachineAnalyticsView } from "@/components/MachineAnalyticsView";
 import { useDashboardShell } from "@/components/DashboardShellContext";
 import { useAnalyticsState } from "@/components/AnalyticsStateContext";
+import { triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { ROUTES, withAnalyticsParams } from "@/lib/routes";
 
 export default function AnalyticsMachineDetailPage() {
@@ -49,20 +50,23 @@ export default function AnalyticsMachineDetailPage() {
 
   const handleSelectMachine = useCallback(
     (nextMachineId: string) => {
-      router.push(
-        withAnalyticsParams(
-          ROUTES.ANALYTICS_MACHINE_DETAIL(nextMachineId),
-          analyticsQuery
-        )
+      const targetUrl = withAnalyticsParams(
+        ROUTES.ANALYTICS_MACHINE_DETAIL(nextMachineId),
+        analyticsQuery
       );
+      triggerRouteProgressStart(targetUrl);
+      router.push(targetUrl);
     },
     [router, analyticsQuery]
   );
 
   const handleBackToAnalytics = useCallback(() => {
-    router.push(
-      withAnalyticsParams(ROUTES.ANALYTICS_TAB("machine"), analyticsQuery)
+    const targetUrl = withAnalyticsParams(
+      ROUTES.ANALYTICS_TAB("machine"),
+      analyticsQuery
     );
+    triggerRouteProgressStart(targetUrl);
+    router.push(targetUrl);
   }, [router, analyticsQuery]);
 
   return (

@@ -1,9 +1,6 @@
 import React from "react";
 import { getFactoryTimeContext, getMasterData } from "@/actions/shiftActions";
-import {
-  getQcReferenceLists,
-  getQualityBatchesForRange,
-} from "@/actions/qualityActions";
+import { getQualityPageBundle } from "@/actions/qualityActions";
 import { getFallbackFactoryTimeContext } from "@/utils/factoryTime";
 import {
   MasterDataState,
@@ -48,13 +45,10 @@ export default async function QualityPage() {
       masterData = fetchedMaster;
     }
 
-    const [batches, refLists] = await Promise.all([
-      getQualityBatchesForRange(initialFromDate, initialToDate),
-      getQcReferenceLists(),
-    ]);
-    initialBatches = batches;
-    initialInspectors = refLists.inspectors;
-    initialDefectReasons = refLists.defectReasons;
+    const qcBundle = await getQualityPageBundle(initialFromDate, initialToDate);
+    initialBatches = qcBundle.batches;
+    initialInspectors = qcBundle.inspectors;
+    initialDefectReasons = qcBundle.defectReasons;
   } catch (err) {
     console.error("Failed loading initial Quality page:", err);
     const fallback = getFallbackFactoryTimeContext();

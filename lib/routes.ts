@@ -83,6 +83,7 @@ export const ROUTES = {
   MACHINES_PRODUCTION: "/machines/production",
   ANALYTICS: "/analytics",
   ANALYTICS_TAB: (tab: AnalyticsTabKey) => `/analytics/${tab}`,
+  ANALYTICS_RUN_SHEET: "/analytics/run-sheet",
   ANALYTICS_MACHINE_DETAIL: (id: string) =>
     `/analytics/machine/${encodeURIComponent(id)}`,
   MASTER_DATA: "/master-data",

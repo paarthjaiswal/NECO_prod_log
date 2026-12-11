@@ -32,7 +32,6 @@ import {
   PRODUCTION_LINES,
   SHIFTS,
 } from "@/data/initialData";
-import { exportShiftToExcel } from "@/services/excelExport";
 import {
   calculateMachineGroupTimeBalance,
   calculateTotalBreakdown,
@@ -1561,8 +1560,9 @@ export default function DashboardClient({
     });
   };
 
-  const handleExportExcel = () => {
-    exportShiftToExcel(
+  const handleExportExcel = async () => {
+    const { exportShiftToExcel } = await import("@/services/excelExport");
+    await exportShiftToExcel(
       displayRows,
       `${selectedDate}_${selectedLine}`,
       selectedShift,

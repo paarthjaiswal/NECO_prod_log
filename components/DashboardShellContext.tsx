@@ -8,13 +8,13 @@ import React, {
   useMemo,
   useRef,
   useState,
-  useTransition,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { BarChart3, ClipboardCheck, Monitor, Sliders } from "lucide-react";
 import Header from "@/components/Header";
 import { AnalyticsStateProvider } from "@/components/AnalyticsStateContext";
+import { triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { detectPwaModeClient } from "@/components/PwaRegistrar";
 import {
   LEGACY_QC_INSPECTOR_STORAGE_KEY,
@@ -41,9 +41,7 @@ import {
   checkShiftEditWindow,
   getFactoryTimeContext,
   getMasterData,
-  getShiftItemProduction,
-  getShiftLineIncharge,
-  getShiftSheetRows,
+  getShiftContextBundle,
   saveMachineRuns,
   saveShiftItemProduction,
   saveShiftLineIncharge,
@@ -52,7 +50,6 @@ import {
   updateSingleMachineLog,
 } from "@/actions/shiftActions";
 import { PRODUCTION_LINES, SHIFTS } from "@/data/initialData";
-import { exportShiftToExcel } from "@/services/excelExport";
 import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import {
   calculateMachineGroupTimeBalance,
@@ -487,6 +484,7 @@ export function DashboardShellProvider({
     useState<string>("");
   const [isSavingIncharge, setIsSavingIncharge] = useState<boolean>(false);
   const [isShiftLoading, setIsShiftLoading] = useState<boolean>(true);
+  const [settledShiftKey, setSettledShiftKey] = useState<string>("");
   const [isUrlHydrated, setIsUrlHydrated] = useState<boolean>(false);
   const [saveVersion, setSaveVersion] = useState<number>(0);
 
@@ -612,28 +610,42 @@ export function DashboardShellProvider({
     []
   );
 
+  const needsShiftData = Boolean(
+    pathname &&
+      (pathname.startsWith("/daily-sheet") || pathname.startsWith("/machines"))
+  );
+
   const setSelectedDate = useCallback(
     (date: string) => {
+      if (needsShiftData && date && date !== selectedDate) {
+        setIsShiftLoading(true);
+      }
       setSelectedDateState(date);
       syncShiftUrl(date, selectedShift, selectedLine);
     },
-    [selectedShift, selectedLine, syncShiftUrl]
+    [needsShiftData, selectedDate, selectedShift, selectedLine, syncShiftUrl]
   );
 
   const setSelectedShift = useCallback(
     (shift: ShiftType) => {
+      if (needsShiftData && shift && shift !== selectedShift) {
+        setIsShiftLoading(true);
+      }
       setSelectedShiftState(shift);
       syncShiftUrl(selectedDate, shift, selectedLine);
     },
-    [selectedDate, selectedLine, syncShiftUrl]
+    [needsShiftData, selectedDate, selectedShift, selectedLine, syncShiftUrl]
   );
 
   const setSelectedLine = useCallback(
     (line: string) => {
+      if (needsShiftData && line && line !== selectedLine) {
+        setIsShiftLoading(true);
+      }
       setSelectedLineState(line);
       syncShiftUrl(selectedDate, selectedShift, line);
     },
-    [selectedDate, selectedShift, syncShiftUrl]
+    [needsShiftData, selectedDate, selectedShift, selectedLine, syncShiftUrl]
   );
 
   // Hydrate initial URL query params (?date=&shift=&line=) once before initial fetch
@@ -897,10 +909,17 @@ export function DashboardShellProvider({
   ]);
 
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState<boolean>(false);
-  const [isPending] = useTransition();
-  const { runWithFeedback, cancelLoadingKey, notifySuccess, notifyError } =
-    useFeedback();
+  const [savingCount, setSavingCount] = useState<number>(0);
+  const isSaving = savingCount > 0;
+  const {
+    runWithFeedback,
+    cancelLoadingKey,
+    setSourceLoading,
+    notifySuccess,
+    notifyError,
+  } = useFeedback();
   const shiftFetchIdRef = useRef<number>(0);
+  const inFlightShiftKeyRef = useRef<string>("");
 
   useEffect(() => {
     return () => {
@@ -946,17 +965,23 @@ export function DashboardShellProvider({
     };
   }, []);
 
-  // Load local draft or fetch from Supabase on initial mount & whenever (date, shift, line) changes
+  // Route-aware lazy shift loading: ONLY fetch shift logs on /daily-sheet or /machines*
   useEffect(() => {
-    if (!isUrlHydrated) return;
+    if (!isUrlHydrated || !needsShiftData) return;
     const shiftKey = `${selectedDate}|${selectedShift}|${selectedLine}`;
     if (skipNextShiftFetchKeyRef.current === shiftKey) {
       skipNextShiftFetchKeyRef.current = null;
       fetchedShiftKeyRef.current = shiftKey;
       return;
     }
-    if (fetchedShiftKeyRef.current === shiftKey) return;
+    if (
+      fetchedShiftKeyRef.current === shiftKey ||
+      inFlightShiftKeyRef.current === shiftKey
+    ) {
+      return;
+    }
     fetchedShiftKeyRef.current = shiftKey;
+    inFlightShiftKeyRef.current = shiftKey;
 
     let isMounted = true;
     const currentFetchId = ++shiftFetchIdRef.current;
@@ -1014,20 +1039,13 @@ export function DashboardShellProvider({
               setCurrentShiftRows(reconciled);
               setHasUnsavedDraft(true);
               cancelLoadingKey("shift-sheet-fetch");
-              Promise.all([
-                getShiftLineIncharge(selectedDate, selectedShift, selectedLine),
-                getShiftItemProduction(
-                  selectedDate,
-                  selectedShift,
-                  selectedLine
-                ),
-              ])
-                .then(([incName, itemProd]) => {
+              getShiftContextBundle(selectedDate, selectedShift, selectedLine)
+                .then((bundle) => {
                   if (
                     isMounted &&
                     currentFetchId === shiftFetchIdRef.current
                   ) {
-                    const cleanInc = (incName || "").trim();
+                    const cleanInc = (bundle.shiftInchargeName || "").trim();
                     const pendingSup = pendingCheckInSupervisorRef.current;
                     const expectedKey = `${selectedDate}|${selectedShift}|${selectedLine}`;
                     const resolvedInc =
@@ -1037,15 +1055,19 @@ export function DashboardShellProvider({
                         : "");
                     setShiftInchargeName(resolvedInc);
                     setSavedShiftInchargeName(resolvedInc);
-                    setShiftItemTotals(itemProd || []);
+                    setShiftItemTotals(bundle.shiftItemTotals || []);
                   }
                 })
                 .catch(() => {})
                 .finally(() => {
+                  if (inFlightShiftKeyRef.current === shiftKey) {
+                    inFlightShiftKeyRef.current = "";
+                  }
                   if (
                     isMounted &&
                     currentFetchId === shiftFetchIdRef.current
                   ) {
+                    setSettledShiftKey(shiftKey);
                     setIsShiftLoading(false);
                   }
                 });
@@ -1062,21 +1084,21 @@ export function DashboardShellProvider({
 
     runWithFeedback(
       async () => {
-        const [freshRows, freshItemProd, freshIncharge] = await Promise.all([
-          getShiftSheetRows(selectedDate, selectedShift, selectedLine),
-          getShiftItemProduction(selectedDate, selectedShift, selectedLine),
-          getShiftLineIncharge(selectedDate, selectedShift, selectedLine),
-        ]);
+        const bundle = await getShiftContextBundle(
+          selectedDate,
+          selectedShift,
+          selectedLine
+        );
         if (isMounted && currentFetchId === shiftFetchIdRef.current) {
           const reconciled = ensureAllLineMachinesInRows(
-            freshRows,
+            bundle.rows || [],
             currentLineMachines,
             selectedDate,
             selectedShift,
             selectedLine,
             activeShiftWorkingMinutes
           );
-          const cleanInc = (freshIncharge || "").trim();
+          const cleanInc = (bundle.shiftInchargeName || "").trim();
           const pendingSup = pendingCheckInSupervisorRef.current;
           const expectedKey = `${selectedDate}|${selectedShift}|${selectedLine}`;
           const resolvedInc =
@@ -1085,12 +1107,12 @@ export function DashboardShellProvider({
               ? pendingSup.name
               : "");
           setCurrentShiftRows(reconciled);
-          setShiftItemTotals(freshItemProd || []);
+          setShiftItemTotals(bundle.shiftItemTotals || []);
           setShiftInchargeName(resolvedInc);
           setSavedShiftInchargeName(resolvedInc);
           setHasUnsavedDraft(false);
         }
-        return freshRows;
+        return bundle.rows;
       },
       {
         loadingMessage: `Loading ${selectedLine} (${selectedShift})...`,
@@ -1098,7 +1120,11 @@ export function DashboardShellProvider({
         taskKey: "shift-sheet-fetch",
       }
     ).finally(() => {
+      if (inFlightShiftKeyRef.current === shiftKey) {
+        inFlightShiftKeyRef.current = "";
+      }
       if (isMounted && currentFetchId === shiftFetchIdRef.current) {
+        setSettledShiftKey(shiftKey);
         setIsShiftLoading(false);
       }
     });
@@ -1107,7 +1133,7 @@ export function DashboardShellProvider({
       isMounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isUrlHydrated, selectedDate, selectedShift, selectedLine]);
+  }, [isUrlHydrated, needsShiftData, selectedDate, selectedShift, selectedLine]);
 
   const handleRowsChange = (updatedRows: MachineShiftRow[]) => {
     if (isShiftLocked) return;
@@ -1128,13 +1154,13 @@ export function DashboardShellProvider({
 
     await runWithFeedback(
       async () => {
-        const [freshRows, freshItemProd, freshIncharge] = await Promise.all([
-          getShiftSheetRows(selectedDate, selectedShift, selectedLine),
-          getShiftItemProduction(selectedDate, selectedShift, selectedLine),
-          getShiftLineIncharge(selectedDate, selectedShift, selectedLine),
-        ]);
+        const bundle = await getShiftContextBundle(
+          selectedDate,
+          selectedShift,
+          selectedLine
+        );
         const reconciled = ensureAllLineMachinesInRows(
-          freshRows,
+          bundle.rows || [],
           currentLineMachines,
           selectedDate,
           selectedShift,
@@ -1142,9 +1168,9 @@ export function DashboardShellProvider({
           activeShiftWorkingMinutes
         );
         if (currentFetchId === shiftFetchIdRef.current) {
-          const cleanInc = (freshIncharge || "").trim();
+          const cleanInc = (bundle.shiftInchargeName || "").trim();
           setCurrentShiftRows(reconciled);
-          setShiftItemTotals(freshItemProd || []);
+          setShiftItemTotals(bundle.shiftItemTotals || []);
           setShiftInchargeName(cleanInc);
           setSavedShiftInchargeName(cleanInc);
         }
@@ -1363,62 +1389,67 @@ export function DashboardShellProvider({
         ? ` (auto-balanced ${totalAutoBalanced} ${totalAutoBalanced === 1 ? "row" : "rows"} within ±2m buffer)`
         : "";
 
-    await runWithFeedback(
-      async () => {
-        const totalsToSave =
-          itemTotalsToSave !== undefined ? itemTotalsToSave : shiftItemTotals;
-        const cleanIncharge = shiftInchargeName.trim();
-        const [result, , incRes] = await Promise.all([
-          saveShiftSheetRows(sanitizedRows),
-          saveShiftItemProduction(
-            selectedDate,
-            selectedShift,
-            selectedLine,
-            totalsToSave
-          ),
-          saveShiftLineIncharge(
-            selectedDate,
-            selectedShift,
-            selectedLine,
-            cleanIncharge
-          ),
-        ]);
-        if (result?.success && result?.rows) {
-          const reconciled = ensureAllLineMachinesInRows(
-            result.rows,
-            currentLineMachines,
-            selectedDate,
-            selectedShift,
-            selectedLine,
-            activeShiftWorkingMinutes
-          );
-          setCurrentShiftRows(reconciled);
-          if (itemTotalsToSave !== undefined) {
-            setShiftItemTotals(itemTotalsToSave);
+    setSavingCount((c) => c + 1);
+    try {
+      await runWithFeedback(
+        async () => {
+          const totalsToSave =
+            itemTotalsToSave !== undefined ? itemTotalsToSave : shiftItemTotals;
+          const cleanIncharge = shiftInchargeName.trim();
+          const [result, , incRes] = await Promise.all([
+            saveShiftSheetRows(sanitizedRows),
+            saveShiftItemProduction(
+              selectedDate,
+              selectedShift,
+              selectedLine,
+              totalsToSave
+            ),
+            saveShiftLineIncharge(
+              selectedDate,
+              selectedShift,
+              selectedLine,
+              cleanIncharge
+            ),
+          ]);
+          if (result?.success && result?.rows) {
+            const reconciled = ensureAllLineMachinesInRows(
+              result.rows,
+              currentLineMachines,
+              selectedDate,
+              selectedShift,
+              selectedLine,
+              activeShiftWorkingMinutes
+            );
+            setCurrentShiftRows(reconciled);
+            if (itemTotalsToSave !== undefined) {
+              setShiftItemTotals(itemTotalsToSave);
+            }
+            if (incRes?.success) {
+              setShiftInchargeName(incRes.inchargeName);
+              setSavedShiftInchargeName(incRes.inchargeName);
+              recordUsedShiftIncharge(incRes.inchargeName);
+            }
+            setHasUnsavedDraft(false);
+            setSaveVersion((v) => v + 1);
+            try {
+              localStorage.removeItem(draftKey);
+            } catch {
+              /* ignore */
+            }
+            return result;
           }
-          if (incRes?.success) {
-            setShiftInchargeName(incRes.inchargeName);
-            setSavedShiftInchargeName(incRes.inchargeName);
-            recordUsedShiftIncharge(incRes.inchargeName);
-          }
-          setHasUnsavedDraft(false);
-          setSaveVersion((v) => v + 1);
-          try {
-            localStorage.removeItem(draftKey);
-          } catch {
-            /* ignore */
-          }
-          return result;
+          throw new Error("Save operation failed on server.");
+        },
+        {
+          loadingMessage: "Saving shift log & finished production...",
+          successTitle: "Shift Log Saved",
+          successDetail: `${selectedLine} • ${selectedShift} synced to database${bufferToastSuffix}`,
+          errorTitle: "Could Not Save Shift Log",
         }
-        throw new Error("Save operation failed on server.");
-      },
-      {
-        loadingMessage: "Saving shift log & finished production...",
-        successTitle: "Shift Log Saved",
-        successDetail: `${selectedLine} • ${selectedShift} synced to database${bufferToastSuffix}`,
-        errorTitle: "Could Not Save Shift Log",
-      }
-    );
+      );
+    } finally {
+      setSavingCount((c) => Math.max(0, c - 1));
+    }
   };
 
   const handleSaveSingleKioskRow = async (
@@ -1442,63 +1473,68 @@ export function DashboardShellProvider({
         ? ` (auto-balanced ${autoBalancedCount} ${autoBalancedCount === 1 ? "row" : "rows"} within ±2m buffer)`
         : "";
 
-    await runWithFeedback(
-      async () => {
-        const cleanIncharge = shiftInchargeName.trim();
-        const shouldSyncIncharge =
-          cleanIncharge !== savedShiftInchargeName.trim();
-        const [result, incRes] = await Promise.all([
-          updateSingleMachineLog(rowToSave),
-          shouldSyncIncharge
-            ? saveShiftLineIncharge(
-                selectedDate,
-                selectedShift,
-                selectedLine,
-                cleanIncharge
-              )
-            : Promise.resolve(null),
-        ]);
-        if (incRes?.success) {
-          setShiftInchargeName(incRes.inchargeName);
-          setSavedShiftInchargeName(incRes.inchargeName);
-          recordUsedShiftIncharge(incRes.inchargeName);
-        }
-        if (result?.success && result?.row) {
-          const exists = displayRows.some(
-            (r) =>
-              r.machineId === result.row.machineId &&
-              (r.runNo || 1) === (result.row.runNo || 1)
-          );
-          const updatedRows = exists
-            ? displayRows.map((r) =>
+    setSavingCount((c) => c + 1);
+    try {
+      await runWithFeedback(
+        async () => {
+          const cleanIncharge = shiftInchargeName.trim();
+          const shouldSyncIncharge =
+            cleanIncharge !== savedShiftInchargeName.trim();
+          const [result, incRes] = await Promise.all([
+            updateSingleMachineLog(rowToSave),
+            shouldSyncIncharge
+              ? saveShiftLineIncharge(
+                  selectedDate,
+                  selectedShift,
+                  selectedLine,
+                  cleanIncharge
+                )
+              : Promise.resolve(null),
+          ]);
+          if (incRes?.success) {
+            setShiftInchargeName(incRes.inchargeName);
+            setSavedShiftInchargeName(incRes.inchargeName);
+            recordUsedShiftIncharge(incRes.inchargeName);
+          }
+          if (result?.success && result?.row) {
+            const exists = displayRows.some(
+              (r) =>
                 r.machineId === result.row.machineId &&
                 (r.runNo || 1) === (result.row.runNo || 1)
-                  ? result.row
-                  : r
-              )
-            : [...displayRows, result.row];
-          const reconciled = ensureAllLineMachinesInRows(
-            updatedRows,
-            currentLineMachines,
-            selectedDate,
-            selectedShift,
-            selectedLine,
-            activeShiftWorkingMinutes
-          );
-          setCurrentShiftRows(reconciled);
-          if (hasUnsavedDraft) writeDraft(reconciled);
-          setSaveVersion((v) => v + 1);
-          return result;
+            );
+            const updatedRows = exists
+              ? displayRows.map((r) =>
+                  r.machineId === result.row.machineId &&
+                  (r.runNo || 1) === (result.row.runNo || 1)
+                    ? result.row
+                    : r
+                )
+              : [...displayRows, result.row];
+            const reconciled = ensureAllLineMachinesInRows(
+              updatedRows,
+              currentLineMachines,
+              selectedDate,
+              selectedShift,
+              selectedLine,
+              activeShiftWorkingMinutes
+            );
+            setCurrentShiftRows(reconciled);
+            if (hasUnsavedDraft) writeDraft(reconciled);
+            setSaveVersion((v) => v + 1);
+            return result;
+          }
+          throw new Error("Failed to save kiosk machine log.");
+        },
+        {
+          loadingMessage: "Saving machine entry...",
+          successTitle: "Machine Entry Saved",
+          successDetail: `${singleRow.machineName} updated successfully${bufferToastSuffix}`,
+          errorTitle: "Could Not Save Machine Entry",
         }
-        throw new Error("Failed to save kiosk machine log.");
-      },
-      {
-        loadingMessage: "Saving machine entry...",
-        successTitle: "Machine Entry Saved",
-        successDetail: `${singleRow.machineName} updated successfully${bufferToastSuffix}`,
-        errorTitle: "Could Not Save Machine Entry",
-      }
-    );
+      );
+    } finally {
+      setSavingCount((c) => Math.max(0, c - 1));
+    }
   };
 
   const handleSaveMachineRuns = async (
@@ -1523,65 +1559,70 @@ export function DashboardShellProvider({
         ? ` (auto-balanced ${autoBalancedCount} ${autoBalancedCount === 1 ? "row" : "rows"} within ±2m buffer)`
         : "";
 
-    await runWithFeedback(
-      async () => {
-        const cleanIncharge = shiftInchargeName.trim();
-        const shouldSyncIncharge =
-          cleanIncharge !== savedShiftInchargeName.trim();
-        const [result, incRes] = await Promise.all([
-          saveMachineRuns(sanitizedRuns),
-          shouldSyncIncharge
-            ? saveShiftLineIncharge(
-                selectedDate,
-                selectedShift,
-                selectedLine,
-                cleanIncharge
-              )
-            : Promise.resolve(null),
-        ]);
-        if (incRes?.success) {
-          setShiftInchargeName(incRes.inchargeName);
-          setSavedShiftInchargeName(incRes.inchargeName);
-          recordUsedShiftIncharge(incRes.inchargeName);
-        }
-        if (result?.success && result?.rows) {
-          const targetMachineId = sanitizedRuns[0].machineId;
-          const firstTargetIdx = displayRows.findIndex(
-            (r) => r.machineId === targetMachineId
-          );
-          const filteredRows = displayRows.filter(
-            (r) => r.machineId !== targetMachineId
-          );
-
-          const newRows = [...filteredRows];
-          if (firstTargetIdx >= 0) {
-            newRows.splice(firstTargetIdx, 0, ...result.rows);
-          } else {
-            newRows.push(...result.rows);
+    setSavingCount((c) => c + 1);
+    try {
+      await runWithFeedback(
+        async () => {
+          const cleanIncharge = shiftInchargeName.trim();
+          const shouldSyncIncharge =
+            cleanIncharge !== savedShiftInchargeName.trim();
+          const [result, incRes] = await Promise.all([
+            saveMachineRuns(sanitizedRuns),
+            shouldSyncIncharge
+              ? saveShiftLineIncharge(
+                  selectedDate,
+                  selectedShift,
+                  selectedLine,
+                  cleanIncharge
+                )
+              : Promise.resolve(null),
+          ]);
+          if (incRes?.success) {
+            setShiftInchargeName(incRes.inchargeName);
+            setSavedShiftInchargeName(incRes.inchargeName);
+            recordUsedShiftIncharge(incRes.inchargeName);
           }
+          if (result?.success && result?.rows) {
+            const targetMachineId = sanitizedRuns[0].machineId;
+            const firstTargetIdx = displayRows.findIndex(
+              (r) => r.machineId === targetMachineId
+            );
+            const filteredRows = displayRows.filter(
+              (r) => r.machineId !== targetMachineId
+            );
 
-          const reconciled = ensureAllLineMachinesInRows(
-            newRows,
-            currentLineMachines,
-            selectedDate,
-            selectedShift,
-            selectedLine,
-            activeShiftWorkingMinutes
-          );
-          setCurrentShiftRows(reconciled);
-          if (hasUnsavedDraft) writeDraft(reconciled);
-          setSaveVersion((v) => v + 1);
-          return result;
+            const newRows = [...filteredRows];
+            if (firstTargetIdx >= 0) {
+              newRows.splice(firstTargetIdx, 0, ...result.rows);
+            } else {
+              newRows.push(...result.rows);
+            }
+
+            const reconciled = ensureAllLineMachinesInRows(
+              newRows,
+              currentLineMachines,
+              selectedDate,
+              selectedShift,
+              selectedLine,
+              activeShiftWorkingMinutes
+            );
+            setCurrentShiftRows(reconciled);
+            if (hasUnsavedDraft) writeDraft(reconciled);
+            setSaveVersion((v) => v + 1);
+            return result;
+          }
+          throw new Error("Failed to save machine runs.");
+        },
+        {
+          loadingMessage: "Saving machine runs...",
+          successTitle: "Machine Runs Saved",
+          successDetail: `${sanitizedRuns[0]?.machineName || "Machine"} runs synced to database${bufferToastSuffix}`,
+          errorTitle: "Could Not Save Machine Runs",
         }
-        throw new Error("Failed to save machine runs.");
-      },
-      {
-        loadingMessage: "Saving machine runs...",
-        successTitle: "Machine Runs Saved",
-        successDetail: `${sanitizedRuns[0]?.machineName || "Machine"} runs synced to database${bufferToastSuffix}`,
-        errorTitle: "Could Not Save Machine Runs",
-      }
-    );
+      );
+    } finally {
+      setSavingCount((c) => Math.max(0, c - 1));
+    }
   };
 
   const handleSaveKioskShiftProduction = async (
@@ -1606,46 +1647,51 @@ export function DashboardShellProvider({
       0
     );
 
-    await runWithFeedback(
-      async () => {
-        const cleanIncharge = shiftInchargeName.trim();
-        const shouldSyncIncharge =
-          cleanIncharge !== savedShiftInchargeName.trim();
-        const [result, incRes] = await Promise.all([
-          saveShiftItemProduction(
-            selectedDate,
-            selectedShift,
-            selectedLine,
-            sanitizedTotals
-          ),
-          shouldSyncIncharge
-            ? saveShiftLineIncharge(
-                selectedDate,
-                selectedShift,
-                selectedLine,
-                cleanIncharge
-              )
-            : Promise.resolve(null),
-        ]);
-        if (incRes?.success) {
-          setShiftInchargeName(incRes.inchargeName);
-          setSavedShiftInchargeName(incRes.inchargeName);
-          recordUsedShiftIncharge(incRes.inchargeName);
+    setSavingCount((c) => c + 1);
+    try {
+      await runWithFeedback(
+        async () => {
+          const cleanIncharge = shiftInchargeName.trim();
+          const shouldSyncIncharge =
+            cleanIncharge !== savedShiftInchargeName.trim();
+          const [result, incRes] = await Promise.all([
+            saveShiftItemProduction(
+              selectedDate,
+              selectedShift,
+              selectedLine,
+              sanitizedTotals
+            ),
+            shouldSyncIncharge
+              ? saveShiftLineIncharge(
+                  selectedDate,
+                  selectedShift,
+                  selectedLine,
+                  cleanIncharge
+                )
+              : Promise.resolve(null),
+          ]);
+          if (incRes?.success) {
+            setShiftInchargeName(incRes.inchargeName);
+            setSavedShiftInchargeName(incRes.inchargeName);
+            recordUsedShiftIncharge(incRes.inchargeName);
+          }
+          if (result?.success) {
+            setShiftItemTotals(sanitizedTotals);
+            setSaveVersion((v) => v + 1);
+            return result;
+          }
+          throw new Error("Could not save shift production.");
+        },
+        {
+          loadingMessage: "Saving Shift Production (Pre-QC)...",
+          successTitle: "Shift Production Saved",
+          successDetail: `${selectedLine} • ${selectedShift} Pre-QC synced (${totalPcs.toLocaleString()} pcs)`,
+          errorTitle: "Could Not Save Shift Production",
         }
-        if (result?.success) {
-          setShiftItemTotals(sanitizedTotals);
-          setSaveVersion((v) => v + 1);
-          return result;
-        }
-        throw new Error("Could not save shift production.");
-      },
-      {
-        loadingMessage: "Saving Shift Production (Pre-QC)...",
-        successTitle: "Shift Production Saved",
-        successDetail: `${selectedLine} • ${selectedShift} Pre-QC synced (${totalPcs.toLocaleString()} pcs)`,
-        errorTitle: "Could Not Save Shift Production",
-      }
-    );
+      );
+    } finally {
+      setSavingCount((c) => Math.max(0, c - 1));
+    }
   };
 
   const handleRefreshMasterData = async () => {
@@ -1756,8 +1802,9 @@ export function DashboardShellProvider({
     });
   };
 
-  const handleExportExcel = () => {
-    exportShiftToExcel(
+  const handleExportExcel = async () => {
+    const { exportShiftToExcel } = await import("@/services/excelExport");
+    await exportShiftToExcel(
       displayRows,
       `${selectedDate}_${selectedLine}`,
       selectedShift,
@@ -1785,12 +1832,13 @@ export function DashboardShellProvider({
     }
     await runWithFeedback(
       async () => {
-        const [freshRows, freshItemProd] = await Promise.all([
-          getShiftSheetRows(selectedDate, selectedShift, selectedLine),
-          getShiftItemProduction(selectedDate, selectedShift, selectedLine),
-        ]);
+        const bundle = await getShiftContextBundle(
+          selectedDate,
+          selectedShift,
+          selectedLine
+        );
         const reconciled = ensureAllLineMachinesInRows(
-          freshRows,
+          bundle.rows || [],
           currentLineMachines,
           selectedDate,
           selectedShift,
@@ -1798,7 +1846,7 @@ export function DashboardShellProvider({
           activeShiftWorkingMinutes
         );
         setCurrentShiftRows(reconciled);
-        setShiftItemTotals(freshItemProd || []);
+        setShiftItemTotals(bundle.shiftItemTotals || []);
         setHasUnsavedDraft(false);
         return reconciled;
       },
@@ -1821,18 +1869,23 @@ export function DashboardShellProvider({
           ) || params.line
         : selectedLine;
 
+      const isContextChanging =
+        nextDate !== selectedDate ||
+        nextShift !== selectedShift ||
+        matchedLine !== selectedLine;
+      if (isContextChanging) setIsShiftLoading(true);
       if (nextDate !== selectedDate) setSelectedDateState(nextDate);
       if (nextShift !== selectedShift) setSelectedShiftState(nextShift);
       if (matchedLine !== selectedLine) setSelectedLineState(matchedLine);
 
       setReturnTab(params.fromTab ?? activeTab);
-      router.push(
-        withShiftParams(ROUTES.MACHINE_DETAIL(params.machineId), {
-          date: nextDate,
-          shift: nextShift,
-          line: matchedLine,
-        })
-      );
+      const targetUrl = withShiftParams(ROUTES.MACHINE_DETAIL(params.machineId), {
+        date: nextDate,
+        shift: nextShift,
+        line: matchedLine,
+      });
+      triggerRouteProgressStart(targetUrl);
+      router.push(targetUrl);
     },
     [selectedDate, selectedShift, selectedLine, availableLines, activeTab, router]
   );
@@ -1847,18 +1900,23 @@ export function DashboardShellProvider({
           ) || selectedLine
         : selectedLine;
 
+      const isContextChanging =
+        nextDate !== selectedDate ||
+        nextShift !== selectedShift ||
+        matchedLine !== selectedLine;
+      if (isContextChanging) setIsShiftLoading(true);
       if (nextDate !== selectedDate) setSelectedDateState(nextDate);
       if (nextShift !== selectedShift) setSelectedShiftState(nextShift);
       if (matchedLine !== selectedLine) setSelectedLineState(matchedLine);
 
       setReturnTab(null);
-      router.push(
-        withShiftParams(ROUTES.DAILY_SHEET, {
-          date: nextDate,
-          shift: nextShift,
-          line: matchedLine,
-        })
-      );
+      const targetUrl = withShiftParams(ROUTES.DAILY_SHEET, {
+        date: nextDate,
+        shift: nextShift,
+        line: matchedLine,
+      });
+      triggerRouteProgressStart(targetUrl);
+      router.push(targetUrl);
     },
     [selectedDate, selectedShift, selectedLine, availableLines, router]
   );
@@ -1904,6 +1962,7 @@ export function DashboardShellProvider({
         setIsManualPwaCheckInOpen(false);
         setIsPwaCheckInOpen(false);
         if (!pathname?.startsWith("/quality")) {
+          triggerRouteProgressStart(ROUTES.QUALITY);
           router.replace(ROUTES.QUALITY);
         }
         return;
@@ -2004,13 +2063,13 @@ export function DashboardShellProvider({
       setIsPwaCheckInOpen(false);
 
       if (pathname !== ROUTES.MACHINES) {
-        router.replace(
-          withShiftParams(ROUTES.MACHINES, {
-            date: nextDate,
-            shift: nextShift,
-            line: nextLine,
-          })
-        );
+        const targetUrl = withShiftParams(ROUTES.MACHINES, {
+          date: nextDate,
+          shift: nextShift,
+          line: nextLine,
+        });
+        triggerRouteProgressStart(targetUrl);
+        router.replace(targetUrl);
       } else {
         syncShiftUrl(nextDate, nextShift, nextLine);
       }
@@ -2053,6 +2112,7 @@ export function DashboardShellProvider({
         setSaveVersion((v) => v + 1);
       } finally {
         if (fetchId === shiftFetchIdRef.current) {
+          setSettledShiftKey(targetKey);
           setIsShiftLoading(false);
         }
         isSwitchingContextRef.current = false;
@@ -2072,6 +2132,20 @@ export function DashboardShellProvider({
     ]
   );
 
+  const currentShiftKey =
+    isUrlHydrated && selectedDate && selectedShift && selectedLine
+      ? `${selectedDate}|${selectedShift}|${selectedLine}`
+      : "";
+  const effectiveIsShiftLoading =
+    needsShiftData &&
+    (isShiftLoading ||
+      (Boolean(currentShiftKey) && settledShiftKey !== currentShiftKey));
+
+  useEffect(() => {
+    setSourceLoading("shift", effectiveIsShiftLoading);
+    return () => setSourceLoading("shift", false);
+  }, [effectiveIsShiftLoading, setSourceLoading]);
+
   const value: DashboardShellContextValue = {
     masterData,
     availableLines,
@@ -2089,9 +2163,9 @@ export function DashboardShellProvider({
     setShiftInchargeName,
     savedShiftInchargeName,
     isSavingIncharge,
-    isShiftLoading,
+    isShiftLoading: effectiveIsShiftLoading,
     hasUnsavedDraft,
-    isSaving: isPending,
+    isSaving,
     isAdmin,
     isShiftLocked,
     shiftLock,
@@ -2149,7 +2223,7 @@ export function DashboardShellProvider({
             }
             onExportExcel={handleExportExcel}
             onResetDemo={handleResetDemo}
-            isSaving={isPending}
+            isSaving={isSaving}
             isAdmin={isAdmin}
             isShiftLocked={isShiftLocked}
             shiftLock={shiftLock}

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { OperatorKiosk, PRODUCTION_STEP_ID } from "@/components/OperatorKiosk";
 import { useDashboardShell } from "@/components/DashboardShellContext";
+import { triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { ROUTES, withShiftParams } from "@/lib/routes";
 
 export default function MachineDetailPage() {
@@ -68,7 +69,9 @@ export default function MachineDetailPage() {
       };
       if (nextId === null) {
         setReturnTab(null);
-        router.push(withShiftParams(ROUTES.MACHINES, shiftParams));
+        const backUrl = withShiftParams(ROUTES.MACHINES, shiftParams);
+        triggerRouteProgressStart(backUrl);
+        router.push(backUrl);
         return;
       }
       const basePath =
@@ -80,6 +83,7 @@ export default function MachineDetailPage() {
         runNo && runNo > 1 && nextId !== PRODUCTION_STEP_ID
           ? `${url}${url.includes("?") ? "&" : "?"}run=${runNo}`
           : url;
+      triggerRouteProgressStart(finalUrl);
       router.push(finalUrl);
     },
     [router, selectedDate, selectedShift, selectedLine, setReturnTab]
@@ -89,18 +93,21 @@ export default function MachineDetailPage() {
     const prevTab = returnTab;
     setReturnTab(null);
     if (prevTab === "sheet") {
-      router.push(
-        withShiftParams(ROUTES.DAILY_SHEET, {
-          date: selectedDate,
-          shift: selectedShift,
-          line: selectedLine,
-        })
-      );
+      const targetUrl = withShiftParams(ROUTES.DAILY_SHEET, {
+        date: selectedDate,
+        shift: selectedShift,
+        line: selectedLine,
+      });
+      triggerRouteProgressStart(targetUrl);
+      router.push(targetUrl);
     } else if (prevTab === "analytics") {
+      triggerRouteProgressStart(ROUTES.ANALYTICS_TAB("product"));
       router.push(ROUTES.ANALYTICS_TAB("product"));
     } else if (prevTab === "settings" || prevTab === "master") {
+      triggerRouteProgressStart(ROUTES.MASTER_DATA_TAB("machines"));
       router.push(ROUTES.MASTER_DATA_TAB("machines"));
     } else {
+      triggerRouteProgressStart();
       router.back();
     }
   }, [

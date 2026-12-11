@@ -18,6 +18,8 @@ import {
 import { QcInspector, ShiftIncharge, ShiftType } from "@/types";
 import { getSupervisorDropdownOptions } from "@/actions/shiftActions";
 import { addQcInspector, getQcReferenceLists } from "@/actions/qualityActions";
+import { DatePickerInput } from "@/components/DatePickerInput";
+import { Spinner } from "@/components/LoadingIndicators";
 
 export type PwaDepartment = "production" | "quality";
 
@@ -868,9 +870,10 @@ export function PwaShiftCheckInModal({
                         type="button"
                         disabled={isSavingNewInspector}
                         onClick={handleAddInlineQcInspector}
-                        className="min-h-[44px] px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-extrabold shrink-0 disabled:opacity-50 cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-extrabold shrink-0 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                       >
-                        {isSavingNewInspector ? "Saving..." : "Save"}
+                        {isSavingNewInspector && <Spinner size="xs" />}
+                        <span>{isSavingNewInspector ? "Saving..." : "Save"}</span>
                       </button>
                     </div>
                   </div>
@@ -958,12 +961,13 @@ export function PwaShiftCheckInModal({
                   <Calendar className="w-3.5 h-3.5 text-slate-500" />
                   <span>Log Date</span>
                 </label>
-                <input
-                  type="date"
+                <DatePickerInput
                   value={date}
-                  onChange={(e) => {
-                    if (e.target.value) setDate(e.target.value);
+                  onChange={(v) => {
+                    if (v) setDate(v);
                   }}
+                  aria-label="Log Date"
+                  showIcon={false}
                   className="w-full min-h-[44px] px-3 py-2 text-base font-mono font-bold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-600"
                 />
               </div>
@@ -1054,6 +1058,7 @@ export function PwaShiftCheckInModal({
                     : "bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800"
                 }`}
               >
+                {isSubmitting && <Spinner size="sm" />}
                 <span>
                   {department === "quality"
                     ? isSubmitting

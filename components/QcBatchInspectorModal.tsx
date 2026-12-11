@@ -22,6 +22,8 @@ import {
   QcInspector,
 } from "@/types";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
+import { formatDisplayDate } from "@/lib/dateFormat";
+import { Spinner } from "@/components/LoadingIndicators";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
   addQcDefectReason,
@@ -1303,7 +1305,7 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               </span>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-300">
-              <span className="font-mono">{batch.logDate}</span>
+              <span className="font-mono">{formatDisplayDate(batch.logDate)}</span>
               <span>·</span>
               <span>{batch.shift}</span>
               <span>·</span>
@@ -1663,9 +1665,10 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               type="button"
               disabled={isSaving}
               onClick={() => handleSave("in_progress")}
-              className="min-h-[44px] md:min-h-0 px-3.5 py-2 md:px-3 md:py-1.5 rounded-lg md:rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              className="min-h-[44px] md:min-h-0 px-3.5 py-2 md:px-3 md:py-1.5 rounded-lg md:rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
             >
-              Save Draft
+              {isSaving && <Spinner size="xs" />}
+              <span>{isSaving ? "Saving..." : "Save Draft"}</span>
             </button>
             <button
               type="button"
@@ -1673,8 +1676,8 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
               onClick={() => handleSave("completed")}
               className="min-h-[44px] md:min-h-0 px-4 py-2 md:py-1.5 rounded-lg md:rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Complete QC</span>
+              {isSaving ? <Spinner size="xs" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>{isSaving ? "Saving..." : "Complete QC"}</span>
             </button>
           </div>
         </div>

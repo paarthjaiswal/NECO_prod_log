@@ -11,6 +11,7 @@ import React, {
   ReactNode,
 } from "react";
 import { CheckCircle2, AlertTriangle, X } from "lucide-react";
+import { TopRouteProgressBar } from "@/components/LoadingIndicators";
 
 export interface FeedbackNotification {
   id: number;
@@ -30,14 +31,16 @@ export interface RunWithFeedbackOptions {
 
 export interface FeedbackContextValue {
   pendingCount: number;
+  isGlobalLoading: boolean;
   loadingMessage: string;
-  notification: FeedbackNotification | null;
   startLoading: (message?: string, taskKey?: string) => string;
   stopLoading: (taskId?: string) => void;
   cancelLoadingKey: (taskKey: string) => void;
+  setSourceLoading: (sourceKey: string, active: boolean) => void;
   notifySuccess: (title: string, detail?: string) => void;
   notifyError: (title: string, detail?: string) => void;
   clearNotification: () => void;
+  notification: FeedbackNotification | null;
   runWithFeedback: <T>(
     task: () => Promise<T>,
     options?: RunWithFeedbackOptions
@@ -54,6 +57,9 @@ const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
   const [tasks, setTasks] = useState<Map<string, ActiveTask>>(() => new Map());
+  const [loadingSources, setLoadingSources] = useState<Set<string>>(
+    () => new Set()
+  );
   const [notification, setNotification] = useState<FeedbackNotification | null>(
     null
   );
@@ -120,10 +126,6 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const forceResetLoading = useCallback(() => {
-    setTasks(new Map());
-  }, []);
-
   // Watchdog cleanup: clear stale tasks running longer than 20 seconds
   useEffect(() => {
     if (tasks.size === 0) return;
@@ -143,6 +145,18 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     }, 2000);
     return () => clearInterval(interval);
   }, [tasks.size]);
+
+  const setSourceLoading = useCallback((sourceKey: string, active: boolean) => {
+    if (!sourceKey) return;
+    setLoadingSources((prev) => {
+      const has = prev.has(sourceKey);
+      if (active === has) return prev;
+      const next = new Set(prev);
+      if (active) next.add(sourceKey);
+      else next.delete(sourceKey);
+      return next;
+    });
+  }, []);
 
   const clearNotification = useCallback(() => {
     clearTimer();
@@ -209,16 +223,18 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     return lastTask?.message || "Syncing with server...";
   }, [tasks]);
 
-  const isLoading = tasks.size > 0;
+  const isGlobalLoading = tasks.size > 0 || loadingSources.size > 0;
 
   const contextValue = useMemo<FeedbackContextValue>(
     () => ({
-      pendingCount: tasks.size,
+      pendingCount: tasks.size + loadingSources.size,
+      isGlobalLoading,
       loadingMessage: currentLoadingMessage,
       notification,
       startLoading,
       stopLoading,
       cancelLoadingKey,
+      setSourceLoading,
       notifySuccess,
       notifyError,
       clearNotification,
@@ -226,11 +242,14 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     }),
     [
       tasks.size,
+      loadingSources.size,
+      isGlobalLoading,
       currentLoadingMessage,
       notification,
       startLoading,
       stopLoading,
       cancelLoadingKey,
+      setSourceLoading,
       notifySuccess,
       notifyError,
       clearNotification,
@@ -240,44 +259,14 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 
   return (
     <FeedbackContext.Provider value={contextValue}>
-      {/* Top progress bar when loading (prominent) */}
-      {isLoading && (
-        <div
-          role="progressbar"
-          aria-label={currentLoadingMessage}
-          className="fixed top-0 left-0 right-0 z-50 h-2 bg-amber-500 animate-pulse pointer-events-none"
-        />
-      )}
-
-      {/* Floating loading status pill with manual dismiss (~2x bigger) */}
-      {isLoading && (
-        <aside
-          role="status"
-          aria-live="polite"
-          className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 text-white border-2 border-slate-700 shadow-2xl rounded-full pl-5 pr-3 py-3 flex items-center gap-3.5 text-sm sm:text-base font-bold select-none backdrop-blur-md transition-all pointer-events-auto"
-        >
-          <span className="w-8 h-8 border-[3.5px] border-amber-400 border-t-transparent rounded-full animate-spin shrink-0" />
-          <span>{currentLoadingMessage}</span>
-          <button
-            type="button"
-            onClick={forceResetLoading}
-            title="Dismiss loading indicator"
-            aria-label="Dismiss loading indicator"
-            className="ml-2 p-1.5 rounded-full hover:bg-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </aside>
-      )}
+      <TopRouteProgressBar isGlobalLoading={isGlobalLoading} />
 
       {/* Floating Notification Banner (Success / Error) */}
       {notification && (
         <div
           role="alert"
           aria-live="assertive"
-          className={`fixed left-1/2 -translate-x-1/2 z-50 max-w-md w-max shadow-xl rounded-lg px-4 py-3 flex items-start gap-3 text-xs transition-all duration-200 ${
-            isLoading ? "top-36" : "top-16"
-          } ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-[95] max-w-md w-max shadow-xl rounded-lg px-4 py-3 flex items-start gap-3 text-xs transition-all duration-200 ${
             notification.type === "success"
               ? "bg-emerald-950/95 text-emerald-100 border border-emerald-500 shadow-emerald-950/50"
               : "bg-rose-950/95 text-rose-100 border border-rose-500 shadow-rose-950/50"

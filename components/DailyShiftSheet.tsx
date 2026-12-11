@@ -24,6 +24,8 @@ import {
   ShiftItemProductionRow,
 } from '@/types';
 import { ENFORCE_SHIFT_TIME_LOCKS } from '@/lib/editLockConfig';
+import { formatDisplayDate } from '@/lib/dateFormat';
+import { Spinner } from '@/components/LoadingIndicators';
 import {
   calculateEfficiency,
   calculateTotalBreakdown,
@@ -2477,7 +2479,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             )}
           </div>
           <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
-            <span className="hidden md:inline">Date: <strong className="text-slate-900">{selectedDate}</strong></span>
+            <span className="hidden md:inline">Date: <strong className="text-slate-900">{formatDisplayDate(selectedDate)}</strong></span>
             <span className="hidden md:inline">·</span>
             <span className="hidden md:inline">Active Machines: <strong className="text-emerald-700">{activeMachineCount} / {cleanRows.length}</strong></span>
             <span className="hidden md:inline">·</span>
@@ -2611,7 +2613,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
               }`}
             >
               {isSaving ? (
-                <span>Saving to Cloud...</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner size="xs" />
+                  <span>Saving to Cloud...</span>
+                </span>
               ) : unbalancedCount > 0 ? (
                 <>
                   <AlertTriangle className="w-3.5 h-3.5" />
@@ -4408,7 +4413,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                 }`}
               >
                 {isSaving ? (
-                  <span>Saving to Cloud...</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Spinner size="xs" />
+                    <span>Saving to Cloud...</span>
+                  </span>
                 ) : (
                   <span>Save Shift & Finished Output</span>
                 )}
@@ -4423,7 +4431,6 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             <thead>
               <tr className="bg-teal-50/90 border-b border-teal-200 text-teal-950 font-bold uppercase tracking-wider text-[11px]">
                 <th className="py-2.5 px-3">Item Code & Name</th>
-                <th className="py-2.5 px-3">Machine Ops Logged (Reference Only)</th>
                 <th className="py-2.5 px-3 w-48 text-right">Total Production (Finished Pcs)</th>
                 <th className="py-2.5 px-3 w-64">Remarks (Optional)</th>
                 {!isReadOnly && <th className="py-2.5 px-3 w-16 text-center">Action</th>}
@@ -4432,7 +4439,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             <tbody className="divide-y divide-slate-200">
               {displayedFinishedItems.length === 0 ? (
                 <tr>
-                  <td colSpan={isReadOnly ? 4 : 5} className="py-8 text-center text-slate-500 italic">
+                  <td colSpan={isReadOnly ? 3 : 4} className="py-8 text-center text-slate-500 italic">
                     No products assigned to machine rows above yet. Assign an item to a machine or use &apos;+ Add Item&apos; above.
                   </td>
                 </tr>
@@ -4470,27 +4477,6 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
                           </span>
                         )}
                       </div>
-                    </td>
-
-                    {/* Machine Ops Logged */}
-                    <td className="py-2.5 px-3">
-                      {item.opsSummary.length > 0 ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {item.opsSummary.map((op, idx) => (
-                            <span
-                              key={idx}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-mono"
-                            >
-                              <strong className="text-slate-900">{op.op}:</strong>{" "}
-                              <span>{op.totalAct.toLocaleString()} pcs</span>
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 text-[11px] italic">
-                          No machine operations logged on this shift
-                        </span>
-                      )}
                     </td>
 
                     {/* Total Production (Finished Pcs) Input */}
@@ -4561,7 +4547,7 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             </tbody>
             <tfoot className="bg-slate-50 border-t-2 border-slate-300 font-bold text-xs">
               <tr>
-                <td colSpan={2} className="py-2.5 px-3 text-slate-700">
+                <td colSpan={1} className="py-2.5 px-3 text-slate-700">
                   Total Finished Pcs This Shift:
                 </td>
                 <td className="py-2.5 px-3 text-right font-mono text-sm text-emerald-700 font-black">

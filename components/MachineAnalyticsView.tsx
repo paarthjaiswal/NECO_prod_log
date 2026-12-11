@@ -28,7 +28,6 @@ import {
   buildMachineDetailAnalytics,
   MachineDetailAnalytics,
 } from "@/services/analyticsEngine";
-import { exportMachineDetailExcel } from "@/services/excelExport";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
   BD_KEYS,
@@ -36,6 +35,8 @@ import {
   TOTAL_DOWNTIME_THEME,
 } from "@/services/downtimePalette";
 import { DT_CATEGORY_COLORS, OEE_METRIC_COLORS } from "@/lib/metricColors";
+import { formatDisplayDate, formatDisplayDateRange } from "@/lib/dateFormat";
+import { DatePickerInput } from "@/components/DatePickerInput";
 
 interface MachineAnalyticsViewProps {
   machineId: string;
@@ -233,7 +234,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
 
   const { notifySuccess, notifyError } = useFeedback();
 
-  const handleExportMachineExcel = () => {
+  const handleExportMachineExcel = async () => {
     try {
       if (shiftLogHistory.length === 0 && configuredCapabilities.length === 0) {
         notifyError(
@@ -243,7 +244,8 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
         return;
       }
 
-      exportMachineDetailExcel({
+      const { exportMachineDetailExcel } = await import("@/services/excelExport");
+      await exportMachineDetailExcel({
         machineAnalytics: analyticsData,
         fromDate,
         toDate,
@@ -252,7 +254,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
 
       notifySuccess(
         "Machine Export Complete",
-        `Exported multi-sheet Excel workbook for ${machineMeta.name} (${fromDate} to ${toDate}).`
+        `Exported multi-sheet Excel workbook for ${machineMeta.name} (${formatDisplayDateRange(fromDate, toDate)}).`
       );
     } catch (err) {
       console.error("Machine detail Excel export failed:", err);
@@ -409,17 +411,19 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
 
           {/* Custom Date Form */}
           <form onSubmit={handleApplyCustomDates} className="flex items-center gap-1.5 flex-wrap">
-            <input
-              type="date"
+            <DatePickerInput
               value={customFrom}
-              onChange={(e) => setCustomFrom(e.target.value)}
+              onChange={setCustomFrom}
+              aria-label="From Date"
+              showIcon={false}
               className="text-xs px-2 py-1 border border-slate-300 rounded font-mono bg-white focus:outline-none focus:border-slate-800"
             />
             <span className="text-xs text-slate-400">to</span>
-            <input
-              type="date"
+            <DatePickerInput
               value={customTo}
-              onChange={(e) => setCustomTo(e.target.value)}
+              onChange={setCustomTo}
+              aria-label="To Date"
+              showIcon={false}
               className="text-xs px-2 py-1 border border-slate-300 rounded font-mono bg-white focus:outline-none focus:border-slate-800"
             />
             <button
@@ -1269,7 +1273,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-xs font-mono font-bold text-slate-900">
-                          {row.date} · {row.shift} · #{row.runNo}
+                          {formatDisplayDate(row.date)} · {row.shift} · #{row.runNo}
                         </div>
                         <div className="text-xs font-bold text-slate-800 mt-0.5 truncate">
                           {row.itemName} ({row.operation})
@@ -1379,7 +1383,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                   {shiftLogHistory.map((row, idx) => (
                     <tr key={idx} className="hover:bg-slate-50 transition-colors">
                       <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
-                        <div>{row.date}</div>
+                        <div>{formatDisplayDate(row.date)}</div>
                         <span className="text-[10px] text-slate-500 font-sans">{row.shift}</span>
                       </td>
                       <td className="px-3 py-2 text-center">
@@ -1501,7 +1505,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                       {d.itemName}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      <span className="font-mono">{d.logDate}</span> · {d.shift}
+                      <span className="font-mono">{formatDisplayDate(d.logDate)}</span> · {d.shift}
                     </div>
                   </div>
                   <span className="font-mono text-sm font-black text-rose-700 shrink-0">
@@ -1553,7 +1557,7 @@ export const MachineAnalyticsView: React.FC<MachineAnalyticsViewProps> = ({
                 {machineQcDefects.map((d) => (
                   <tr key={d.id} className="hover:bg-slate-50/70">
                     <td className="px-3 py-1.5 font-mono text-slate-700 whitespace-nowrap">
-                      {d.logDate}
+                      {formatDisplayDate(d.logDate)}
                     </td>
                     <td className="px-3 py-1.5 text-slate-700 whitespace-nowrap">
                       {d.shift}

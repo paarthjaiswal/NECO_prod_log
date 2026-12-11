@@ -893,3 +893,22 @@ export async function getAnalyticsQcData(
     attributions,
   };
 }
+
+export async function getQualityPageBundle(
+  fromDate: string,
+  toDate: string
+): Promise<{
+  batches: QcBatchViewModel[];
+  inspectors: QcInspector[];
+  defectReasons: QcDefectReason[];
+}> {
+  const [batches, refLists] = await Promise.all([
+    getQualityBatchesForRange(fromDate, toDate),
+    getQcReferenceLists(),
+  ]);
+  return {
+    batches,
+    inspectors: refLists.inspectors,
+    defectReasons: refLists.defectReasons,
+  };
+}

@@ -21,6 +21,7 @@ import {
   QcDefectAttribution,
 } from "@/types";
 import { calculateTotalBreakdown, isShiftRowEmpty, buildCanonicalItemKey } from "@/services/storageService";
+import { formatDisplayDate } from "@/lib/dateFormat";
 
 export interface EnrichedAnalyticsRow extends MachineShiftRow {
   allocatedPlannedMinutes: number;
@@ -1910,19 +1911,7 @@ export function groupByPeriod(
 
     if (granularity === "day") {
       periodKey = dateStr;
-      // Format: 19 Nov 2026
-      try {
-        const parts = dateStr.split("-");
-        if (parts.length === 3) {
-          const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-          const monthIdx = parseInt(parts[1], 10) - 1;
-          periodLabel = `${parts[2]} ${months[monthIdx] || parts[1]} ${parts[0]}`;
-        } else {
-          periodLabel = dateStr;
-        }
-      } catch {
-        periodLabel = dateStr;
-      }
+      periodLabel = formatDisplayDate(dateStr);
     } else {
       const weekInfo = getIsoWeekInfo(dateStr);
       periodKey = weekInfo.weekKey;
@@ -1943,18 +1932,7 @@ export function groupByPeriod(
       let pLabel: string;
       if (granularity === "day") {
         pKey = dateStr;
-        try {
-          const parts = dateStr.split("-");
-          if (parts.length === 3) {
-            const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            const monthIdx = parseInt(parts[1], 10) - 1;
-            pLabel = `${parts[2]} ${months[monthIdx] || parts[1]} ${parts[0]}`;
-          } else {
-            pLabel = dateStr;
-          }
-        } catch {
-          pLabel = dateStr;
-        }
+        pLabel = formatDisplayDate(dateStr);
       } else {
         const weekInfo = getIsoWeekInfo(dateStr);
         pKey = weekInfo.weekKey;

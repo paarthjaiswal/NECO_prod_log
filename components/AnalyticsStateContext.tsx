@@ -10,12 +10,7 @@ import React, {
   useState,
 } from "react";
 import { usePathname } from "next/navigation";
-import {
-  getAnalyticsItemProduction,
-  getAnalyticsLogs,
-  getAnalyticsShiftLineIncharges,
-} from "@/actions/shiftActions";
-import { getAnalyticsQcData } from "@/actions/qualityActions";
+import { getAnalyticsBundle } from "@/actions/shiftActions";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
   buildShiftLineInchargeLookup,
@@ -134,6 +129,7 @@ export interface AnalyticsStateContextValue {
   mergedLogs: MachineShiftRow[];
   inchargeLookupMap: Map<string, string>;
   enrichedAllRows: EnrichedAnalyticsRow[];
+  isAnalyticsLoading: boolean;
   fetchRange: (from: string, to: string) => Promise<void>;
   invalidateCache: () => void;
   handleDateRangeChange: (from: string, to: string, preset?: string) => void;
@@ -204,8 +200,10 @@ export function AnalyticsStateProvider({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const isAnalyticsRoute = pathname?.startsWith("/analytics") ?? false;
-  const { runWithFeedback, cancelLoadingKey } = useFeedback();
+  const isAnalyticsRoute = Boolean(
+    pathname?.startsWith("/analytics") && !pathname?.startsWith("/analytics/run-sheet")
+  );
+  const { runWithFeedback, cancelLoadingKey, setSourceLoading } = useFeedback();
 
   const initialPresets = useMemo(
     () => computeAnalyticsPresetDates(selectedDate),
@@ -233,6 +231,10 @@ export function AnalyticsStateProvider({
   >([]);
   const [qcInspections, setQcInspections] = useState<QcBatchInspection[]>([]);
   const [qcAttributions, setQcAttributions] = useState<QcDefectAttribution[]>([]);
+  const [isAnalyticsLoading, setIsAnalyticsLoading] = useState<boolean>(
+    isAnalyticsRoute
+  );
+  const [hasSettledRange, setHasSettledRange] = useState<string>("");
 
   // Facets & sub-view state preserved across route switches
   const [filterProduct, setFilterProduct] = useState<string>("all");
@@ -387,6 +389,7 @@ export function AnalyticsStateProvider({
   ]);
 
   const lastFetchedRangeRef = useRef<string>("");
+  const inFlightRangeRef = useRef<string>("");
   const fetchIdRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
   const lastSeenQcUpdatedAtRef = useRef<string>(
@@ -414,41 +417,53 @@ export function AnalyticsStateProvider({
     async (from: string, to: string) => {
       if (!from || !to) return;
       const rangeKey = `${from}_to_${to}`;
-      if (lastFetchedRangeRef.current === rangeKey) return;
+      if (
+        lastFetchedRangeRef.current === rangeKey ||
+        inFlightRangeRef.current === rangeKey
+      ) {
+        return;
+      }
       lastFetchedRangeRef.current = rangeKey;
+      inFlightRangeRef.current = rangeKey;
       const currentFetchId = ++fetchIdRef.current;
+      setIsAnalyticsLoading(true);
 
-      await runWithFeedback(
-        async () => {
-          try {
-            const [logsData, itemProdData, inchargeData, qcData] = await Promise.all([
-              getAnalyticsLogs(from, to),
-              getAnalyticsItemProduction(from, to),
-              getAnalyticsShiftLineIncharges(from, to),
-              getAnalyticsQcData(from, to),
-            ]);
-            if (!isMountedRef.current || currentFetchId !== fetchIdRef.current) {
-              return logsData;
+      try {
+        await runWithFeedback(
+          async () => {
+            try {
+              const bundle = await getAnalyticsBundle(from, to);
+              if (!isMountedRef.current || currentFetchId !== fetchIdRef.current) {
+                return bundle.logs;
+              }
+              setHistoricalLogs(bundle.logs || []);
+              setHistoricalItemProduction(bundle.itemProduction || []);
+              setHistoricalIncharges(bundle.shiftLineIncharges || []);
+              setQcInspections(bundle.qcInspections || []);
+              setQcAttributions(bundle.qcAttributions || []);
+              return bundle.logs;
+            } catch (err) {
+              if (currentFetchId === fetchIdRef.current) {
+                lastFetchedRangeRef.current = "";
+              }
+              throw err;
             }
-            setHistoricalLogs(logsData || []);
-            setHistoricalItemProduction(itemProdData || []);
-            setHistoricalIncharges(inchargeData || []);
-            setQcInspections(qcData?.inspections || []);
-            setQcAttributions(qcData?.attributions || []);
-            return logsData;
-          } catch (err) {
-            if (currentFetchId === fetchIdRef.current) {
-              lastFetchedRangeRef.current = "";
-            }
-            throw err;
+          },
+          {
+            loadingMessage: "Loading analytics data...",
+            errorTitle: "Analytics Fetch Failed",
+            taskKey: "analytics-fetch",
           }
-        },
-        {
-          loadingMessage: "Loading analytics data...",
-          errorTitle: "Analytics Fetch Failed",
-          taskKey: "analytics-fetch",
+        );
+      } finally {
+        if (inFlightRangeRef.current === rangeKey) {
+          inFlightRangeRef.current = "";
         }
-      );
+        if (isMountedRef.current && currentFetchId === fetchIdRef.current) {
+          setHasSettledRange(rangeKey);
+          setIsAnalyticsLoading(false);
+        }
+      }
     },
     [runWithFeedback]
   );
@@ -497,13 +512,26 @@ export function AnalyticsStateProvider({
 
   const invalidateCache = useCallback(() => {
     lastFetchedRangeRef.current = "";
-  }, []);
+    if (isAnalyticsRoute) {
+      setIsAnalyticsLoading(true);
+    }
+  }, [isAnalyticsRoute]);
 
   useEffect(() => {
     if (saveVersion > 0) {
       lastFetchedRangeRef.current = "";
     }
   }, [saveVersion]);
+
+  const beginLoadingIfRangeChanged = useCallback(
+    (nextFrom: string, nextTo: string) => {
+      if (!isAnalyticsRoute || !nextFrom || !nextTo) return;
+      if (lastFetchedRangeRef.current !== `${nextFrom}_to_${nextTo}`) {
+        setIsAnalyticsLoading(true);
+      }
+    },
+    [isAnalyticsRoute]
+  );
 
   const handleDateRangeChange = useCallback(
     (from: string, to: string, preset?: string) => {
@@ -538,44 +566,51 @@ export function AnalyticsStateProvider({
       }
       if (!resolvedFrom || !resolvedTo) return;
 
+      beginLoadingIfRangeChanged(resolvedFrom, resolvedTo);
       setFromDate(resolvedFrom);
       setToDate(resolvedTo);
       setCustomFromInput(resolvedFrom);
       setCustomToInput(resolvedTo);
       setActivePreset(presetKey);
     },
-    [initialPresets]
+    [initialPresets, beginLoadingIfRangeChanged]
   );
 
   const handleSelectPreset = useCallback(
     (key: "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth") => {
       const dates = initialPresets[key];
+      beginLoadingIfRangeChanged(dates.from, dates.to);
       setActivePreset(key);
       setFromDate(dates.from);
       setToDate(dates.to);
       setCustomFromInput(dates.from);
       setCustomToInput(dates.to);
     },
-    [initialPresets]
+    [initialPresets, beginLoadingIfRangeChanged]
   );
 
   const handleSelectSingleDateMode = useCallback(() => {
     const targetDate = toDate || fromDate || initialPresets.today.from;
+    beginLoadingIfRangeChanged(targetDate, targetDate);
     setActivePreset("single");
     setFromDate(targetDate);
     setToDate(targetDate);
     setCustomFromInput(targetDate);
     setCustomToInput(targetDate);
-  }, [toDate, fromDate, initialPresets]);
+  }, [toDate, fromDate, initialPresets, beginLoadingIfRangeChanged]);
 
-  const handleSingleDateValueChange = useCallback((nextDate: string) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
-    setActivePreset("single");
-    setFromDate(nextDate);
-    setToDate(nextDate);
-    setCustomFromInput(nextDate);
-    setCustomToInput(nextDate);
-  }, []);
+  const handleSingleDateValueChange = useCallback(
+    (nextDate: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+      beginLoadingIfRangeChanged(nextDate, nextDate);
+      setActivePreset("single");
+      setFromDate(nextDate);
+      setToDate(nextDate);
+      setCustomFromInput(nextDate);
+      setCustomToInput(nextDate);
+    },
+    [beginLoadingIfRangeChanged]
+  );
 
   const handleSelectCustomRangeMode = useCallback(() => {
     const fallback = fromDate || toDate || initialPresets.today.from;
@@ -590,14 +625,24 @@ export function AnalyticsStateProvider({
     const nextFrom = customFromInput || fromDate || initialPresets.today.from;
     const nextTo = customToInput || toDate || nextFrom;
     setActivePreset("custom");
+    beginLoadingIfRangeChanged(nextFrom, nextTo);
     if (nextFrom === fromDate && nextTo === toDate) {
       lastFetchedRangeRef.current = "";
+      setIsAnalyticsLoading(true);
       fetchRange(nextFrom, nextTo);
     } else {
       setFromDate(nextFrom);
       setToDate(nextTo);
     }
-  }, [customFromInput, customToInput, fromDate, toDate, initialPresets, fetchRange]);
+  }, [
+    customFromInput,
+    customToInput,
+    fromDate,
+    toDate,
+    initialPresets,
+    fetchRange,
+    beginLoadingIfRangeChanged,
+  ]);
 
   const handleResetFilters = useCallback(() => {
     setFilterProduct("all");
@@ -639,6 +684,19 @@ export function AnalyticsStateProvider({
     [mergedLogs, inchargeLookupMap, qcAttributions, qcInspections]
   );
 
+  const expectedRangeKey =
+    isAnalyticsRoute && isUrlHydrated && fromDate && toDate
+      ? `${fromDate}_to_${toDate}`
+      : "";
+  const effectiveIsAnalyticsLoading =
+    isAnalyticsLoading ||
+    (Boolean(expectedRangeKey) && hasSettledRange !== expectedRangeKey);
+
+  useEffect(() => {
+    setSourceLoading("analytics", effectiveIsAnalyticsLoading);
+    return () => setSourceLoading("analytics", false);
+  }, [effectiveIsAnalyticsLoading, setSourceLoading]);
+
   const value: AnalyticsStateContextValue = {
     initialPresets,
     activePreset,
@@ -659,6 +717,7 @@ export function AnalyticsStateProvider({
     mergedLogs,
     inchargeLookupMap,
     enrichedAllRows,
+    isAnalyticsLoading: effectiveIsAnalyticsLoading,
     fetchRange,
     invalidateCache,
     handleDateRangeChange,

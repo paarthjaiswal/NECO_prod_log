@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -29,10 +29,13 @@ import {
 } from "@/types";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { ROUTES } from "@/lib/routes";
-import { getQualityBatchesForRange } from "@/actions/qualityActions";
+import { getQualityPageBundle } from "@/actions/qualityActions";
 import { useFeedback } from "@/context/FeedbackContext";
 import { useOptionalDashboardShell } from "./DashboardShellContext";
 import { QcBatchInspectorModal } from "./QcBatchInspectorModal";
+import { formatDisplayDate, formatDisplayDateRange } from "@/lib/dateFormat";
+import { DatePickerInput } from "@/components/DatePickerInput";
+import { Spinner } from "@/components/LoadingIndicators";
 
 interface QualityDashboardClientProps {
   initialBatches: QcBatchViewModel[];
@@ -98,7 +101,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
   initialFromDate,
   initialToDate,
 }) => {
-  const { runWithFeedback } = useFeedback();
+  const { runWithFeedback, setSourceLoading } = useFeedback();
   const dashboardShell = useOptionalDashboardShell();
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] =
     useState<boolean>(false);
@@ -124,19 +127,39 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   const [activeBatch, setActiveBatch] = useState<QcBatchViewModel | null>(null);
+  const [isLoadingBatches, setIsLoadingBatches] = useState(false);
+  const inFlightRangeRef = useRef<string>("");
+
+  useEffect(() => {
+    setSourceLoading("quality", isLoadingBatches);
+    return () => setSourceLoading("quality", false);
+  }, [isLoadingBatches, setSourceLoading]);
 
   const loadRange = useCallback(
     async (from: string, to: string) => {
       if (!from || !to) return;
-      const fresh = await runWithFeedback(
-        () => getQualityBatchesForRange(from, to),
-        {
-          loadingMessage: "Loading QC batches...",
-          errorTitle: "Failed to load Quality batches",
+      const rangeKey = `${from}_to_${to}`;
+      if (inFlightRangeRef.current === rangeKey) return;
+      inFlightRangeRef.current = rangeKey;
+      setIsLoadingBatches(true);
+      try {
+        const freshBundle = await runWithFeedback(
+          () => getQualityPageBundle(from, to),
+          {
+            loadingMessage: "Loading QC batches...",
+            errorTitle: "Failed to load Quality batches",
+          }
+        );
+        if (freshBundle) {
+          setBatches(freshBundle.batches);
+          setInspectors(freshBundle.inspectors);
+          setDefectReasons(freshBundle.defectReasons);
         }
-      );
-      if (fresh) {
-        setBatches(fresh);
+      } finally {
+        if (inFlightRangeRef.current === rangeKey) {
+          inFlightRangeRef.current = "";
+        }
+        setIsLoadingBatches(false);
       }
     },
     [runWithFeedback]
@@ -474,7 +497,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
             <div className="flex flex-wrap items-center gap-1 min-w-0">
               <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-semibold border border-slate-200">
-                {batch.logDate}
+                {formatDisplayDate(batch.logDate)}
               </span>
               <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold border border-slate-200">
                 {getShortShift(batch.shift)}
@@ -572,9 +595,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
         ? "Yesterday"
         : datePreset === "last7"
           ? "Last 7 Days"
-          : fromDate === toDate
-            ? fromDate
-            : `${fromDate} → ${toDate}`;
+          : formatDisplayDateRange(fromDate, toDate);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -598,11 +619,16 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={isLoadingBatches}
               onClick={() => loadRange(fromDate, toDate)}
-              className="min-h-[38px] md:min-h-0 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 border border-slate-200 cursor-pointer"
+              className="min-h-[38px] md:min-h-0 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 border border-slate-200 cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh</span>
+              {isLoadingBatches ? (
+                <Spinner size="xs" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>{isLoadingBatches ? "Loading..." : "Refresh"}</span>
             </button>
             <Link
               href={ROUTES.ANALYTICS_TAB("machine")}
@@ -646,11 +672,16 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={isLoadingBatches}
                 onClick={() => loadRange(fromDate, toDate)}
-                className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 border border-slate-700 cursor-pointer"
+                className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 border border-slate-700 cursor-pointer disabled:opacity-60"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Refresh</span>
+                {isLoadingBatches ? (
+                  <Spinner size="xs" className="text-slate-200" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>{isLoadingBatches ? "Loading..." : "Refresh"}</span>
               </button>
               <Link
                 href={ROUTES.ANALYTICS_TAB("machine")}
@@ -779,16 +810,18 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
               {datePreset === "custom" && (
                 <div className="space-y-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                   <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="date"
+                    <DatePickerInput
                       value={customFrom}
-                      onChange={(e) => setCustomFrom(e.target.value)}
+                      onChange={setCustomFrom}
+                      aria-label="From Date"
+                      showIcon={false}
                       className="w-full min-h-[44px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono"
                     />
-                    <input
-                      type="date"
+                    <DatePickerInput
                       value={customTo}
-                      onChange={(e) => setCustomTo(e.target.value)}
+                      onChange={setCustomTo}
+                      aria-label="To Date"
+                      showIcon={false}
                       className="w-full min-h-[44px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono"
                     />
                   </div>
@@ -875,17 +908,19 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
 
               {datePreset === "custom" && (
                 <div className="flex flex-wrap items-center gap-1.5 ml-1">
-                  <input
-                    type="date"
+                  <DatePickerInput
                     value={customFrom}
-                    onChange={(e) => setCustomFrom(e.target.value)}
+                    onChange={setCustomFrom}
+                    aria-label="From Date"
+                    showIcon={false}
                     className="px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
                   />
                   <span className="text-xs text-slate-400">to</span>
-                  <input
-                    type="date"
+                  <DatePickerInput
                     value={customTo}
-                    onChange={(e) => setCustomTo(e.target.value)}
+                    onChange={setCustomTo}
+                    aria-label="To Date"
+                    showIcon={false}
                     className="px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
                   />
                   <button
@@ -902,7 +937,7 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
             <div className="text-xs font-mono text-slate-500">
               Showing:{" "}
               <strong className="text-slate-800">
-                {fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`}
+                {formatDisplayDateRange(fromDate, toDate)}
               </strong>
             </div>
           </div>
@@ -1137,7 +1172,8 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
         </div>
 
         {/* Compact Batch Blocks: Pending & In Progress FIRST, Completed BELOW */}
-        {filteredBatches.length === 0 ? (
+        <div>
+          {filteredBatches.length === 0 ? (
           <div className="bg-white rounded-lg border border-slate-200 p-10 text-center space-y-2">
             <Package className="w-8 h-8 text-slate-300 mx-auto" />
             <p className="text-sm font-bold text-slate-700">
@@ -1190,7 +1226,8 @@ export const QualityDashboardClient: React.FC<QualityDashboardClientProps> = ({
               </section>
             )}
           </div>
-        )}
+          )}
+        </div>
       </main>
 
       {activeBatch && (

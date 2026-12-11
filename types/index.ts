@@ -281,3 +281,61 @@ export interface QcBatchViewModel {
   attributions: QcDefectAttribution[];
   candidateRuns: QcCandidateMachineOp[];
 }
+
+export interface RunSheetShiftLineBreakdown {
+  shift: string;
+  line: string;
+  qty: number;
+}
+
+export interface RunSheetDayCell {
+  date: string;
+  day: number;
+  prod: number;
+  cumProd: number;
+  dispatch: number;
+  cumDispatch: number;
+  closingStock: number;
+  breakdown: RunSheetShiftLineBreakdown[];
+}
+
+export interface RunSheetItemRow {
+  itemKey: string;
+  itemCode: string;
+  itemName: string;
+  openingStock: number;
+  totalProd: number;
+  totalDispatch: number;
+  currentStock: number;
+  days: RunSheetDayCell[];
+}
+
+export interface RunSheetMonthData {
+  monthKey: string;
+  daysInMonth: number;
+  dates: string[];
+  rows: RunSheetItemRow[];
+  totals: {
+    openingStock: number;
+    totalProd: number;
+    totalDispatch: number;
+    currentStock: number;
+    byDay: RunSheetDayCell[];
+  };
+}
+
+export interface RunSheetRawMonthPayload {
+  monthKey: string;
+  daysInMonth: number;
+  dates: string[];
+  prodByItemDate: Record<string, number>;
+  breakdownByItemDate: Record<string, RunSheetShiftLineBreakdown[]>;
+  openingStockByItem: Record<string, number>;
+  dispatchByItemDate: Record<string, number>;
+  extraItems: Array<{
+    itemKey: string;
+    itemCode: string;
+    itemName: string;
+  }>;
+  schemaError?: string | null;
+}

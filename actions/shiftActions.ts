@@ -8,6 +8,7 @@ import { evaluateShiftLock, isShiftRowEmpty, buildCanonicalItemKey } from "@/ser
 import { allocateMergedSplitGroup, extractCombinedSplitTotals } from "@/lib/splitAllocation";
 import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import { getFallbackFactoryTimeContext } from "@/utils/factoryTime";
+import { getAnalyticsQcData } from "@/actions/qualityActions";
 import {
   MachineShiftRow,
   MachineMaster,
@@ -22,6 +23,8 @@ import {
   ShiftItemProductionRow,
   ShiftIncharge,
   ShiftLineInchargeRecord,
+  QcBatchInspection,
+  QcDefectAttribution,
 } from "@/types";
 
 // ============================================================================
@@ -3379,4 +3382,66 @@ export async function getPreviousSameShiftMachineSetup(
   }
 
   return { found: false };
+}
+
+export async function getShiftContextBundle(
+  date: string,
+  shift: ShiftType,
+  line: string
+): Promise<{
+  rows: MachineShiftRow[];
+  shiftItemTotals: ShiftItemProductionRow[];
+  shiftInchargeName: string;
+}> {
+  if (!date || !shift || !line) {
+    return { rows: [], shiftItemTotals: [], shiftInchargeName: "" };
+  }
+
+  const [rows, shiftItemTotals, shiftInchargeName] = await Promise.all([
+    getShiftSheetRows(date, shift, line),
+    getShiftItemProduction(date, shift, line),
+    getShiftLineIncharge(date, shift, line),
+  ]);
+
+  return {
+    rows,
+    shiftItemTotals,
+    shiftInchargeName,
+  };
+}
+
+export async function getAnalyticsBundle(
+  fromDate: string,
+  toDate: string
+): Promise<{
+  logs: MachineShiftRow[];
+  itemProduction: ShiftItemProductionRow[];
+  shiftLineIncharges: ShiftLineInchargeRecord[];
+  qcInspections: QcBatchInspection[];
+  qcAttributions: QcDefectAttribution[];
+}> {
+  if (!fromDate || !toDate) {
+    return {
+      logs: [],
+      itemProduction: [],
+      shiftLineIncharges: [],
+      qcInspections: [],
+      qcAttributions: [],
+    };
+  }
+
+  const [logs, itemProduction, shiftLineIncharges, qcData] = await Promise.all([
+    getAnalyticsLogs(fromDate, toDate),
+    getAnalyticsItemProduction(fromDate, toDate),
+    getAnalyticsShiftLineIncharges(fromDate, toDate),
+    getAnalyticsQcData(fromDate, toDate),
+  ]);
+
+  return {
+    logs,
+    itemProduction,
+    shiftLineIncharges,
+    qcInspections: qcData.inspections,
+    qcAttributions: qcData.attributions,
+  };
 }

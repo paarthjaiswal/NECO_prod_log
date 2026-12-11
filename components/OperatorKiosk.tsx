@@ -18,7 +18,6 @@ import {
   Search,
   Package,
   History,
-  Loader2,
   ArrowLeftRight,
 } from "lucide-react";
 import {
@@ -75,6 +74,8 @@ import {
 import { useFeedback } from "@/context/FeedbackContext";
 import { detectPwaModeClient } from "./PwaRegistrar";
 import { useOptionalDashboardShell } from "./DashboardShellContext";
+import { formatDisplayDate } from "@/lib/dateFormat";
+import { Spinner } from "@/components/LoadingIndicators";
 
 export const PRODUCTION_STEP_ID = "__SHIFT_PRODUCTION__";
 
@@ -658,6 +659,7 @@ export function OperatorKiosk({
 
   const [showAddOpInput, setShowAddOpInput] = useState(false);
   const [newOperationName, setNewOperationName] = useState("");
+  const [newOperationCycleTime, setNewOperationCycleTime] = useState("");
 
   const [showAddMachineBar, setShowAddMachineBar] = useState(false);
   const [newMachineName, setNewMachineName] = useState("");
@@ -1366,7 +1368,7 @@ export function OperatorKiosk({
       setPendingAutoFill(null);
       notifySuccess(
         "Auto-Fill Applied",
-        `Auto-filled ${finalGroup.length} run(s) from ${shortShiftCode} · ${sourceDate}`
+        `Auto-filled ${finalGroup.length} run(s) from ${shortShiftCode} · ${formatDisplayDate(sourceDate)}`
       );
     },
     [
@@ -2234,6 +2236,25 @@ export function OperatorKiosk({
     }
   };
 
+  const openAddOperationModal = (runNo?: number) => {
+    const targetRow =
+      runNo !== undefined && isMergedMode
+        ? currentMachineRuns.find((r) => (r.runNo || 1) === runNo)
+        : draft;
+    if (!targetRow?.itemId) {
+      notifyError(
+        "Select Item First",
+        "Please select an Item / Component before adding a new Operation."
+      );
+      return;
+    }
+    setSplitAddOpRunNo(runNo ?? null);
+    setNewOperationName("");
+    setNewOperationCycleTime("");
+    setQuickAddError(null);
+    setShowAddOpInput(true);
+  };
+
   const handleQuickCreateOperation = async () => {
     const opName = newOperationName.trim();
     const targetRunNo = splitAddOpRunNo ?? (draft?.runNo || 1);
@@ -2241,72 +2262,123 @@ export function OperatorKiosk({
       (isMergedMode
         ? currentMachineRuns.find((r) => (r.runNo || 1) === targetRunNo)
         : draft) || draft;
-    if (!opName || !targetRow?.itemId) return;
+    if (!targetRow?.itemId) {
+      setQuickAddError("Please select an Item first.");
+      return;
+    }
+    if (!opName) {
+      setQuickAddError("Please enter an operation name.");
+      return;
+    }
+
+    const ctRaw = newOperationCycleTime.trim();
+    const ctParsed = ctRaw === "" ? 0 : parseFloat(ctRaw);
+    if (ctRaw !== "" && (Number.isNaN(ctParsed) || ctParsed < 0)) {
+      setQuickAddError("Cycle time must be a valid non-negative number.");
+      return;
+    }
+    const cleanOp = normalizeOperationLabel(opName) || opName;
+    const ctRounded = ctParsed > 0 ? Number(ctParsed.toFixed(2)) : 0;
+
+    // Prevent silent duplicate creation inside the same item
+    const currentItem = items.find((i) => i.id === targetRow.itemId);
+    if (currentItem) {
+      const cleanCode = (currentItem.itemCode || "").trim().toLowerCase();
+      const cleanName = (currentItem.itemName || "").trim().toLowerCase();
+      const siblingOps = items.filter((it) => {
+        const sameCode = cleanCode && (it.itemCode || "").trim().toLowerCase() === cleanCode;
+        const sameName = cleanName && (it.itemName || "").trim().toLowerCase() === cleanName;
+        return it.id === currentItem.id || sameCode || sameName;
+      });
+      const alreadyExists = siblingOps.some(
+        (it) => normalizeOperationLabel(it.operation).toLowerCase() === cleanOp.toLowerCase()
+      );
+      if (alreadyExists) {
+        setQuickAddError(`Operation "${cleanOp}" already exists for this item.`);
+        return;
+      }
+    }
 
     setIsInlineSaving(true);
     setQuickAddError(null);
     try {
       await runWithFeedback(
         async () => {
-          const currentItem = items.find((i) => i.id === targetRow.itemId);
           if (currentItem) {
-            const cleanOp = normalizeOperationLabel(opName);
-            const cleanCode = (currentItem.itemCode || "").trim().toLowerCase();
-            const cleanName = (currentItem.itemName || "").trim().toLowerCase();
-            const siblingOps = items.filter((it) => {
-              const sameCode = cleanCode && (it.itemCode || "").trim().toLowerCase() === cleanCode;
-              const sameName = cleanName && (it.itemName || "").trim().toLowerCase() === cleanName;
-              return it.id === currentItem.id || sameCode || sameName;
-            });
-            const alreadyExists = siblingOps.some(
-              (it) => normalizeOperationLabel(it.operation).toLowerCase() === cleanOp.toLowerCase()
-            );
-            if (!alreadyExists) {
-              if (!normalizeOperationLabel(currentItem.operation)) {
-                await upsertItemMaster({
-                  ...currentItem,
-                  operation: cleanOp,
-                });
-              } else {
-                await upsertItemMaster({
-                  itemCode: currentItem.itemCode,
-                  itemName: currentItem.itemName,
-                  operation: cleanOp,
-                });
-              }
+            if (!normalizeOperationLabel(currentItem.operation)) {
+              await upsertItemMaster({
+                ...currentItem,
+                operation: cleanOp,
+              });
+            } else {
+              await upsertItemMaster({
+                itemCode: currentItem.itemCode,
+                itemName: currentItem.itemName,
+                operation: cleanOp,
+              });
             }
           }
+
+          const baseMins =
+            shiftWorkingMinutes || targetRow.shiftWorkingMinutes || rowShiftMins || 465;
+          const otMins = Math.max(0, Number(targetRow.overtimeMinutes) || 0);
+          const effectiveMins = baseMins + otMins;
+          const ctToSave = ctRounded > 0 ? ctRounded : targetRow.cycleTime || 0;
+          const stdToSave =
+            ctToSave > 0 ? Math.floor(effectiveMins / ctToSave) : targetRow.stdOutput || 0;
 
           if (
             targetRow.machineId &&
             !targetRow.machineId.startsWith("temp_") &&
             !targetRow.isTempMachine &&
             targetRow.itemId &&
-            (targetRow.cycleTime || 0) > 0
+            ctToSave > 0
           ) {
             await upsertMachineItemCycleTime({
               machineId: targetRow.machineId,
               itemId: targetRow.itemId,
-              operation: opName,
-              cycleTime: targetRow.cycleTime || 0,
-              stdOutput: targetRow.stdOutput || 0,
+              operation: cleanOp,
+              cycleTime: ctToSave,
+              stdOutput: stdToSave,
             });
           }
 
           if (onRefreshMasterData) await onRefreshMasterData();
+
           if (isMergedMode && currentMachineRuns.length >= 2) {
-            handleSplitOperationSelect(targetRunNo, opName);
+            if (ctRounded > 0) {
+              updateSplitRun(targetRunNo, {
+                operation: cleanOp,
+                cycleTime: ctRounded,
+              });
+            } else {
+              handleSplitOperationSelect(targetRunNo, cleanOp);
+            }
+          } else if (ctRounded > 0 && draft) {
+            const isSplit = currentMachineRuns.length > 1;
+            const targetStd = isSplit
+              ? calculateSplitRowSuggestedStd(rows, draft.id, ctRounded, baseMins)
+              : Math.floor(effectiveMins / ctRounded);
+            updateDraft({
+              operation: cleanOp,
+              cycleTime: ctRounded,
+              stdOutput: targetStd,
+              shiftWorkingMinutes: baseMins,
+              totalWorkingMinutes: effectiveMins,
+            });
           } else {
-            handleOperationSelect(opName);
+            handleOperationSelect(cleanOp);
           }
+
           setShowAddOpInput(false);
           setSplitAddOpRunNo(null);
           setNewOperationName("");
+          setNewOperationCycleTime("");
         },
         {
           loadingMessage: "Adding operation...",
           successTitle: "Operation Added",
-          successDetail: `"${opName}" saved`,
+          successDetail: `"${cleanOp}" saved & selected`,
           errorTitle: "Failed to Add Operation",
         }
       );
@@ -2714,36 +2786,80 @@ export function OperatorKiosk({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [missingFieldsWarning, handleGoBackAndFill]);
 
+  // Close quick-add modals on Escape
+  useEffect(() => {
+    if (!showAddOperatorModal && !showAddItemModal && !showAddOpInput) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && !isInlineSaving) {
+        setShowAddOperatorModal(false);
+        setShowAddItemModal(false);
+        setShowAddOpInput(false);
+        setSplitAddOpRunNo(null);
+        setQuickAddError(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAddOperatorModal, showAddItemModal, showAddOpInput, isInlineSaving]);
+
   // Render quick add modals
   const renderQuickAddModals = () => {
-    if (!showAddOperatorModal && !showAddItemModal) return null;
+    if (!showAddOperatorModal && !showAddItemModal && !showAddOpInput) return null;
+
+    const targetOpRunNo = splitAddOpRunNo ?? (draft?.runNo || 1);
+    const targetOpRow =
+      (isMergedMode
+        ? currentMachineRuns.find((r) => (r.runNo || 1) === targetOpRunNo)
+        : draft) || draft;
+    const targetOpItem = items.find((i) => i.id === targetOpRow?.itemId);
+    const closeAllQuickModals = () => {
+      if (isInlineSaving) return;
+      setShowAddOperatorModal(false);
+      setShowAddItemModal(false);
+      setShowAddOpInput(false);
+      setSplitAddOpRunNo(null);
+      setNewOperatorName("");
+      setNewItemCode("");
+      setNewItemName("");
+      setNewItemOperation("");
+      setNewOperationName("");
+      setNewOperationCycleTime("");
+      setQuickAddError(null);
+    };
 
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-2xs">
-        <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-2xs"
+        role="dialog"
+        aria-modal="true"
+        onClick={closeAllQuickModals}
+      >
+        <div
+          className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
             <div className="flex items-center gap-2">
               {showAddOperatorModal ? (
                 <UserPlus className="w-4 h-4 text-emerald-400" />
+              ) : showAddOpInput ? (
+                <Wrench className="w-4 h-4 text-emerald-400" />
               ) : (
                 <PackagePlus className="w-4 h-4 text-emerald-400" />
               )}
               <h3 className="text-sm font-bold tracking-tight">
-                {showAddOperatorModal ? "Add New Operator" : "Add New Item & Operation"}
+                {showAddOperatorModal
+                  ? "Add New Operator"
+                  : showAddOpInput
+                  ? "Add New Operation"
+                  : "Add New Item & Operation"}
               </h3>
             </div>
             <button
               type="button"
-              onClick={() => {
-                if (isInlineSaving) return;
-                setShowAddOperatorModal(false);
-                setShowAddItemModal(false);
-                setNewOperatorName("");
-                setNewItemCode("");
-                setNewItemName("");
-                setNewItemOperation("");
-              }}
-              className="text-slate-400 hover:text-white p-1 rounded"
+              disabled={isInlineSaving}
+              onClick={closeAllQuickModals}
+              className="text-slate-400 hover:text-white p-1 rounded disabled:opacity-40 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2793,9 +2909,109 @@ export function OperatorKiosk({
                 <button
                   type="submit"
                   disabled={isInlineSaving || !newOperatorName.trim()}
-                  className="px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded shadow-xs transition-colors"
+                  className="px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded shadow-xs transition-colors inline-flex items-center gap-1.5"
                 >
-                  {isInlineSaving ? "Adding..." : "Add & Assign"}
+                  {isInlineSaving && <Spinner size="xs" />}
+                  <span>{isInlineSaving ? "Adding..." : "Add & Assign"}</span>
+                </button>
+              </div>
+            </form>
+          ) : showAddOpInput ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleQuickCreateOperation();
+              }}
+              className="p-4 space-y-3.5"
+            >
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs space-y-0.5">
+                <div className="text-slate-500 font-medium">
+                  Machine:{" "}
+                  <strong className="text-slate-900">
+                    {targetOpRow?.machineName || "Selected Machine"}
+                  </strong>
+                  {isMergedMode && currentMachineRuns.length >= 2 && (
+                    <span className="ml-1.5 font-mono text-indigo-700 font-bold">
+                      (Run #{targetOpRunNo})
+                    </span>
+                  )}
+                </div>
+                <div className="text-slate-500 font-medium">
+                  Item:{" "}
+                  <strong className="text-slate-900">
+                    {targetOpItem
+                      ? `${targetOpItem.itemCode ? `${targetOpItem.itemCode} — ` : ""}${targetOpItem.itemName}`
+                      : targetOpRow?.itemName || "—"}
+                  </strong>
+                </div>
+              </div>
+
+              {quickAddError && (
+                <div className="p-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded font-medium">
+                  {quickAddError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Operation Name *
+                </label>
+                <input
+                  type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
+                  autoFocus
+                  required
+                  value={newOperationName}
+                  onChange={(e) => {
+                    setNewOperationName(e.target.value);
+                    if (quickAddError) setQuickAddError(null);
+                  }}
+                  placeholder="e.g. OP-20 / Milling"
+                  className="w-full min-h-[44px] md:min-h-0 text-base md:text-sm px-3 py-2 border border-slate-300 rounded-md focus:border-slate-800 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Cycle Time (min){" "}
+                  <span className="font-normal text-slate-500">(optional)</span>
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  inputMode="decimal"
+                  enterKeyHint="done"
+                  value={newOperationCycleTime}
+                  onChange={(e) => {
+                    setNewOperationCycleTime(e.target.value);
+                    if (quickAddError) setQuickAddError(null);
+                  }}
+                  placeholder="e.g. 1.25"
+                  className="w-full min-h-[44px] md:min-h-0 text-base md:text-sm px-3 py-2 border border-slate-300 rounded-md font-mono focus:border-slate-800 focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  If entered, saves standard cycle time for this machine &amp; recalculates Std Output immediately.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isInlineSaving}
+                  onClick={closeAllQuickModals}
+                  className="min-h-[40px] md:min-h-0 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isInlineSaving || !newOperationName.trim()}
+                  className="min-h-[40px] md:min-h-0 px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isInlineSaving && <Spinner size="xs" />}
+                  <span>{isInlineSaving ? "Saving..." : "Add Operation"}</span>
                 </button>
               </div>
             </form>
@@ -2880,9 +3096,10 @@ export function OperatorKiosk({
                     !newItemCode.trim() ||
                     !newItemOperation.trim()
                   }
-                  className="px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded shadow-xs transition-colors"
+                  className="px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded shadow-xs transition-colors inline-flex items-center gap-1.5"
                 >
-                  {isInlineSaving ? "Adding..." : "Add & Select"}
+                  {isInlineSaving && <Spinner size="xs" />}
+                  <span>{isInlineSaving ? "Adding..." : "Add & Select"}</span>
                 </button>
               </div>
             </form>
@@ -3013,7 +3230,7 @@ export function OperatorKiosk({
                 Final Step — Shift Production (Pre-QC)
               </h2>
               <span className="text-[11px] text-slate-300 font-mono">
-                {selectedDate} · {selectedShift} · {selectedLine}
+                {formatDisplayDate(selectedDate)} · {selectedShift} · {selectedLine}
               </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -3036,7 +3253,7 @@ export function OperatorKiosk({
               onClick={handleSaveShiftProductionClick}
               className="px-3.5 py-1.5 rounded-md font-bold text-xs uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
             >
-              <Check className="w-3.5 h-3.5" />
+              {isSaving ? <Spinner size="xs" /> : <Check className="w-3.5 h-3.5" />}
               <span>{isSaving ? "Saving..." : "Save Shift Production"}</span>
             </button>
           )}
@@ -3056,7 +3273,7 @@ export function OperatorKiosk({
           selectedLine={selectedLine}
           isReadOnly={isShiftLocked}
           isSaving={isSaving}
-          title={`Final Step — Shift Production (Pre-QC) · ${selectedDate} · ${selectedShift} · ${selectedLine}`}
+          title={`Final Step — Shift Production (Pre-QC) · ${formatDisplayDate(selectedDate)} · ${selectedShift} · ${selectedLine}`}
           subtitle="Review all items produced on this shift, verify or add manual items, and save Pre-QC finished production counts."
           badgeText={
             hasSavedProduction
@@ -3098,7 +3315,7 @@ export function OperatorKiosk({
               onClick={handleSaveShiftProductionClick}
               className="h-8 px-3.5 text-xs font-bold rounded-md bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
             >
-              <Check className="w-3.5 h-3.5 shrink-0" />
+              {isSaving ? <Spinner size="xs" /> : <Check className="w-3.5 h-3.5 shrink-0" />}
               <span>{isSaving ? "Saving..." : "Save Shift Production"}</span>
             </button>
           ) : (
@@ -3129,7 +3346,7 @@ export function OperatorKiosk({
               onClick={handleSaveShiftProductionClick}
               className="min-h-[42px] px-4 rounded-lg font-bold text-xs text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50"
             >
-              <Check className="w-4 h-4 shrink-0" />
+              {isSaving ? <Spinner size="xs" /> : <Check className="w-4 h-4 shrink-0" />}
               <span>{isSaving ? "Saving..." : "Save Shift Production"}</span>
             </button>
           )}
@@ -3209,7 +3426,7 @@ export function OperatorKiosk({
                 <span>·</span>
                 <span>{shortShiftCode}</span>
                 <span>·</span>
-                <span className="font-mono text-slate-700">{selectedDate}</span>
+                <span className="font-mono text-slate-700">{formatDisplayDate(selectedDate)}</span>
                 {shiftInchargeName?.trim() && (
                   <>
                     <span>·</span>
@@ -3233,15 +3450,6 @@ export function OperatorKiosk({
 
         {/* Top Control Strip */}
         {renderShiftInchargeStrip()}
-
-        {(isShiftLoading || isSwitchingContext) && (
-          <div className="bg-amber-50/90 border border-amber-300 rounded-lg px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-bold text-amber-900 shadow-2xs">
-            <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
-            <span>
-              Loading {selectedLine} · {shortShiftCode} ({selectedDate})...
-            </span>
-          </div>
-        )}
 
         {isSupervisorBlocked && !isShiftLoading && (
           <div className="bg-amber-50 border border-amber-300 border-l-4 border-l-rose-500 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-2xs">
@@ -3453,9 +3661,10 @@ export function OperatorKiosk({
               type="button"
               disabled={isInlineSaving || !newMachineName.trim() || !newMachineCode.trim()}
               onClick={handleQuickCreateMachine}
-              className="px-3 py-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded shadow-2xs transition-colors"
+              className="px-3 py-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded shadow-2xs transition-colors inline-flex items-center gap-1.5"
             >
-              {isInlineSaving ? "Saving..." : "Create Machine"}
+              {isInlineSaving && <Spinner size="xs" />}
+              <span>{isInlineSaving ? "Saving..." : "Create Machine"}</span>
             </button>
             <button
               type="button"
@@ -3872,7 +4081,7 @@ export function OperatorKiosk({
                 </div>
                 <p className="text-xs text-slate-600 mt-0.5">
                   Enter authoritative Pre-QC finished production counts for {selectedLine} ·{" "}
-                  {selectedShift} ({selectedDate})
+                  {selectedShift} ({formatDisplayDate(selectedDate)})
                 </p>
               </div>
             </div>
@@ -4343,7 +4552,7 @@ export function OperatorKiosk({
                 </button>
               )}
               <span className="text-[11px] text-slate-400 font-mono">
-                {selectedLine} · {draft.date} ({draft.shift.split(" ")[0]})
+                {selectedLine} · {formatDisplayDate(draft.date)} ({draft.shift.split(" ")[0]})
               </span>
             </div>
           )}
@@ -4388,7 +4597,7 @@ export function OperatorKiosk({
                 title={`Copy Operator, Item, Operation, Cycle Time & Split Setup from last ${shortShiftCode} (keeps today's output & DT at 0)`}
               >
                 {isAutoFilling ? (
-                  <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin shrink-0" />
+                  <Spinner size="xs" className="text-sky-300" />
                 ) : (
                   <History className="w-3.5 h-3.5 text-sky-300 shrink-0" />
                 )}
@@ -4595,7 +4804,7 @@ export function OperatorKiosk({
                   : "Save machine entry"
               }
             >
-              <Check className="w-3.5 h-3.5" />
+              {isSaving ? <Spinner size="xs" /> : <Check className="w-3.5 h-3.5" />}
               <span>{isSaving ? "Saving..." : "Save Entry"}</span>
             </button>
 
@@ -4617,7 +4826,14 @@ export function OperatorKiosk({
                     : `Save this machine and advance to ${nextMachine?.name}`
                 }
               >
-                <span>{isLastMachine ? "Save & Next: Production →" : "Save & Next →"}</span>
+                {isSaving && <Spinner size="xs" />}
+                <span>
+                  {isSaving
+                    ? "Saving..."
+                    : isLastMachine
+                    ? "Save & Next: Production →"
+                    : "Save & Next →"}
+                </span>
               </button>
             )}
           </div>
@@ -4629,7 +4845,7 @@ export function OperatorKiosk({
           <div className="flex items-center gap-2 font-semibold">
             <History className="w-4 h-4 text-sky-600 shrink-0" />
             <span>
-              Replace current setup with {shortShiftCode} ({pendingAutoFill.sourceDate} ·{" "}
+              Replace current setup with {shortShiftCode} ({formatDisplayDate(pendingAutoFill.sourceDate)} ·{" "}
               {pendingAutoFill.runs.length}{" "}
               {pendingAutoFill.runs.length === 1 ? "run" : "runs"})?{" "}
               <span className="font-normal text-sky-800">
@@ -5127,11 +5343,8 @@ export function OperatorKiosk({
                               {!isShiftLocked && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setSplitAddOpRunNo(runNum);
-                                    setShowAddOpInput(true);
-                                  }}
-                                  className="min-h-[44px] md:min-h-0 px-2.5 md:p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0"
+                                  onClick={() => openAddOperationModal(runNum)}
+                                  className="min-h-[44px] md:min-h-0 px-2.5 md:p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 shrink-0 cursor-pointer"
                                   title="Add Operation"
                                 >
                                   <Plus className="w-3.5 h-3.5" />
@@ -5192,38 +5405,6 @@ export function OperatorKiosk({
                             />
                           </div>
                         </div>
-
-                        {showAddOpInput && splitAddOpRunNo === runNum && !isShiftLocked && (
-                          <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-200">
-                            <input
-                              type="text"
-                              inputMode="text"
-                              enterKeyHint="done"
-                              placeholder="New Operation (e.g. OP-20 Milling)"
-                              value={newOperationName}
-                              onChange={(e) => setNewOperationName(e.target.value)}
-                              className="flex-1 min-h-[44px] md:min-h-0 text-base md:text-xs px-2 py-1 border border-slate-300 rounded bg-white focus:border-slate-800 focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              disabled={isInlineSaving || !newOperationName.trim() || !run.itemId}
-                              onClick={handleQuickCreateOperation}
-                              className="px-2.5 py-1 text-xs font-bold bg-slate-900 text-white rounded hover:bg-slate-800 disabled:opacity-40"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowAddOpInput(false);
-                                setSplitAddOpRunNo(null);
-                              }}
-                              className="text-xs text-slate-500 hover:text-slate-800 px-1"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        )}
                       </div>
 
                       {/* Section B: Production & Output */}
@@ -5528,8 +5709,8 @@ export function OperatorKiosk({
                   {!isShiftLocked && (
                     <button
                       type="button"
-                      onClick={() => setShowAddOpInput(true)}
-                      className="min-h-[44px] md:min-h-0 px-2.5 md:p-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 shrink-0"
+                      onClick={() => openAddOperationModal()}
+                      className="min-h-[44px] md:min-h-0 px-2.5 md:p-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 shrink-0 cursor-pointer"
                       title="Add Operation"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -5589,36 +5770,6 @@ export function OperatorKiosk({
                 />
               </div>
             </div>
-
-            {/* Inline Add Operation sub-bar */}
-            {showAddOpInput && !isShiftLocked && (
-              <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
-                <input
-                  type="text"
-                  inputMode="text"
-                  enterKeyHint="done"
-                  placeholder="New Operation (e.g. OP-20 Milling)"
-                  value={newOperationName}
-                  onChange={(e) => setNewOperationName(e.target.value)}
-                  className="flex-1 min-h-[44px] md:min-h-0 text-base md:text-xs px-2 py-1 border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={isInlineSaving || !newOperationName.trim()}
-                  onClick={handleQuickCreateOperation}
-                  className="px-2.5 py-1 text-xs font-bold bg-slate-900 text-white rounded hover:bg-slate-800 disabled:opacity-40"
-                >
-                  Save
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAddOpInput(false)}
-                  className="text-xs text-slate-500 hover:text-slate-800 px-1"
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
           </div>
             );
           })()}
@@ -5880,8 +6031,8 @@ export function OperatorKiosk({
                   : `Save current machine and proceed to ${nextMachine?.name}`
               }
             >
-              <Check className="w-3.5 h-3.5 shrink-0" />
-              <span>{isLastMachine ? "Save & Next: Production →" : "Save & Next →"}</span>
+              {isSaving ? <Spinner size="xs" /> : <Check className="w-3.5 h-3.5 shrink-0" />}
+              <span>{isSaving ? "Saving..." : isLastMachine ? "Save & Next: Production →" : "Save & Next →"}</span>
             </button>
           )}
         </div>
@@ -5987,7 +6138,7 @@ export function OperatorKiosk({
                   : "bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800"
               }`}
             >
-              <Check className="w-3.5 h-3.5" />
+              {isSaving ? <Spinner size="xs" /> : <Check className="w-3.5 h-3.5" />}
               <span>{isSaving ? "Saving..." : "Save"}</span>
             </button>
 
@@ -6002,7 +6153,8 @@ export function OperatorKiosk({
                     : "bg-blue-600 hover:bg-blue-700"
                 }`}
               >
-                <span>{isLastMachine ? "Save & Next: Prod →" : "Save & Next →"}</span>
+                {isSaving && <Spinner size="xs" />}
+                <span>{isSaving ? "Saving..." : isLastMachine ? "Save & Next: Prod →" : "Save & Next →"}</span>
               </button>
             )}
           </div>
@@ -6088,13 +6240,16 @@ export function OperatorKiosk({
                 type="button"
                 disabled={isSaving}
                 onClick={handleConfirmSaveAnyway}
-                className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors cursor-pointer"
+                className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
               >
-                {isSaving
-                  ? "Saving..."
-                  : pendingSaveIntent?.mode === "save_and_next"
-                  ? "Save & Next Anyway"
-                  : "Save Anyway"}
+                {isSaving && <Spinner size="xs" />}
+                <span>
+                  {isSaving
+                    ? "Saving..."
+                    : pendingSaveIntent?.mode === "save_and_next"
+                    ? "Save & Next Anyway"
+                    : "Save Anyway"}
+                </span>
               </button>
             </div>
           </div>

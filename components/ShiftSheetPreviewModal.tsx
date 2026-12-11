@@ -4,6 +4,7 @@ import { X, ExternalLink, Calendar, Clock, Layers, Filter, UserCheck } from "luc
 import { ShiftItemProductionRow, QcBatchInspection } from "@/types";
 import { EnrichedAnalyticsRow, buildShiftLineInchargeKey } from "@/services/analyticsEngine";
 import { ShiftSheetReadOnlyContent } from "./ShiftSheetReadOnlyContent";
+import { formatDisplayDate } from "@/lib/dateFormat";
 
 export interface ShiftSheetPreviewModalProps {
   isOpen: boolean;
@@ -164,7 +165,7 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
             </h3>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-xs font-mono font-bold text-sky-300">
               <Calendar className="w-3 h-3" />
-              {date}
+              {formatDisplayDate(date)}
             </span>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300">
               <Clock className="w-3 h-3" />
@@ -270,7 +271,7 @@ export const ShiftSheetPreviewModal: React.FC<ShiftSheetPreviewModalProps> = ({
             shiftInchargeName={activeInchargeName}
             inchargeLookup={inchargeLookup}
             qcInspections={qcInspections}
-            emptyMessage={`No machine log rows recorded for ${date} · ${shift}${
+            emptyMessage={`No machine log rows recorded for ${formatDisplayDate(date)} · ${shift}${
               activeLine ? ` · ${activeLine}` : ""
             }.`}
             onSelectMachine={(machineId) => {

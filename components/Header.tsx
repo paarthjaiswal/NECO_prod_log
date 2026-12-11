@@ -27,6 +27,8 @@ import { useFeedback } from '@/context/FeedbackContext';
 import { ROUTES, withShiftParams } from '@/lib/routes';
 import { ENFORCE_SHIFT_TIME_LOCKS } from '@/lib/editLockConfig';
 import { usePwaInstallPrompt } from '@/lib/pwaInstall';
+import { formatDisplayDate } from '@/lib/dateFormat';
+import { Spinner } from '@/components/LoadingIndicators';
 
 interface HeaderProps {
   activeTab?: ActiveTab;
@@ -434,7 +436,7 @@ export const Header: React.FC<HeaderProps> = ({
                   Log Date:
                 </span>
                 <span className="text-slate-100 font-mono text-xs font-semibold">
-                  {selectedDate}
+                  {formatDisplayDate(selectedDate)}
                 </span>
                 <input
                   ref={dateInputRef}
@@ -508,7 +510,7 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full lg:w-auto">
               {isSaving ? (
                 <div className="flex items-center gap-2 text-amber-300 text-xs sm:text-sm font-bold px-3 py-1.5 rounded bg-amber-950/50 border border-amber-500/40 shadow-xs">
-                  <div className="w-5 h-5 rounded-full border-[2.5px] border-amber-300 border-t-transparent animate-spin shrink-0" />
+                  <Spinner size="sm" className="text-amber-300" />
                   <span>Syncing with Cloud...</span>
                 </div>
               ) : isShiftLocked ? (
