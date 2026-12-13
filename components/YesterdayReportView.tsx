@@ -24,6 +24,7 @@ import { useDashboardShell } from "@/components/DashboardShellContext";
 import { useFeedback } from "@/context/FeedbackContext";
 import { ExecutiveKpiStrip } from "@/components/ExecutiveKpiStrip";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { DtBreakdownPills } from "@/components/DtBreakdownPills";
 import { Spinner, triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import { formatDisplayDate } from "@/lib/dateFormat";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
@@ -38,7 +39,6 @@ import {
 import {
   buildYesterdayTree,
   createItemMetaResolver,
-  DtPillItem,
   getYesterdayGroupByButtonLabel,
   YesterdayLeafMachineRow,
   YesterdaySecondaryGroup,
@@ -70,35 +70,6 @@ function shiftIsoDateLocal(isoDate: string, deltaDays: number): string {
   const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
   return d.toISOString().slice(0, 10);
 }
-
-const DtPillList: React.FC<{ pills: DtPillItem[]; compact?: boolean }> = ({
-  pills,
-  compact = false,
-}) => {
-  if (!pills || pills.length === 0) {
-    return <span className="text-slate-400 text-xs">—</span>;
-  }
-  return (
-    <div
-      className={`flex flex-wrap gap-1 ${
-        compact ? "" : "max-w-[260px]"
-      } font-sans`}
-    >
-      {pills.map((p) => (
-        <span
-          key={p.key}
-          title={`${p.fullLabel}: ${p.minutesText}m (${p.shiftPct}% of shift time)`}
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap leading-tight ${p.badgeClass}`}
-        >
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${p.dotClass}`} />
-          <span>
-            {p.shortLabel}: {p.minutesText}
-          </span>
-        </span>
-      ))}
-    </div>
-  );
-};
 
 export const YesterdayReportView: React.FC = () => {
   const { setSourceLoading, notifySuccess, notifyError } = useFeedback();
@@ -506,7 +477,7 @@ export const YesterdayReportView: React.FC = () => {
             {m.metrics.downtimeMinutes}m
           </td>
           <td className="px-3 py-2 align-middle">
-            <DtPillList pills={m.dtPills} />
+            <DtBreakdownPills pills={m.dtPills} />
           </td>
           <td
             className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
@@ -595,7 +566,7 @@ export const YesterdayReportView: React.FC = () => {
                 {sh.metrics.downtimeMinutes}m
               </td>
               <td className="px-3 py-1.5 align-middle">
-                <DtPillList pills={sh.dtPills} />
+                <DtBreakdownPills pills={sh.dtPills} />
               </td>
               <td
                 className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
@@ -774,7 +745,7 @@ export const YesterdayReportView: React.FC = () => {
 
           {m.dtPills.length > 0 && (
             <div className="pt-1 border-t border-slate-100">
-              <DtPillList pills={m.dtPills} compact />
+              <DtBreakdownPills pills={m.dtPills} maxWidthClass="" />
             </div>
           )}
 
@@ -850,7 +821,7 @@ export const YesterdayReportView: React.FC = () => {
                   </div>
                 </div>
                 {sh.dtPills.length > 0 && (
-                  <DtPillList pills={sh.dtPills} compact />
+                  <DtBreakdownPills pills={sh.dtPills} maxWidthClass="" />
                 )}
               </div>
             ))}
@@ -1400,7 +1371,7 @@ export const YesterdayReportView: React.FC = () => {
                             {grp.metrics.downtimeMinutes}m
                           </td>
                           <td className="px-3 py-2">
-                            <DtPillList pills={grp.dtPills} />
+                            <DtBreakdownPills pills={grp.dtPills} />
                           </td>
                           <td
                             className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
@@ -1477,7 +1448,7 @@ export const YesterdayReportView: React.FC = () => {
                                   {sub.metrics.downtimeMinutes}m
                                 </td>
                                 <td className="px-3 py-1.5">
-                                  <DtPillList pills={sub.dtPills} />
+                                  <DtBreakdownPills pills={sub.dtPills} />
                                 </td>
                                 <td
                                   className={`px-2.5 py-1.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}

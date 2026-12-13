@@ -57,7 +57,7 @@ export type MachineSortKey =
   | "bdRework"
   | "bdMisc";
 
-export type ProductMatrixView = "category" | "line_machine" | "operation";
+export type ProductMatrixView = "summary" | "machineOp";
 export type MachineMatrixView = "oee" | "dt";
 export type PeriodGranularity = "day" | "week";
 
@@ -227,7 +227,7 @@ export function AnalyticsStateProvider({
   const [periodGranularity, setPeriodGranularity] =
     useState<PeriodGranularity>("day");
   const [productMatrixView, setProductMatrixView] =
-    useState<ProductMatrixView>("category");
+    useState<ProductMatrixView>("summary");
   const [machineMatrixView, setMachineMatrixView] =
     useState<MachineMatrixView>("oee");
   const [machineSortKey, setMachineSortKey] = useState<MachineSortKey>("oee");
@@ -235,7 +235,7 @@ export function AnalyticsStateProvider({
     "desc"
   );
   const [machineGroupBy, setMachineGroupBy] =
-    useState<MachineGroupByMode>("none");
+    useState<MachineGroupByMode>("line");
   const [expandedProducts, setExpandedProducts] = useState<Set<string>>(
     new Set()
   );
@@ -258,7 +258,7 @@ export function AnalyticsStateProvider({
         const qPreset = sp.get("preset");
         const qFrom = sp.get("from");
         const qTo = sp.get("to");
-        const qProdView = sp.get("productView") as ProductMatrixView | null;
+        const qProdView = sp.get("productView");
         const qMachView = sp.get("machineView") as MachineMatrixView | null;
         const qGroupBy = sp.get("groupBy") as MachineGroupByMode | null;
 
@@ -308,13 +308,15 @@ export function AnalyticsStateProvider({
             setCustomToInput(initialPresets.last7.to);
           }
         }
-        if (
-          qProdView &&
-          (["category", "line_machine", "operation"] as const).includes(
-            qProdView
-          )
+        if (qProdView === "summary" || qProdView === "category") {
+          setProductMatrixView("summary");
+        } else if (
+          qProdView === "machineOp" ||
+          qProdView === "line_machine" ||
+          qProdView === "lineMachine" ||
+          qProdView === "operation"
         ) {
-          setProductMatrixView(qProdView);
+          setProductMatrixView("machineOp");
         }
         if (qMachView && (["oee", "dt"] as const).includes(qMachView)) {
           setMachineMatrixView(qMachView);

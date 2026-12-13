@@ -33,6 +33,7 @@ import {
 } from "@/lib/itemKey";
 import { formatDisplayDate, formatDisplayDateRange, formatDisplayDateWithWeekday } from "@/lib/dateFormat";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { DtBreakdownPills } from "@/components/DtBreakdownPills";
 import { Spinner, triggerRouteProgressStart } from "@/components/LoadingIndicators";
 import {
   AnalyticsFilterModal,
@@ -227,13 +228,15 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     setMachineSortOrder,
     machineGroupBy,
     setMachineGroupBy,
-    expandedProducts,
-    setExpandedProducts,
     expandedTrendDates,
     setExpandedTrendDates,
     expandedShiftKeys,
     setExpandedShiftKeys,
   } = useAnalyticsState();
+
+  const [collapsedMachineOpProducts, setCollapsedMachineOpProducts] = useState<
+    Set<string>
+  >(() => new Set());
 
   const canonicalItemLookup = useMemo(
     () =>
@@ -1103,8 +1106,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     notifyError,
   ]);
 
-  const toggleExpandProduct = (key: string) => {
-    setExpandedProducts((prev) => {
+  const toggleCollapseMachineOpProduct = (key: string) => {
+    setCollapsedMachineOpProducts((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -1200,8 +1203,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           itemRows,
           activeFilters: activeFiltersMeta,
           shiftItemTotals: filteredShiftItemTotals,
-          viewMode: productMatrixView,
-          groupByOperation: productMatrixView === "operation",
+          viewMode: productMatrixView === "summary" ? "category" : "line_machine",
+          groupByOperation: false,
           machines: masterData?.machines,
         });
 
@@ -1663,9 +1666,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 <div className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
                   <button
                     type="button"
-                    onClick={() => setProductMatrixView("category")}
+                    onClick={() => setProductMatrixView("summary")}
                     className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer ${
-                      productMatrixView === "category"
+                      productMatrixView === "summary"
                         ? "bg-white text-slate-900 shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
@@ -1674,9 +1677,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setProductMatrixView("line_machine")}
+                    onClick={() => setProductMatrixView("machineOp")}
                     className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer ${
-                      productMatrixView !== "category"
+                      productMatrixView === "machineOp"
                         ? "bg-white text-slate-900 shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
@@ -1709,7 +1712,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             ) : (
               <div className="space-y-3">
                 {productMatrix.map((prod) => {
-                  const isExpanded = expandedProducts.has(prod.productKey);
+                  const isMachineOpView = productMatrixView === "machineOp";
+                  const isExpanded =
+                    isMachineOpView && !collapsedMachineOpProducts.has(prod.productKey);
                   return (
                     <div
                       key={prod.productKey}
@@ -1717,20 +1722,28 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     >
                       {/* Product Header Row */}
                       <div
-                        onClick={() => toggleExpandProduct(prod.productKey)}
-                        className="p-3 bg-slate-50 hover:bg-slate-100/80 transition-colors cursor-pointer flex flex-wrap items-center justify-between gap-3"
+                        onClick={
+                          isMachineOpView
+                            ? () => toggleCollapseMachineOpProduct(prod.productKey)
+                            : undefined
+                        }
+                        className={`p-3 bg-slate-50 transition-colors flex flex-wrap items-center justify-between gap-3 ${
+                          isMachineOpView ? "hover:bg-slate-100/80 cursor-pointer" : ""
+                        }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <button
-                            type="button"
-                            className="p-1 text-slate-500 hover:text-slate-800 rounded cursor-pointer"
-                          >
-                            {isExpanded ? (
-                              <ChevronDown className="w-4 h-4" />
-                            ) : (
-                              <ChevronRight className="w-4 h-4" />
-                            )}
-                          </button>
+                          {isMachineOpView && (
+                            <button
+                              type="button"
+                              className="p-1 text-slate-500 hover:text-slate-800 rounded cursor-pointer"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-4 h-4" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4" />
+                              )}
+                            </button>
+                          )}
                           <div>
                             <div className="flex items-center gap-2">
                               <h4 className="text-sm font-extrabold text-slate-900">{prod.productName}</h4>
@@ -1833,6 +1846,25 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                               {prod.metrics.oeePct}%
                             </span>
                           </div>
+                          {!isMachineOpView && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCollapsedMachineOpProducts((prev) => {
+                                  if (!prev.has(prod.productKey)) return prev;
+                                  const next = new Set(prev);
+                                  next.delete(prod.productKey);
+                                  return next;
+                                });
+                                setProductMatrixView("machineOp");
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer"
+                              title="Show machine and operation breakdown for products"
+                            >
+                              <span>View machines →</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={exportingItemKey === prod.productKey}
@@ -1857,11 +1889,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             <span className="flex items-center gap-1.5">
                               <Cpu className="w-3.5 h-3.5 text-blue-600" />
                               <span>
-                                {productMatrixView === "category"
-                                  ? `Category Groups (${prod.categoryGroups.length}) · ${prod.matrix.length} Machine Allocations`
-                                  : productMatrixView === "operation"
-                                    ? `Operation Groups (${prod.operationGroups.length}) · ${prod.matrix.length} Machine Allocations`
-                                    : `Machine Allocations (${prod.matrix.length})`}
+                                Machine &amp; Operation Breakdown ({prod.matrix.length})
                               </span>
                             </span>
                             <button
@@ -1952,475 +1980,64 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       Q: {m.metrics.qualityPct}%
                                     </div>
                                   </div>
+
+                                  <div className="pt-0.5">
+                                    <DtBreakdownPills
+                                      dtBreakdown={m.metrics.breakdownTotals}
+                                      totalShiftMinutes={m.metrics.plannedMinutes}
+                                      maxWidthClass=""
+                                    />
+                                  </div>
                                 </div>
                               ))
                             )}
                           </div>
 
                           <div className="hidden md:block overflow-x-auto">
-                            {productMatrixView === "category" ? (
-                              <table className="w-full text-xs text-left">
-                                <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold">
+                            <table className="w-full text-xs text-left">
+                              <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold">
+                                <tr>
+                                  <th className="px-3 py-2">Line</th>
+                                  <th className="px-3 py-2">Machine</th>
+                                  <th className="px-3 py-2">Operation</th>
+                                  <th className="px-3 py-2 text-center">Runs</th>
+                                  <th className="px-3 py-2 text-right">Target (Std)</th>
+                                  <th className="px-3 py-2 text-right">Actual Output</th>
+                                  <th className="px-3 py-2 text-right">Good Output</th>
+                                  <th className="px-3 py-2 text-right">Downtime</th>
+                                  <th className="px-3 py-2 whitespace-nowrap">DT Breakdown</th>
+                                  <th
+                                    className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                  >
+                                    Avail %
+                                  </th>
+                                  <th
+                                    className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
+                                    title="Productivity % = (Actual × CT) / Available Time"
+                                  >
+                                    Prod %
+                                  </th>
+                                  <th
+                                    className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
+                                  >
+                                    Qual %
+                                  </th>
+                                  <th className="px-3 py-2 text-right font-black">OEE %</th>
+                                  <th className="px-3 py-2 text-center">Jump</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 font-mono">
+                                {prod.matrix.length === 0 ? (
                                   <tr>
-                                    <th className="px-3 py-2">Category / Machine</th>
-                                    <th className="px-3 py-2">Line</th>
-                                    <th className="px-3 py-2">Operation</th>
-                                    <th className="px-3 py-2 text-center">Runs</th>
-                                    <th className="px-3 py-2 text-right">Actual / Target</th>
-                                    <th className="px-3 py-2 text-right">Good</th>
-                                    <th className="px-3 py-2 text-right">OT (m)</th>
-                                    <th className="px-3 py-2 text-right">BD (m)</th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
+                                    <td
+                                      colSpan={14}
+                                      className="px-3 py-4 text-center text-slate-400 italic font-sans"
                                     >
-                                      Avail %
-                                    </th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                      title="Productivity % = (Actual × CT) / Available Time"
-                                    >
-                                      Prod %
-                                    </th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
-                                    >
-                                      Qual %
-                                    </th>
-                                    <th className="px-3 py-2 text-right font-black">OEE %</th>
-                                    <th className="px-3 py-2 text-center">Jump</th>
+                                      No machine runs recorded for this item.
+                                    </td>
                                   </tr>
-                                </thead>
-                                <tbody>
-                                  {prod.categoryGroups.length === 0 ? (
-                                    <tr>
-                                      <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic font-sans">
-                                        No machine runs recorded for this item.
-                                      </td>
-                                    </tr>
-                                  ) : (
-                                    prod.categoryGroups.map((group) => (
-                                      <React.Fragment key={group.categoryKey}>
-                                        <tr className="bg-slate-100 border-t-2 border-slate-300 font-semibold text-slate-800">
-                                          <td colSpan={3} className="px-3 py-2 font-sans">
-                                            <div className="flex items-center gap-2 flex-wrap">
-                                              <span className="font-bold text-slate-900">
-                                                {group.categoryName}
-                                              </span>
-                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-800">
-                                                {group.machinesCount} {group.machinesCount === 1 ? "M/c" : "M/cs"}
-                                              </span>
-                                              <span className="text-[10px] font-medium text-slate-500">
-                                                {group.runsCount} {group.runsCount === 1 ? "run" : "runs"}
-                                              </span>
-                                            </div>
-                                          </td>
-                                          <td className="px-3 py-2 text-center font-mono text-[11px] text-slate-700">
-                                            {group.splitRunsCount > 0 ? (
-                                              <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold font-sans">
-                                                Split ({group.splitRunsCount})
-                                              </span>
-                                            ) : (
-                                              group.runsCount
-                                            )}
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono">
-                                            <div className="font-bold text-slate-900">
-                                              {group.actualOutput.toLocaleString()}{" "}
-                                              <span className="text-slate-500 font-normal">
-                                                / {group.stdOutput.toLocaleString()}
-                                              </span>
-                                            </div>
-                                            <div className="text-[10px] text-slate-600 font-sans">
-                                              {group.planAchievementPct}% Plan
-                                            </div>
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono text-emerald-700">
-                                            {group.goodOutput.toLocaleString()}
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono text-slate-700">
-                                            {group.overtimeMinutes > 0 ? `+${group.overtimeMinutes}m` : "—"}
-                                          </td>
-                                          <td className={`px-3 py-2 text-right font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>
-                                            {group.downtimeMinutes}m
-                                          </td>
-                                          <td
-                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.availability.cellClass}`}
-                                          >
-                                            {group.availabilityPct}%
-                                          </td>
-                                          <td
-                                            className="px-3 py-2 text-right font-mono tabular-nums"
-                                            title={buildProductivityTooltip(group.actualOutput, group.metrics)}
-                                          >
-                                            {renderProdBadge(group.productivityPct)}
-                                          </td>
-                                          <td
-                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.quality.cellClass}`}
-                                          >
-                                            {group.qualityPct}%
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono font-black">
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getOeeBadgeClass(
-                                                group.oeePct
-                                              )}`}
-                                            >
-                                              {group.oeePct}%
-                                            </span>
-                                          </td>
-                                          <td className="px-3 py-2 text-center text-slate-400">—</td>
-                                        </tr>
-
-                                        {group.machines.map((m, mIdx) => (
-                                          <tr
-                                            key={`${group.categoryKey}_${m.machineId || m.machineName}_${m.line}_${mIdx}`}
-                                            className="hover:bg-slate-50 border-t border-slate-200 transition-colors"
-                                          >
-                                            <td className="px-3 py-2 pl-6 font-sans">
-                                              <div className="flex items-center gap-1.5 flex-wrap">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleSelectAnalyticsMachine(m.machineId)}
-                                                  className="font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1 cursor-pointer"
-                                                  title="View Machine Analytics Drilldown"
-                                                >
-                                                  <span>{m.machineName}</span>
-                                                  <ExternalLink className="w-3 h-3 opacity-60" />
-                                                </button>
-                                                {m.isTempMachine && (
-                                                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                                    TEMP
-                                                  </span>
-                                                )}
-                                              </div>
-                                            </td>
-                                            <td className="px-3 py-2 font-sans font-medium text-slate-700 whitespace-nowrap">
-                                              {m.line}
-                                            </td>
-                                            <td className="px-3 py-2 font-sans text-slate-600">
-                                              {m.operation}
-                                            </td>
-                                            <td className="px-3 py-2 text-center font-mono">
-                                              {m.splitRunsCount > 0 ? (
-                                                <span
-                                                  className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold font-sans"
-                                                  title={
-                                                    m.hasMergedDt
-                                                      ? "Shift downtime allocated across split runs"
-                                                      : "Split machine runs"
-                                                  }
-                                                >
-                                                  Split ({m.runNos.join(",")})
-                                                </span>
-                                              ) : (
-                                                <span className="text-slate-500">{m.runsCount || 1}</span>
-                                              )}
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-mono">
-                                              <div className="font-bold text-slate-900">
-                                                {m.actualOutput.toLocaleString()}{" "}
-                                                <span className="text-slate-400 font-normal">
-                                                  / {m.stdOutput.toLocaleString()}
-                                                </span>
-                                              </div>
-                                              <div className="text-[10px] text-slate-500 font-sans">
-                                                {m.planAchievementPct}% Plan
-                                              </div>
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-mono text-emerald-700 font-bold">
-                                              {m.goodOutput.toLocaleString()}
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-mono text-slate-600">
-                                              {m.overtimeMinutes > 0 ? `+${m.overtimeMinutes}m` : "—"}
-                                            </td>
-                                            <td className={`px-3 py-2 text-right font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>
-                                              {m.downtimeMinutes}m
-                                            </td>
-                                            <td
-                                              className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.availability.cellClass}`}
-                                            >
-                                              {m.availabilityPct}%
-                                            </td>
-                                            <td
-                                              className="px-3 py-2 text-right font-mono tabular-nums"
-                                              title={buildProductivityTooltip(m.actualOutput, m.metrics)}
-                                            >
-                                              {renderProdBadge(m.productivityPct)}
-                                            </td>
-                                            <td
-                                              className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.quality.cellClass}`}
-                                            >
-                                              {m.qualityPct}%
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-mono font-black">
-                                              <span
-                                                className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getOeeBadgeClass(
-                                                  m.oeePct
-                                                )}`}
-                                              >
-                                                {m.oeePct}%
-                                              </span>
-                                            </td>
-                                            <td className="px-3 py-2 text-center font-sans">
-                                              <button
-                                                type="button"
-                                                onClick={() => handleSelectAnalyticsMachine(m.machineId)}
-                                                className="p-1 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
-                                                title="View Machine Analytics Drilldown"
-                                              >
-                                                <ExternalLink className="w-3.5 h-3.5" />
-                                              </button>
-                                            </td>
-                                          </tr>
-                                        ))}
-                                      </React.Fragment>
-                                    ))
-                                  )}
-                                </tbody>
-                              </table>
-                            ) : productMatrixView === "operation" ? (
-                              <table className="w-full text-xs text-left">
-                                <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold">
-                                  <tr>
-                                    <th className="px-3 py-2">Operation</th>
-                                    <th className="px-3 py-2">Machine</th>
-                                    <th className="px-3 py-2">Line</th>
-                                    <th className="px-3 py-2 text-center">Runs</th>
-                                    <th className="px-3 py-2 text-right">Actual / Target</th>
-                                    <th className="px-3 py-2 text-right">BD (m)</th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
-                                    >
-                                      Avail %
-                                    </th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                      title="Productivity % = (Actual × CT) / Available Time"
-                                    >
-                                      Prod %
-                                    </th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
-                                    >
-                                      Qual %
-                                    </th>
-                                    <th className="px-3 py-2 text-right font-black">OEE %</th>
-                                    <th className="px-3 py-2 text-right font-bold text-sky-300">Op Combined Prod</th>
-                                    <th className="px-3 py-2 text-center">Jump</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {prod.operationGroups.length === 0 ? (
-                                    <tr>
-                                      <td colSpan={12} className="px-3 py-4 text-center text-slate-400 italic font-sans">
-                                        No machine operations recorded for this item.
-                                      </td>
-                                    </tr>
-                                  ) : (
-                                    prod.operationGroups.map((group, gIdx) =>
-                                      group.machines.map((m, mIdx) => (
-                                        <tr
-                                          key={`${group.operationKey}_${m.machineId}_${m.line}_${mIdx}`}
-                                          className={`hover:bg-slate-50 transition-colors ${
-                                            gIdx > 0 && mIdx === 0
-                                              ? "border-t-2 border-slate-300"
-                                              : "border-t border-slate-200"
-                                          }`}
-                                        >
-                                          {/* Operation Name with Rowspan */}
-                                          {mIdx === 0 && (
-                                            <td
-                                              rowSpan={group.machines.length}
-                                              className="px-3 py-2 font-sans font-semibold text-slate-800 align-top bg-slate-50/60 border-r border-slate-200"
-                                            >
-                                              <div className="flex items-start justify-between gap-1.5">
-                                                <span className="font-bold text-slate-900">{group.operation}</span>
-                                                <span
-                                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
-                                                    group.machinesCount > 1
-                                                      ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
-                                                      : "bg-slate-200 text-slate-700"
-                                                  }`}
-                                                >
-                                                  {group.machinesCount} {group.machinesCount === 1 ? "M/c" : "M/cs"}
-                                                </span>
-                                              </div>
-                                            </td>
-                                          )}
-
-                                          {/* Machine Name & TEMP Badge */}
-                                          <td className="px-3 py-2 font-sans">
-                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                              <button
-                                                type="button"
-                                                onClick={() => handleSelectAnalyticsMachine(m.machineId)}
-                                                className="font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1 cursor-pointer"
-                                                title="View Machine Analytics Drilldown"
-                                              >
-                                                <span>{m.machineName}</span>
-                                                <ExternalLink className="w-3 h-3 opacity-60" />
-                                              </button>
-                                              {m.isTempMachine && (
-                                                <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                                  TEMP
-                                                </span>
-                                              )}
-                                            </div>
-                                          </td>
-
-                                          {/* Line */}
-                                          <td className="px-3 py-2 font-sans font-medium text-slate-700 whitespace-nowrap">
-                                            {m.line}
-                                          </td>
-
-                                          {/* Runs */}
-                                          <td className="px-3 py-2 text-center font-mono">
-                                            {m.splitRunsCount > 0 ? (
-                                              <span
-                                                className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold font-sans"
-                                                title={
-                                                  m.hasMergedDt
-                                                    ? "Shift downtime allocated across split runs"
-                                                    : "Split machine runs"
-                                                }
-                                              >
-                                                Split ({m.splitRunsCount})
-                                              </span>
-                                            ) : (
-                                              <span className="text-slate-400">{m.runsCount || 1}</span>
-                                            )}
-                                          </td>
-
-                                          {/* Actual / Target with Plan % */}
-                                          <td className="px-3 py-2 text-right font-mono">
-                                            <div className="font-bold text-slate-900">
-                                              {m.actualOutput.toLocaleString()}{" "}
-                                              <span className="text-slate-400 font-normal">
-                                                / {m.stdOutput.toLocaleString()}
-                                              </span>
-                                            </div>
-                                            <div className="text-[10px] text-slate-500 font-sans">
-                                              {m.planAchievementPct}% Plan
-                                            </div>
-                                          </td>
-
-                                          {/* Downtime (m) */}
-                                          <td className={`px-3 py-2 text-right font-mono ${TOTAL_DOWNTIME_THEME.textClass}`}>
-                                            {m.downtimeMinutes}m
-                                          </td>
-
-                                          {/* Avail % */}
-                                          <td
-                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.availability.cellClass}`}
-                                          >
-                                            {m.availabilityPct}%
-                                          </td>
-
-                                          {/* Prod % */}
-                                          <td
-                                            className="px-3 py-2 text-right font-mono tabular-nums"
-                                            title={buildProductivityTooltip(m.actualOutput, m.metrics)}
-                                          >
-                                            {renderProdBadge(m.productivityPct)}
-                                          </td>
-
-                                          {/* Qual % */}
-                                          <td
-                                            className={`px-3 py-2 text-right font-mono ${OEE_METRIC_COLORS.quality.cellClass}`}
-                                          >
-                                            {m.qualityPct}%
-                                          </td>
-
-                                          {/* OEE % */}
-                                          <td className="px-3 py-2 text-right font-mono font-black">
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${getOeeBadgeClass(
-                                                m.oeePct
-                                              )}`}
-                                            >
-                                              {m.oeePct}%
-                                            </span>
-                                          </td>
-
-                                          {/* Op Combined Prod with Rowspan */}
-                                          {mIdx === 0 && (
-                                            <td
-                                              rowSpan={group.machines.length}
-                                              className="px-3 py-2 text-right bg-sky-50/50 align-middle border-l border-slate-200"
-                                            >
-                                              <div className="font-mono font-black text-slate-900 text-xs">
-                                                {group.combinedActualOutput.toLocaleString()} pcs
-                                              </div>
-                                              <div className="text-[10px] text-slate-500 font-sans">
-                                                Std: {group.combinedStdOutput.toLocaleString()} ·{" "}
-                                                <span className="font-semibold text-slate-700">
-                                                  {group.combinedPlanAchievementPct}%
-                                                </span>
-                                              </div>
-                                              <div className="mt-0.5">
-                                                <span
-                                                  className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-extrabold border ${getOeeBadgeClass(
-                                                    group.combinedOeePct
-                                                  )}`}
-                                                  title={`Op A: ${group.combinedAvailabilityPct}% · P: ${group.combinedProductivityPct !== null ? `${group.combinedProductivityPct}%` : "–"} · Q: ${group.combinedQualityPct}%`}
-                                                >
-                                                  Op OEE: {group.combinedOeePct}%
-                                                </span>
-                                              </div>
-                                            </td>
-                                          )}
-
-                                          {/* Jump Button */}
-                                          <td className="px-3 py-2 text-center font-sans">
-                                            <button
-                                              type="button"
-                                              onClick={() => handleSelectAnalyticsMachine(m.machineId)}
-                                              className="p-1 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
-                                              title="View Machine Analytics Drilldown"
-                                            >
-                                              <ExternalLink className="w-3.5 h-3.5" />
-                                            </button>
-                                          </td>
-                                        </tr>
-                                      ))
-                                    )
-                                  )}
-                                </tbody>
-                              </table>
-                            ) : (
-                              <table className="w-full text-xs text-left">
-                                <thead className="bg-slate-900 text-slate-100 uppercase text-[10px] font-semibold">
-                                  <tr>
-                                    <th className="px-3 py-2">Line</th>
-                                    <th className="px-3 py-2">Machine</th>
-                                    <th className="px-3 py-2">Operation</th>
-                                    <th className="px-3 py-2 text-center">Runs</th>
-                                    <th className="px-3 py-2 text-right">Target</th>
-                                    <th className="px-3 py-2 text-right">Actual</th>
-                                    <th className="px-3 py-2 text-right">Good</th>
-                                    <th className="px-3 py-2 text-right">Downtime</th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
-                                    >
-                                      Avail %
-                                    </th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.productivity.darkHeaderClass}`}
-                                      title="Productivity % = (Actual × CT) / Available Time"
-                                    >
-                                      Prod %
-                                    </th>
-                                    <th
-                                      className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.quality.darkHeaderClass}`}
-                                    >
-                                      Qual %
-                                    </th>
-                                    <th className="px-3 py-2 text-right font-black">OEE %</th>
-                                    <th className="px-3 py-2 text-center">Jump</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100 font-mono">
-                                  {prod.matrix.map((m, mIdx) => (
+                                ) : (
+                                  prod.matrix.map((m, mIdx) => (
                                     <tr key={mIdx} className="hover:bg-slate-50 transition-colors">
                                       <td className="px-3 py-2 font-sans font-medium text-slate-700 whitespace-nowrap">
                                         {m.line}
@@ -2466,6 +2083,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       <td className="px-3 py-2 text-right font-bold text-slate-900">{m.actualOutput}</td>
                                       <td className="px-3 py-2 text-right text-emerald-700 font-bold">{m.goodOutput}</td>
                                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{m.breakdownMinutes}m</td>
+                                      <td className="px-3 py-2 align-middle">
+                                        <DtBreakdownPills
+                                          dtBreakdown={m.metrics.breakdownTotals}
+                                          totalShiftMinutes={m.metrics.plannedMinutes}
+                                        />
+                                      </td>
                                       <td
                                         className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}
                                       >
@@ -2504,10 +2127,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         </button>
                                       </td>
                                     </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            )}
+                                  ))
+                                )}
+                              </tbody>
+                            </table>
                           </div>
                         </div>
                       )}
@@ -2611,6 +2234,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         Q: {l.metrics.qualityPct}%
                       </div>
                     </div>
+
+                    <div className="pt-1 border-t border-slate-100">
+                      <DtBreakdownPills
+                        dtBreakdown={l.metrics.breakdownTotals}
+                        totalShiftMinutes={l.metrics.plannedMinutes}
+                        maxWidthClass=""
+                      />
+                    </div>
                   </div>
                 ))
               )}
@@ -2627,6 +2258,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Good Output</th>
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">DT Breakdown</th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
                     >
@@ -2673,6 +2305,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         {(l.preQcProduction ?? l.finishedProduction ?? 0).toLocaleString()}
                       </td>
                       <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{l.metrics.downtimeMinutes}m</td>
+                      <td className="px-3 py-2 align-middle">
+                        <DtBreakdownPills
+                          dtBreakdown={l.metrics.breakdownTotals}
+                          totalShiftMinutes={l.metrics.plannedMinutes}
+                        />
+                      </td>
                       <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                         {l.metrics.availabilityPct}%
                       </td>
@@ -2697,6 +2335,59 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     </tr>
                   ))}
                 </tbody>
+                {lineRollups.length > 0 && (
+                  <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold text-slate-900 sticky bottom-0 z-10">
+                    <tr>
+                      <td colSpan={2} className="px-3 py-2.5 font-sans font-extrabold text-slate-900">
+                        GRAND TOTALS ({lineRollups.length} {lineRollups.length === 1 ? "Line" : "Lines"})
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                        {overallMetrics.totalStd.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-slate-900 tabular-nums">
+                        {overallMetrics.totalActual.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                        {overallMetrics.goodOutput.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-emerald-800 bg-emerald-50/70 tabular-nums">
+                        {lineRollups
+                          .reduce((s, l) => s + (l.preQcProduction ?? l.finishedProduction ?? 0), 0)
+                          .toLocaleString()}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                        {overallMetrics.downtimeMinutes}m
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <DtBreakdownPills
+                          dtBreakdown={overallMetrics.breakdownTotals}
+                          totalShiftMinutes={overallMetrics.plannedMinutes}
+                        />
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                        {overallMetrics.availabilityPct}%
+                      </td>
+                      <td
+                        className="px-3 py-2.5 text-right tabular-nums"
+                        title={buildProductivityTooltip(overallMetrics.totalActual, overallProductivity)}
+                      >
+                        {renderProdBadge(overallProductivity.productivityPct)}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                        {overallMetrics.qualityPct}%
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                            overallMetrics.oeePct
+                          )}`}
+                        >
+                          {overallMetrics.oeePct}%
+                        </span>
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
@@ -2834,6 +2525,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             Q: {s.metrics.qualityPct}%
                           </div>
                         </div>
+
+                        <div className="pt-1 border-t border-slate-100">
+                          <DtBreakdownPills
+                            dtBreakdown={s.metrics.breakdownTotals}
+                            totalShiftMinutes={s.metrics.plannedMinutes}
+                            maxWidthClass=""
+                          />
+                        </div>
                       </div>
 
                       {isExpanded && (
@@ -2895,6 +2594,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Good Output</th>
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">DT Breakdown</th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
                     >
@@ -2955,6 +2655,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             {(s.preQcProduction ?? s.finishedProduction ?? 0).toLocaleString()}
                           </td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{s.metrics.downtimeMinutes}m</td>
+                          <td className="px-3 py-2 align-middle">
+                            <DtBreakdownPills
+                              dtBreakdown={s.metrics.breakdownTotals}
+                              totalShiftMinutes={s.metrics.plannedMinutes}
+                            />
+                          </td>
                           <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                             {s.metrics.availabilityPct}%
                           </td>
@@ -2980,7 +2686,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={11} className="p-0 border-b border-slate-200 font-sans">
+                            <td colSpan={12} className="p-0 border-b border-slate-200 font-sans">
                               <div className="p-3 space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-800">
@@ -3004,6 +2710,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
                                         <th className="px-3 py-2 text-right">Plan %</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
+                                        <th className="px-3 py-2 whitespace-nowrap">DT Breakdown</th>
                                         <th
                                           className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
                                         >
@@ -3027,7 +2734,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <tbody className="divide-y divide-slate-200">
                                       {s.dailyEntries.length === 0 ? (
                                         <tr>
-                                          <td colSpan={12} className="px-3 py-4 text-center text-slate-400 italic">
+                                          <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic">
                                             No daily shift records found for this shift.
                                           </td>
                                         </tr>
@@ -3070,6 +2777,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             </td>
                                             <td className={`px-3 py-2 text-right font-mono tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
                                               {entry.downtimeMinutes}m
+                                            </td>
+                                            <td className="px-3 py-2 align-middle">
+                                              <DtBreakdownPills
+                                                dtBreakdown={entry.metrics?.breakdownTotals}
+                                                totalShiftMinutes={entry.metrics?.plannedMinutes}
+                                              />
                                             </td>
                                             <td
                                               className={`px-3 py-2 text-right font-mono tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
@@ -3144,6 +2857,59 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     );
                   })}
                 </tbody>
+                {shiftRollups.length > 0 && (
+                  <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold text-slate-900 sticky bottom-0 z-10">
+                    <tr>
+                      <td colSpan={2} className="px-3 py-2.5 font-sans font-extrabold text-slate-900">
+                        GRAND TOTALS ({shiftRollups.length} {shiftRollups.length === 1 ? "Shift" : "Shifts"})
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                        {overallMetrics.totalStd.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-slate-900 tabular-nums">
+                        {overallMetrics.totalActual.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                        {overallMetrics.goodOutput.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-emerald-800 bg-emerald-50/70 tabular-nums">
+                        {shiftRollups
+                          .reduce((sum, sh) => sum + (sh.preQcProduction ?? sh.finishedProduction ?? 0), 0)
+                          .toLocaleString()}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                        {overallMetrics.downtimeMinutes}m
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <DtBreakdownPills
+                          dtBreakdown={overallMetrics.breakdownTotals}
+                          totalShiftMinutes={overallMetrics.plannedMinutes}
+                        />
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                        {overallMetrics.availabilityPct}%
+                      </td>
+                      <td
+                        className="px-3 py-2.5 text-right tabular-nums"
+                        title={buildProductivityTooltip(overallMetrics.totalActual, overallProductivity)}
+                      >
+                        {renderProdBadge(overallProductivity.productivityPct)}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                        {overallMetrics.qualityPct}%
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                            overallMetrics.oeePct
+                          )}`}
+                        >
+                          {overallMetrics.oeePct}%
+                        </span>
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
@@ -3300,6 +3066,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             Q: {p.metrics.qualityPct}%
                           </div>
                         </div>
+
+                        <div className="pt-1 border-t border-slate-100">
+                          <DtBreakdownPills
+                            dtBreakdown={p.metrics.breakdownTotals}
+                            totalShiftMinutes={p.metrics.plannedMinutes}
+                            maxWidthClass=""
+                          />
+                        </div>
                       </div>
 
                       {isExpanded && (
@@ -3369,6 +3143,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     <th className="px-3 py-2.5 text-right">Good Output</th>
                     <th className="px-3 py-2.5 text-right text-emerald-400" title="Authoritative Total Production (Pre-QC - 100% Assumed Passed)">Total Prod (Pre-QC)</th>
                     <th className="px-3 py-2.5 text-right">Downtime</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">DT Breakdown</th>
                     <th
                       className={`px-3 py-2.5 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
                     >
@@ -3453,6 +3228,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             {(p.preQcProduction ?? p.finishedProduction ?? 0).toLocaleString()}
                           </td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{p.metrics.downtimeMinutes}m</td>
+                          <td className="px-3 py-2 align-middle">
+                            <DtBreakdownPills
+                              dtBreakdown={p.metrics.breakdownTotals}
+                              totalShiftMinutes={p.metrics.plannedMinutes}
+                            />
+                          </td>
                           <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                             {p.metrics.availabilityPct}%
                           </td>
@@ -3478,7 +3259,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={11} className="p-0 border-b border-slate-200 font-sans">
+                            <td colSpan={12} className="p-0 border-b border-slate-200 font-sans">
                               <div className="p-3 space-y-2.5">
                                 {/* Mini Header Strip */}
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3537,6 +3318,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         </th>
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
+                                        <th className="px-3 py-2 whitespace-nowrap">DT Breakdown</th>
                                         <th
                                           className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
                                         >
@@ -3561,7 +3343,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                       {p.itemShiftBreakdown.length === 0 ? (
                                         <tr>
                                           <td
-                                            colSpan={11}
+                                            colSpan={12}
                                             className="px-3 py-4 text-center text-slate-400 italic"
                                           >
                                             No item-level production or machine logs recorded for this date.
@@ -3670,6 +3452,17 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                   : "—"}
                                               </td>
 
+                                              <td className="px-3 py-2 align-middle">
+                                                {shiftRow.machineRunsCount > 0 ? (
+                                                  <DtBreakdownPills
+                                                    dtBreakdown={shiftRow.metrics?.breakdownTotals}
+                                                    totalShiftMinutes={shiftRow.metrics?.plannedMinutes}
+                                                  />
+                                                ) : (
+                                                  <span className="text-slate-400 text-xs">—</span>
+                                                )}
+                                              </td>
+
                                               <td
                                                 className={`px-3 py-2 text-right font-mono tabular-nums ${
                                                   shiftRow.machineRunsCount > 0
@@ -3754,6 +3547,67 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                     );
                   })}
                 </tbody>
+                {periodRollups.length > 0 && (
+                  <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold text-slate-900 sticky bottom-0 z-10">
+                    <tr>
+                      <td colSpan={2} className="px-3 py-2.5 font-sans font-extrabold text-slate-900">
+                        GRAND TOTALS ({periodRollups.length}{" "}
+                        {periodGranularity === "day"
+                          ? periodRollups.length === 1
+                            ? "Day"
+                            : "Days"
+                          : periodRollups.length === 1
+                          ? "Week"
+                          : "Weeks"}
+                        )
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                        {overallMetrics.totalStd.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-slate-900 tabular-nums">
+                        {overallMetrics.totalActual.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                        {overallMetrics.goodOutput.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-emerald-800 bg-emerald-50/70 tabular-nums">
+                        {periodRollups
+                          .reduce((sum, p) => sum + (p.preQcProduction ?? p.finishedProduction ?? 0), 0)
+                          .toLocaleString()}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
+                        {overallMetrics.downtimeMinutes}m
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <DtBreakdownPills
+                          dtBreakdown={overallMetrics.breakdownTotals}
+                          totalShiftMinutes={overallMetrics.plannedMinutes}
+                        />
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}>
+                        {overallMetrics.availabilityPct}%
+                      </td>
+                      <td
+                        className="px-3 py-2.5 text-right tabular-nums"
+                        title={buildProductivityTooltip(overallMetrics.totalActual, overallProductivity)}
+                      >
+                        {renderProdBadge(overallProductivity.productivityPct)}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}>
+                        {overallMetrics.qualityPct}%
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                            overallMetrics.oeePct
+                          )}`}
+                        >
+                          {overallMetrics.oeePct}%
+                        </span>
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
@@ -3988,6 +3842,14 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             <div className={`px-2 py-1 rounded border text-center ${OEE_METRIC_COLORS.quality.badgeClass}`}>
                               Q: {m.metrics.qualityPct}%
                             </div>
+                          </div>
+
+                          <div className="pt-1 border-t border-slate-100">
+                            <DtBreakdownPills
+                              dtBreakdown={m.metrics.breakdownTotals}
+                              totalShiftMinutes={m.metrics.plannedMinutes}
+                              maxWidthClass=""
+                            />
                           </div>
                         </div>
                       )
@@ -4340,6 +4202,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       <th className="px-3 py-2.5 text-right">Actual Output</th>
                       <th className="px-3 py-2.5 text-right">Good Output</th>
                       <th className="px-3 py-2.5 text-right">Downtime</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">DT Breakdown</th>
                       <th
                         onClick={() => handleMachineColumnSort("availability")}
                         className={`px-3 py-2.5 text-right cursor-pointer hover:brightness-110 select-none whitespace-nowrap ${OEE_METRIC_COLORS.availability.darkHeaderClass}`}
@@ -4394,7 +4257,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {groupedMachineMatrix.length === 0 ? (
                       <tr>
-                        <td colSpan={12} className="px-3 py-8 text-center text-slate-500 font-sans italic">
+                        <td colSpan={13} className="px-3 py-8 text-center text-slate-500 font-sans italic">
                           No machine logs found for current filters.
                         </td>
                       </tr>
@@ -4443,6 +4306,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                 >
                                   {group.metrics.downtimeMinutes}m
                                 </button>
+                              </td>
+                              <td className="px-3 py-2 align-middle">
+                                <DtBreakdownPills
+                                  dtBreakdown={group.metrics.breakdownTotals}
+                                  totalShiftMinutes={group.metrics.plannedMinutes}
+                                />
                               </td>
                               <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                                 {group.metrics.availabilityPct}%
@@ -4533,6 +4402,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                   {m.metrics.downtimeMinutes}m
                                 </button>
                               </td>
+                              <td className="px-3 py-2 align-middle">
+                                <DtBreakdownPills
+                                  dtBreakdown={m.metrics.breakdownTotals}
+                                  totalShiftMinutes={m.metrics.plannedMinutes}
+                                />
+                              </td>
                               <td className={`px-3 py-2 text-right ${OEE_METRIC_COLORS.availability.cellClass}`}>
                                 {m.metrics.availabilityPct}%
                               </td>
@@ -4606,6 +4481,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           >
                             {overallMetrics.downtimeMinutes}m
                           </button>
+                        </td>
+                        <td className="px-3 py-2 align-middle">
+                          <DtBreakdownPills
+                            dtBreakdown={overallMetrics.breakdownTotals}
+                            totalShiftMinutes={overallMetrics.plannedMinutes}
+                          />
                         </td>
                         <td className={`px-3 py-2.5 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}>
                           {overallMetrics.availabilityPct}%
