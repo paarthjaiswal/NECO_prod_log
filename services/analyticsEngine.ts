@@ -21,7 +21,7 @@ import {
   QcDefectAttribution,
 } from "@/types";
 import { calculateTotalBreakdown, isShiftRowEmpty, buildCanonicalItemKey } from "@/services/storageService";
-import { buildCanonicalItemLookup, resolveCanonicalItem } from "@/lib/itemKey";
+import { buildCanonicalItemLookup, resolveCanonicalItem, sanitizeDisplayItemCode } from "@/lib/itemKey";
 import { formatDisplayDate } from "@/lib/dateFormat";
 
 export interface EnrichedAnalyticsRow extends MachineShiftRow {
@@ -331,43 +331,81 @@ export interface ShiftRollupItem {
   dailyEntries: ShiftDayLineEntry[];
 }
 
-export interface DailyItemShiftRow {
-  shift: string;                 // e.g. 'Shift A (7AM-3:30PM)'
-  shiftShortLabel: string;       // e.g. 'Shift A', 'Shift B', 'Shift C'
-  qc: ProductQcMetrics;          // from resolveProductQcMetrics on shift_item_production for (date, shift, itemKey)
-  machineOpsActual: number;      // sum of shift_logs.actualOutput for (date, shift, itemKey)
-  machineOpsStd: number;         // sum of shift_logs.stdOutput
-  machineRunsCount: number;      // count of shift_logs rows
-  rework: number;
-  downtimeMinutes: number;
-  planAchievementPct: number;
+export interface PeriodShiftMachineRow {
+  rowKey: string;
+  machineId: string;
+  machineName: string;
+  line: string;
+  operation: string;
+  operatorName: string;
+  isTempMachine: boolean;
+  runNo: number;
+  isSplitRun: boolean;
+  hasMergedDt?: boolean;
+  targetOutput: number;
+  actualOutput: number;
+  goodOutput: number;
+  totalDowntimeMin: number;
+  totalShiftMin: number;
+  dtBreakdown: BreakdownTotals;
   availabilityPct: number;
   productivityPct: number | null;
   qualityPct: number;
   oeePct: number;
-  metrics?: OeeMetrics;
 }
 
-export interface DailyItemBreakdown {
-  itemKey: string;               // buildCanonicalItemKey(itemCode, itemName)
-  itemCode: string;
+export interface PeriodShiftItemRow {
+  canonicalKey: string;
   itemName: string;
-  dayQc: ProductQcMetrics;       // full-day Pre-QC / QC Passed total for this item on this date
-  dayMachineOpsActual: number;
-  dayMachineOpsStd: number;
-  dayRework: number;
-  dayDowntimeMinutes: number;
-  dayOeePct: number;
-  shifts: DailyItemShiftRow[];   // ordered Shift A -> Shift B -> Shift C (plus any other shifts alphabetically)
+  itemCode: string;            // clean human code only, never raw item_..._<ts>
+  lines: string[];             // sorted unique lines where this item ran/produced in this shift
+  // Unified Pre-QC & Post-QC Batch metrics (for this exact Date + Shift + Item)
+  preQcProd: number;           // SUM(shift_item_production.total_production)
+  qcStatus: "completed" | "pending";
+  qcInspectedQty: number;
+  qcPassedQty: number;
+  qcReworkQty: number;
+  qcRejectedQty: number;
+  qcPassPct: number | null;    // (qcPassedQty / qcInspectedQty) * 100 when completed, else null
+  // Unified Machine & OEE metrics (for this exact Date + Shift + Item)
+  machineCount: number;
+  splitRuns: number;
+  targetOutput: number;        // SUM(stdOutput)
+  actualOutput: number;        // SUM(actualOutput) — Machine Ops
+  goodOutput: number;          // SUM(goodOutput) — Post-QC Good Ops
+  totalDowntimeMin: number;
+  totalShiftMin: number;
+  dtBreakdown: BreakdownTotals;
+  availabilityPct: number;
+  productivityPct: number | null;
+  qualityPct: number;
+  oeePct: number;
+  machines: PeriodShiftMachineRow[];
+  isNoItemRow?: boolean;       // true ONLY for full-shift DT / blank-item rows
 }
 
-export interface DailyShiftSummaryTotal {
-  shift: string;
-  shiftShortLabel: string;
-  preQcProduction: number;
-  machineOpsActual: number;
-  productivityPct?: number | null;
+export interface PeriodShiftGroup {
+  shift: string;               // full shift label e.g. 'Shift A (7AM-3:30PM)' or 'Shift A'
+  shiftShortLabel: string;     // 'Shift A', 'Shift B', 'Shift C'
+  incharges: string[];         // shift supervisors recorded for this Date + Shift
+  totalPreQcProd: number;
+  qcPassedQty: number;
+  qcInspectedQty: number;
+  qcReworkQty: number;
+  qcRejectedQty: number;
+  qcStatus: "completed" | "partial" | "pending";
+  qcPassPct: number | null;
+  targetOutput: number;
+  actualOutput: number;
+  goodOutput: number;
+  totalDowntimeMin: number;
+  totalShiftMin: number;
+  dtBreakdown: BreakdownTotals;
+  availabilityPct: number;
+  productivityPct: number | null;
+  qualityPct: number;
   oeePct: number;
+  items: PeriodShiftItemRow[];
 }
 
 export interface PeriodRollupItem {
@@ -381,8 +419,7 @@ export interface PeriodRollupItem {
   preQcProduction: number;
   finishedProduction: number;
   qcMetrics: ProductQcMetrics;
-  itemShiftBreakdown: DailyItemBreakdown[];
-  shiftTotals: DailyShiftSummaryTotal[];
+  shifts: PeriodShiftGroup[];
 }
 
 export interface BreakdownCategoryTotals {
@@ -1941,7 +1978,8 @@ export function groupByPeriod(
   granularity: "day" | "week",
   shiftItemTotals?: ShiftItemProductionRow[],
   masterItems?: ItemMaster[],
-  qcInspections?: QcBatchInspection[]
+  qcInspections?: QcBatchInspection[],
+  incharges?: ShiftLineInchargeRecord[]
 ): PeriodRollupItem[] {
   const periodMap = new Map<string, { label: string; rows: EnrichedAnalyticsRow[] }>();
 
@@ -1987,11 +2025,11 @@ export function groupByPeriod(
     }
   }
 
-  // Pre-index canonical item keys when granularity === 'day' so shift_logs & shift_item_production unify cleanly
-  const resolveLogItemMeta =
+  // Build canonical item lookup ONCE so shift_logs, shift_item_production, and qc_batch_inspections merge cleanly
+  const canonicalLookup =
     granularity === "day"
-      ? buildCanonicalItemResolver(masterItems, shiftItemTotals)
-      : () => null;
+      ? buildCanonicalItemLookup(masterItems, shiftItemTotals)
+      : null;
 
   const result: PeriodRollupItem[] = [];
 
@@ -2039,6 +2077,7 @@ export function groupByPeriod(
     const periodHasLogged = matchingProdRows.length > 0;
     const matchingPeriodInspections = (qcInspections || []).filter((i) => {
       if (!i.logDate) return false;
+      if ((i.status || "").trim().toLowerCase() !== "completed") return false;
       if (granularity === "day") return i.logDate === periodKey;
       return getIsoWeekInfo(i.logDate).weekKey === periodKey;
     });
@@ -2048,166 +2087,337 @@ export function groupByPeriod(
       matchingPeriodInspections
     );
 
-    // Compute Daily Shift-Wise x Item Breakdown only when granularity === 'day'
-    let itemShiftBreakdown: DailyItemBreakdown[] = [];
-    let shiftTotals: DailyShiftSummaryTotal[] = [];
+    // Unified Day -> Shift -> Item -> Machines hierarchy (for granularity === "day")
+    const shifts: PeriodShiftGroup[] = [];
 
-    if (granularity === "day") {
-      const dayItemBuckets = new Map<
-        string,
-        {
-          itemKey: string;
-          itemCode: string;
-          itemName: string;
-          logRows: EnrichedAnalyticsRow[];
-          prodRows: ShiftItemProductionRow[];
-        }
-      >();
+    if (granularity === "day" && canonicalLookup) {
+      const NO_ITEM_KEY = "__NO_ITEM__";
 
-      for (const p of matchingProdRows) {
-        const pCode = (p.itemCode || "").trim();
-        const pName = (p.itemName || "").trim();
-        const pKey = (p.itemKey || buildCanonicalItemKey(pCode, pName)).trim().toLowerCase();
-        if (!pKey) continue;
-
-        let bucket = dayItemBuckets.get(pKey);
-        if (!bucket) {
-          bucket = {
-            itemKey: pKey,
-            itemCode: pCode,
-            itemName: pName || pCode || pKey,
-            logRows: [],
-            prodRows: [],
-          };
-          dayItemBuckets.set(pKey, bucket);
-        } else {
-          if (!bucket.itemCode && pCode) bucket.itemCode = pCode;
-          if ((!bucket.itemName || bucket.itemName === bucket.itemCode) && pName) bucket.itemName = pName;
-        }
-        bucket.prodRows.push(p);
+      interface ShiftItemAcc {
+        canonicalKey: string;
+        itemName: string;
+        itemCode: string;
+        isNoItemRow: boolean;
+        linesSet: Set<string>;
+        preQcProd: number;
+        qcInspectedQty: number;
+        qcPassedQty: number;
+        qcReworkQty: number;
+        qcRejectedQty: number;
+        logRows: EnrichedAnalyticsRow[];
       }
 
+      interface ShiftAcc {
+        shiftCode: string;
+        shiftLabel: string;
+        inchargesSet: Set<string>;
+        linesSet: Set<string>;
+        logRows: EnrichedAnalyticsRow[];
+        totalPreQcProd: number;
+        items: Map<string, ShiftItemAcc>;
+      }
+
+      const shiftAccMap = new Map<string, ShiftAcc>();
+
+      const getOrCreateShiftAcc = (rawShift?: string | null): ShiftAcc => {
+        const displayShift = (rawShift || "").trim() || "Unknown Shift";
+        const code = extractAnalyticsShiftCode(displayShift) || displayShift.toLowerCase();
+        let acc = shiftAccMap.get(code);
+        if (!acc) {
+          acc = {
+            shiftCode: code,
+            shiftLabel: displayShift,
+            inchargesSet: new Set<string>(),
+            linesSet: new Set<string>(),
+            logRows: [],
+            totalPreQcProd: 0,
+            items: new Map<string, ShiftItemAcc>(),
+          };
+          shiftAccMap.set(code, acc);
+        } else if (displayShift.length > acc.shiftLabel.length) {
+          acc.shiftLabel = displayShift;
+        }
+        return acc;
+      };
+
+      const getOrCreateItemAcc = (
+        shiftAcc: ShiftAcc,
+        canonicalKey: string,
+        itemName: string,
+        itemCode: string,
+        isNoItemRow: boolean
+      ): ShiftItemAcc => {
+        let itemAcc = shiftAcc.items.get(canonicalKey);
+        if (!itemAcc) {
+          itemAcc = {
+            canonicalKey,
+            itemName,
+            itemCode,
+            isNoItemRow,
+            linesSet: new Set<string>(),
+            preQcProd: 0,
+            qcInspectedQty: 0,
+            qcPassedQty: 0,
+            qcReworkQty: 0,
+            qcRejectedQty: 0,
+            logRows: [],
+          };
+          shiftAcc.items.set(canonicalKey, itemAcc);
+        } else {
+          if (!itemAcc.itemCode && itemCode) itemAcc.itemCode = itemCode;
+          if ((!itemAcc.itemName || itemAcc.itemName === itemAcc.canonicalKey) && itemName) {
+            itemAcc.itemName = itemName;
+          }
+        }
+        return itemAcc;
+      };
+
+      // Source A: shift_logs
       for (const r of rows) {
-        const meta = resolveLogItemMeta(r);
-        if (!meta) continue;
-        let bucket = dayItemBuckets.get(meta.key);
-        if (!bucket) {
-          bucket = {
-            itemKey: meta.key,
-            itemCode: meta.code,
-            itemName: meta.name,
-            logRows: [],
-            prodRows: [],
-          };
-          dayItemBuckets.set(meta.key, bucket);
-        } else {
-          if (!bucket.itemCode && meta.code) bucket.itemCode = meta.code;
-          if (!bucket.itemName && meta.name) bucket.itemName = meta.name;
+        const shiftAcc = getOrCreateShiftAcc(r.shift);
+        shiftAcc.logRows.push(r);
+        if (r.line) shiftAcc.linesSet.add(r.line.trim());
+        if (r.inchargeName && r.inchargeName.trim()) {
+          shiftAcc.inchargesSet.add(r.inchargeName.trim());
         }
-        bucket.logRows.push(r);
+
+        const resolved = resolveCanonicalItem(
+          { itemId: r.itemId, itemName: r.itemName },
+          canonicalLookup
+        );
+        const isNoItem = !resolved;
+        const itemAcc = getOrCreateItemAcc(
+          shiftAcc,
+          resolved ? resolved.canonicalKey : NO_ITEM_KEY,
+          resolved ? resolved.displayName : "No Item / Full Downtime",
+          resolved ? resolved.displayCode : "",
+          isNoItem
+        );
+        if (r.line) itemAcc.linesSet.add(r.line.trim());
+        itemAcc.logRows.push(r);
       }
 
-      itemShiftBreakdown = Array.from(dayItemBuckets.values()).map((bucket) => {
-        const shiftsSet = new Set<string>();
-        for (const r of bucket.logRows) {
-          if (r.shift) shiftsSet.add(r.shift);
+      // Source B: shift_item_production
+      for (const p of matchingProdRows) {
+        const shiftAcc = getOrCreateShiftAcc(p.shift);
+        const qty = Math.max(0, Number(p.totalProduction) || 0);
+        shiftAcc.totalPreQcProd += qty;
+        if (p.line) shiftAcc.linesSet.add(p.line.trim());
+
+        const resolved = resolveCanonicalItem(
+          {
+            itemId: p.itemId,
+            itemKey: p.itemKey,
+            itemCode: p.itemCode,
+            itemName: p.itemName,
+          },
+          canonicalLookup
+        );
+        const canonicalKey =
+          resolved?.canonicalKey ||
+          (p.itemKey || p.itemName || p.itemCode || "").trim().toUpperCase();
+        if (!canonicalKey) continue;
+
+        const itemAcc = getOrCreateItemAcc(
+          shiftAcc,
+          canonicalKey,
+          resolved?.displayName || (p.itemName || p.itemCode || canonicalKey).trim(),
+          resolved?.displayCode || sanitizeDisplayItemCode(p.itemCode, p.itemId),
+          false
+        );
+        if (p.line) itemAcc.linesSet.add(p.line.trim());
+        itemAcc.preQcProd += qty;
+      }
+
+      // Source C: completed qc_batch_inspections
+      for (const q of matchingPeriodInspections) {
+        if ((Number(q.inspectedQty) || 0) <= 0) continue;
+        const shiftAcc = getOrCreateShiftAcc(q.shift);
+        if (q.line) shiftAcc.linesSet.add(q.line.trim());
+
+        const resolved = resolveCanonicalItem(
+          {
+            itemId: q.itemId,
+            itemKey: q.itemKey,
+            itemCode: q.itemCode,
+            itemName: q.itemName,
+          },
+          canonicalLookup
+        );
+        const canonicalKey =
+          resolved?.canonicalKey ||
+          (q.itemKey || q.itemName || q.itemCode || "").trim().toUpperCase();
+        if (!canonicalKey) continue;
+
+        const itemAcc = getOrCreateItemAcc(
+          shiftAcc,
+          canonicalKey,
+          resolved?.displayName || (q.itemName || q.itemCode || canonicalKey).trim(),
+          resolved?.displayCode || sanitizeDisplayItemCode(q.itemCode, q.itemId),
+          false
+        );
+        if (q.line) itemAcc.linesSet.add(q.line.trim());
+        itemAcc.qcInspectedQty += Math.max(0, Number(q.inspectedQty) || 0);
+        itemAcc.qcPassedQty += Math.max(0, Number(q.passedQty) || 0);
+        itemAcc.qcReworkQty += Math.max(0, Number(q.reworkQty) || 0);
+        itemAcc.qcRejectedQty += Math.max(0, Number(q.scrapQty) || 0);
+      }
+
+      // Attach any recorded shift_line_incharges for this date + shift
+      if (incharges && incharges.length > 0) {
+        for (const rec of incharges) {
+          if (rec.logDate !== periodKey) continue;
+          const name = (rec.inchargeName || "").trim();
+          if (!name) continue;
+          const recShiftCode = extractAnalyticsShiftCode(rec.shift);
+          const shiftAcc = shiftAccMap.get(recShiftCode);
+          if (!shiftAcc) continue;
+          const recLine = (rec.line || "").trim();
+          if (shiftAcc.linesSet.size === 0 || !recLine || shiftAcc.linesSet.has(recLine)) {
+            shiftAcc.inchargesSet.add(name);
+          }
         }
-        for (const p of bucket.prodRows) {
-          if (p.shift) shiftsSet.add(p.shift);
-        }
+      }
 
-        const orderedShifts = Array.from(shiftsSet).sort(compareShiftsCanonically);
+      const orderedShiftAccs = Array.from(shiftAccMap.values()).sort((a, b) =>
+        compareShiftsCanonically(a.shiftLabel, b.shiftLabel)
+      );
 
-        const shiftRows: DailyItemShiftRow[] = orderedShifts.map((shift) => {
-          const sProd = bucket.prodRows.filter((p) => p.shift === shift);
-          const sPreQc = sProd.reduce((sum, p) => sum + (Number(p.totalProduction) || 0), 0);
-          const itemShiftInspections = matchingPeriodInspections.filter(
-            (i) =>
-              extractAnalyticsShiftCode(i.shift) === extractAnalyticsShiftCode(shift) &&
-              ((i.itemKey || buildCanonicalItemKey(i.itemCode, i.itemName)).trim().toLowerCase() === bucket.itemKey ||
-                (bucket.itemName && i.itemName.trim().toLowerCase() === bucket.itemName.trim().toLowerCase()))
-          );
-          const qc = resolveProductQcMetrics(sPreQc, sProd.length > 0, itemShiftInspections);
+      for (const shiftAcc of orderedShiftAccs) {
+        const shiftMetrics = calculateOeeMetrics(shiftAcc.logRows);
 
-          const sLogs = bucket.logRows.filter((r) => r.shift === shift);
-          const sMetrics = calculateOeeMetrics(sLogs);
+        const shiftItems: PeriodShiftItemRow[] = Array.from(shiftAcc.items.values()).map(
+          (itemAcc) => {
+            const itemMetrics = calculateOeeMetrics(itemAcc.logRows);
+            const hasCompletedQc = itemAcc.qcInspectedQty > 0;
+            const qcPassPct = hasCompletedQc
+              ? round2((itemAcc.qcPassedQty / itemAcc.qcInspectedQty) * 100)
+              : null;
 
-          return {
-            shift,
-            shiftShortLabel: getShiftShortLabel(shift),
-            qc,
-            machineOpsActual: sMetrics.totalActual,
-            machineOpsStd: sMetrics.totalStd,
-            machineRunsCount: sMetrics.rowCount,
-            rework: sMetrics.totalRework,
-            downtimeMinutes: sMetrics.downtimeMinutes,
-            planAchievementPct: sMetrics.planAchievementPct,
-            availabilityPct: sMetrics.availabilityPct,
-            productivityPct: sMetrics.productivityPctDisplay,
-            qualityPct: sMetrics.qualityPct,
-            oeePct: sMetrics.oeePct,
-            metrics: sMetrics,
-          };
+            const uniqueMachines = new Set<string>();
+            let splitRuns = 0;
+
+            const machines: PeriodShiftMachineRow[] = itemAcc.logRows.map((r, rIdx) => {
+              const mId = (r.machineId || r.machineName || `machine_${rIdx}`).trim();
+              uniqueMachines.add(mId);
+              if (r.isSplitRun) splitRuns++;
+              const rowMetrics = calculateOeeMetrics([r]);
+              return {
+                rowKey: r.id || `${mId}_${r.runNo || 1}_${rIdx}`,
+                machineId: r.machineId || "",
+                machineName: r.machineName || mId,
+                line: r.line || "",
+                operation: (r.operation || "").trim() || "—",
+                operatorName: (r.operatorName || "").trim() || "—",
+                isTempMachine: Boolean(r.isTempMachine),
+                runNo: Number(r.runNo) || 1,
+                isSplitRun: Boolean(r.isSplitRun),
+                hasMergedDt: Boolean(r.isMergedDt),
+                targetOutput: rowMetrics.totalStd,
+                actualOutput: rowMetrics.totalActual,
+                goodOutput: rowMetrics.goodOutput,
+                totalDowntimeMin: rowMetrics.downtimeMinutes,
+                totalShiftMin: rowMetrics.plannedMinutes,
+                dtBreakdown: rowMetrics.breakdownTotals,
+                availabilityPct: rowMetrics.availabilityPct,
+                productivityPct: rowMetrics.productivityPctDisplay,
+                qualityPct: rowMetrics.qualityPct,
+                oeePct: rowMetrics.oeePct,
+              };
+            });
+
+            machines.sort((a, b) => {
+              const lCmp = a.line.localeCompare(b.line);
+              if (lCmp !== 0) return lCmp;
+              const mCmp = a.machineName.localeCompare(b.machineName);
+              if (mCmp !== 0) return mCmp;
+              return a.runNo - b.runNo;
+            });
+
+            return {
+              canonicalKey: itemAcc.canonicalKey,
+              itemName: itemAcc.itemName,
+              itemCode: itemAcc.itemCode,
+              lines: Array.from(itemAcc.linesSet).sort((a, b) => a.localeCompare(b)),
+              preQcProd: itemAcc.preQcProd,
+              qcStatus: hasCompletedQc ? "completed" : "pending",
+              qcInspectedQty: itemAcc.qcInspectedQty,
+              qcPassedQty: itemAcc.qcPassedQty,
+              qcReworkQty: itemAcc.qcReworkQty,
+              qcRejectedQty: itemAcc.qcRejectedQty,
+              qcPassPct,
+              machineCount: uniqueMachines.size,
+              splitRuns,
+              targetOutput: itemMetrics.totalStd,
+              actualOutput: itemMetrics.totalActual,
+              goodOutput: itemMetrics.goodOutput,
+              totalDowntimeMin: itemMetrics.downtimeMinutes,
+              totalShiftMin: itemMetrics.plannedMinutes,
+              dtBreakdown: itemMetrics.breakdownTotals,
+              availabilityPct: itemMetrics.availabilityPct,
+              productivityPct: itemMetrics.productivityPctDisplay,
+              qualityPct: itemMetrics.qualityPct,
+              oeePct: itemMetrics.oeePct,
+              machines,
+              isNoItemRow: itemAcc.isNoItemRow,
+            };
+          }
+        );
+
+        // Sort: regular items first (Pre-QC DESC, Machine Ops DESC, DT DESC, Name ASC), No Item / Full Downtime always bottom
+        shiftItems.sort((a, b) => {
+          const aNo = a.isNoItemRow ? 1 : 0;
+          const bNo = b.isNoItemRow ? 1 : 0;
+          if (aNo !== bNo) return aNo - bNo;
+          if (b.preQcProd !== a.preQcProd) return b.preQcProd - a.preQcProd;
+          if (b.actualOutput !== a.actualOutput) return b.actualOutput - a.actualOutput;
+          if (b.totalDowntimeMin !== a.totalDowntimeMin) {
+            return b.totalDowntimeMin - a.totalDowntimeMin;
+          }
+          return a.itemName.localeCompare(b.itemName);
         });
 
-        const dayPreQc = bucket.prodRows.reduce((sum, p) => sum + (Number(p.totalProduction) || 0), 0);
-        const dayItemInspections = matchingPeriodInspections.filter(
-          (i) =>
-            (i.itemKey || buildCanonicalItemKey(i.itemCode, i.itemName)).trim().toLowerCase() === bucket.itemKey ||
-            (bucket.itemName && i.itemName.trim().toLowerCase() === bucket.itemName.trim().toLowerCase())
-        );
-        const dayQc = resolveProductQcMetrics(dayPreQc, bucket.prodRows.length > 0, dayItemInspections);
-        const dayMetrics = calculateOeeMetrics(bucket.logRows);
+        const shiftQcInspected = shiftItems.reduce((s, it) => s + it.qcInspectedQty, 0);
+        const shiftQcPassed = shiftItems.reduce((s, it) => s + it.qcPassedQty, 0);
+        const shiftQcRework = shiftItems.reduce((s, it) => s + it.qcReworkQty, 0);
+        const shiftQcRejected = shiftItems.reduce((s, it) => s + it.qcRejectedQty, 0);
+        const shiftQcPassPct =
+          shiftQcInspected > 0
+            ? round2((shiftQcPassed / shiftQcInspected) * 100)
+            : null;
+        const prodItems = shiftItems.filter((it) => !it.isNoItemRow && it.preQcProd > 0);
+        const completedProdItems = prodItems.filter((it) => it.qcStatus === "completed");
+        const shiftQcStatus: "completed" | "partial" | "pending" =
+          shiftQcInspected === 0
+            ? "pending"
+            : prodItems.length > 0 && completedProdItems.length < prodItems.length
+            ? "partial"
+            : "completed";
 
-        return {
-          itemKey: bucket.itemKey,
-          itemCode: bucket.itemCode,
-          itemName: bucket.itemName,
-          dayQc,
-          dayMachineOpsActual: dayMetrics.totalActual,
-          dayMachineOpsStd: dayMetrics.totalStd,
-          dayRework: dayMetrics.totalRework,
-          dayDowntimeMinutes: dayMetrics.downtimeMinutes,
-          dayOeePct: dayMetrics.oeePct,
-          shifts: shiftRows,
-        };
-      });
-
-      // Sort: dayQc.preQcProduction DESC, then dayMachineOpsActual DESC, then itemName ASC
-      itemShiftBreakdown.sort((a, b) => {
-        if (b.dayQc.preQcProduction !== a.dayQc.preQcProduction) {
-          return b.dayQc.preQcProduction - a.dayQc.preQcProduction;
-        }
-        if (b.dayMachineOpsActual !== a.dayMachineOpsActual) {
-          return b.dayMachineOpsActual - a.dayMachineOpsActual;
-        }
-        return a.itemName.localeCompare(b.itemName);
-      });
-
-      // Compact shift summary totals across the whole date
-      const dayShiftsSet = new Set<string>();
-      for (const r of rows) {
-        if (r.shift) dayShiftsSet.add(r.shift);
+        shifts.push({
+          shift: shiftAcc.shiftLabel,
+          shiftShortLabel: getShiftShortLabel(shiftAcc.shiftLabel),
+          incharges: Array.from(shiftAcc.inchargesSet).sort((a, b) => a.localeCompare(b)),
+          totalPreQcProd: shiftAcc.totalPreQcProd,
+          qcPassedQty: shiftQcPassed,
+          qcInspectedQty: shiftQcInspected,
+          qcReworkQty: shiftQcRework,
+          qcRejectedQty: shiftQcRejected,
+          qcStatus: shiftQcStatus,
+          qcPassPct: shiftQcPassPct,
+          targetOutput: shiftMetrics.totalStd,
+          actualOutput: shiftMetrics.totalActual,
+          goodOutput: shiftMetrics.goodOutput,
+          totalDowntimeMin: shiftMetrics.downtimeMinutes,
+          totalShiftMin: shiftMetrics.plannedMinutes,
+          dtBreakdown: shiftMetrics.breakdownTotals,
+          availabilityPct: shiftMetrics.availabilityPct,
+          productivityPct: shiftMetrics.productivityPctDisplay,
+          qualityPct: shiftMetrics.qualityPct,
+          oeePct: shiftMetrics.oeePct,
+          items: shiftItems,
+        });
       }
-      for (const p of matchingProdRows) {
-        if (p.shift) dayShiftsSet.add(p.shift);
-      }
-      const orderedDayShifts = Array.from(dayShiftsSet).sort(compareShiftsCanonically);
-
-      shiftTotals = orderedDayShifts.map((shift) => {
-        const preQcProduction = matchingProdRows
-          .filter((p) => p.shift === shift)
-          .reduce((sum, p) => sum + (Number(p.totalProduction) || 0), 0);
-        const sMetrics = calculateOeeMetrics(rows.filter((r) => r.shift === shift));
-        return {
-          shift,
-          shiftShortLabel: getShiftShortLabel(shift),
-          preQcProduction,
-          machineOpsActual: sMetrics.totalActual,
-          productivityPct: sMetrics.productivityPctDisplay,
-          oeePct: sMetrics.oeePct,
-        };
-      });
     }
 
     result.push({
@@ -2221,8 +2431,7 @@ export function groupByPeriod(
       preQcProduction: periodPreQc,
       finishedProduction: periodPreQc,
       qcMetrics,
-      itemShiftBreakdown,
-      shiftTotals,
+      shifts,
     });
   }
 

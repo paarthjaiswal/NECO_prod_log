@@ -2794,23 +2794,40 @@ function appendDailyShiftItemSheet(params: {
   filteredRows: EnrichedAnalyticsRow[];
   shiftItemTotals?: ShiftItemProductionRow[];
   masterData?: MasterDataState;
+  qcInspections?: QcBatchInspection[];
   metadataList: { label: string; value: string | number }[];
   overallMetrics: OeeMetrics;
 }): void {
   const XLSX = getLoadedXlsx();
-  const { wb, usedNames, filteredRows, shiftItemTotals, masterData, metadataList, overallMetrics } = params;
-  const dailyPeriods = groupByPeriod(filteredRows, "day", shiftItemTotals, masterData?.items);
+  const {
+    wb,
+    usedNames,
+    filteredRows,
+    shiftItemTotals,
+    masterData,
+    qcInspections,
+    metadataList,
+    overallMetrics,
+  } = params;
+  const dailyPeriods = groupByPeriod(
+    filteredRows,
+    "day",
+    shiftItemTotals,
+    masterData?.items,
+    qcInspections
+  );
 
   const dsiHeaders = [
     "Date",
-    "Item",
     "Shift",
-    "Total Prod (Pre-QC)",
-    "QC Passed (100%)",
-    "Machine Ops Actual",
-    "Machine Ops Std",
-    "Plan %",
-    "Total BD (m)",
+    "Item",
+    "Item Code",
+    "Pre-QC Prod",
+    "QC Pass",
+    "Machine Ops",
+    "Target (Std)",
+    "Downtime (m)",
+    "DT Breakdown",
     "Avail %",
     "Prod %",
     "Qual %",
@@ -2820,60 +2837,71 @@ function appendDailyShiftItemSheet(params: {
   const dsiRows: (string | number)[][] = [];
   let totalPreQc = 0;
   let totalQcPassed = 0;
+  let totalQcInspected = 0;
   let totalOpsActual = 0;
   let totalOpsStd = 0;
   let totalBd = 0;
 
-  // Date DESC -> Item ASC -> Shift A -> B -> C
+  // Date DESC -> Canonical Shift -> Item
   for (const day of dailyPeriods) {
-    const sortedItems = [...day.itemShiftBreakdown].sort((a, b) =>
-      a.itemName.localeCompare(b.itemName)
-    );
-    for (const item of sortedItems) {
-      const itemDisplay =
-        item.itemCode && item.itemCode.trim().toLowerCase() !== item.itemName.trim().toLowerCase()
-          ? `${item.itemName} (${item.itemCode})`
-          : item.itemName;
+    for (const sg of day.shifts) {
+      for (const item of sg.items) {
+        totalPreQc += item.preQcProd;
+        totalQcPassed += item.qcPassedQty;
+        totalQcInspected += item.qcInspectedQty;
+        totalOpsActual += item.actualOutput;
+        totalOpsStd += item.targetOutput;
+        totalBd += item.totalDowntimeMin;
 
-      for (const s of item.shifts) {
-        totalPreQc += s.qc.preQcProduction;
-        totalQcPassed += s.qc.qcPassed;
-        totalOpsActual += s.machineOpsActual;
-        totalOpsStd += s.machineOpsStd;
-        totalBd += s.downtimeMinutes;
+        const hasMachines = item.machines.length > 0;
+        const qcPassCell = item.isNoItemRow
+          ? "—"
+          : item.qcStatus === "completed"
+          ? `${item.qcPassedQty}/${item.qcInspectedQty} (${item.qcPassPct}%)`
+          : "Pending";
 
         dsiRows.push([
           day.periodLabel,
-          itemDisplay,
-          s.shiftShortLabel,
-          s.qc.preQcProduction,
-          s.qc.qcPassed,
-          s.machineOpsActual,
-          s.machineOpsStd,
-          s.machineRunsCount > 0 ? `${s.planAchievementPct}%` : "—",
-          round2(s.downtimeMinutes),
-          s.machineRunsCount > 0 ? `${s.availabilityPct}%` : "—",
-          s.machineRunsCount > 0 ? formatProdExcel(s.productivityPct) : "—",
-          s.machineRunsCount > 0 ? `${s.qualityPct}%` : "—",
-          s.machineRunsCount > 0 ? `${s.oeePct}%` : "—",
+          sg.shiftShortLabel,
+          item.itemName,
+          item.itemCode || "—",
+          item.isNoItemRow ? "—" : item.preQcProd,
+          qcPassCell,
+          hasMachines ? item.actualOutput : "—",
+          hasMachines ? item.targetOutput : "—",
+          hasMachines ? round2(item.totalDowntimeMin) : "—",
+          hasMachines
+            ? formatDtPillsSummaryText(
+                buildDtBreakdownPills(item.dtBreakdown, item.totalShiftMin)
+              )
+            : "—",
+          hasMachines ? `${item.availabilityPct}%` : "—",
+          hasMachines ? formatProdExcel(item.productivityPct) : "—",
+          hasMachines ? `${item.qualityPct}%` : "—",
+          hasMachines ? `${item.oeePct}%` : "—",
         ]);
       }
     }
   }
 
-  const overallPlanPct =
-    totalOpsStd > 0 ? round2((totalOpsActual / totalOpsStd) * 100) : overallMetrics.planAchievementPct;
+  const totalQcCell =
+    totalQcInspected > 0
+      ? `${totalQcPassed}/${totalQcInspected} (${round2(
+          (totalQcPassed / totalQcInspected) * 100
+        )}%)`
+      : "Pending";
 
   const dsiTotals: (string | number)[] = [
     "TOTALS / OVERALL",
+    "—",
     `${dsiRows.length} shift-item rows`,
     "—",
     totalPreQc,
-    totalQcPassed,
+    totalQcCell,
     totalOpsActual,
     totalOpsStd,
-    `${overallPlanPct}%`,
     round2(totalBd),
+    formatMetricsDtBreakdownText(overallMetrics),
     `${overallMetrics.availabilityPct}%`,
     formatProdExcel(overallMetrics.productivityPctDisplay),
     `${overallMetrics.qualityPct}%`,
@@ -2883,7 +2911,7 @@ function appendDailyShiftItemSheet(params: {
   const wsDsi = buildStyledWorksheet({
     title: "Daily Shift-Wise × Item Breakdown",
     metadata: metadataList,
-    sectionTitle: "DAILY SHIFT-WISE ITEM PRODUCTION (PRE-QC) & MACHINE OEE",
+    sectionTitle: "UNIFIED DAILY SHIFT-WISE PRODUCTION, POST-QC & MACHINE OEE",
     headers: dsiHeaders,
     rows: dsiRows,
     totalsRow: dsiTotals,
@@ -3404,6 +3432,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     filteredRows,
     shiftItemTotals,
     masterData,
+    qcInspections,
     metadataList,
     overallMetrics,
   });
@@ -4346,6 +4375,7 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       filteredRows,
       shiftItemTotals,
       masterData,
+      qcInspections,
       metadataList,
       overallMetrics,
     });
