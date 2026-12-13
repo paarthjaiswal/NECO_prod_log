@@ -122,6 +122,7 @@ export interface AnalyticsStateContextValue {
   fetchRange: (from: string, to: string) => Promise<void>;
   invalidateCache: () => void;
   selectDayMode: (dateIso?: string) => void;
+  stepAnalyticsDay: (deltaDays: -1 | 1) => void;
   selectLast7Mode: () => void;
   applyCustomRange: (fromIso: string, toIso: string) => void;
   handleDateRangeChange: (from: string, to: string, preset?: string) => void;
@@ -536,6 +537,19 @@ export function AnalyticsStateProvider({
     [todayIso, beginLoadingIfRangeChanged]
   );
 
+  const stepAnalyticsDay = useCallback(
+    (deltaDays: -1 | 1) => {
+      const candidate = activePreset === "day" ? fromDate : toDate;
+      const anchor =
+        candidate && /^\d{4}-\d{2}-\d{2}$/.test(candidate)
+          ? candidate
+          : todayIso;
+      const nextIso = shiftIsoDateLocal(anchor, deltaDays);
+      selectDayMode(nextIso);
+    },
+    [activePreset, fromDate, toDate, todayIso, selectDayMode]
+  );
+
   const selectLast7Mode = useCallback(() => {
     const { from, to } = initialPresets.last7;
     beginLoadingIfRangeChanged(from, to);
@@ -723,6 +737,7 @@ export function AnalyticsStateProvider({
     fetchRange,
     invalidateCache,
     selectDayMode,
+    stepAnalyticsDay,
     selectLast7Mode,
     applyCustomRange,
     handleDateRangeChange,

@@ -71,6 +71,7 @@ import {
   YesterdayLeafMachineRow,
   buildDtBreakdownPills,
   formatDtPillsSummaryText,
+  formatGroupProductionExcelSummary,
 } from "@/lib/yesterdayDt";
 
 function formatMetricsDtBreakdownText(metrics: {
@@ -6143,10 +6144,14 @@ export async function exportYesterdayReportExcel(
         grp.subGroups.length > 0
           ? `${grp.subGroups.reduce((s, sg) => s + sg.machines.length, 0)} Machines`
           : `${grp.machines.length} Machines`;
+      const prodSummaryText =
+        grp.production && grp.production.totalPreQcProd > 0
+          ? ` — Pre-QC: ${formatGroupProductionExcelSummary(grp.production)}`
+          : "";
       writeMetricsRow(
         [
           grp.groupType === "line" ? grp.label : grp.groupType.toUpperCase(),
-          `${grp.label}${grp.subLabel ? ` [${grp.subLabel}]` : ""} (${countText})`,
+          `${grp.label}${grp.subLabel ? ` [${grp.subLabel}]` : ""} (${countText})${prodSummaryText}`,
           grp.runsCount,
           Math.round(grp.metrics.totalStd),
           grp.metrics.totalActual,
@@ -6166,10 +6171,14 @@ export async function exportYesterdayReportExcel(
 
     if (grp.subGroups.length > 0) {
       for (const sub of grp.subGroups) {
+        const subProdText =
+          sub.production && sub.production.totalPreQcProd > 0
+            ? ` — Pre-QC: ${formatGroupProductionExcelSummary(sub.production)}`
+            : "";
         writeMetricsRow(
           [
             sub.groupType === "line" ? sub.label : sub.groupType.toUpperCase(),
-            `  ↳ ${sub.label}${sub.subLabel ? ` [${sub.subLabel}]` : ""} (${sub.machines.length} Machines)`,
+            `  ↳ ${sub.label}${sub.subLabel ? ` [${sub.subLabel}]` : ""} (${sub.machines.length} Machines)${subProdText}`,
             sub.runsCount,
             Math.round(sub.metrics.totalStd),
             sub.metrics.totalActual,

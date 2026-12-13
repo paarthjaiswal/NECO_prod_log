@@ -40,6 +40,8 @@ import {
   buildYesterdayTree,
   createItemMetaResolver,
   getYesterdayGroupByButtonLabel,
+  NO_ITEM_GROUP_KEY,
+  YesterdayGroupProductionSummary,
   YesterdayLeafMachineRow,
   YesterdaySecondaryGroup,
   YesterdaySortKey,
@@ -217,6 +219,9 @@ export const YesterdayReportView: React.FC = () => {
     for (const r of enrichedRows) {
       if (r.line?.trim()) set.add(r.line.trim());
     }
+    for (const p of itemProduction) {
+      if (p.line?.trim()) set.add(p.line.trim());
+    }
     return Array.from(set).sort((a, b) => {
       const mA = /(\d+)/.exec(a);
       const mB = /(\d+)/.exec(b);
@@ -226,7 +231,7 @@ export const YesterdayReportView: React.FC = () => {
       }
       return a.localeCompare(b);
     });
-  }, [enrichedRows]);
+  }, [enrichedRows, itemProduction]);
 
   const filteredRows = useMemo(() => {
     if (selectedLineFilter === "ALL") return enrichedRows;
@@ -235,27 +240,57 @@ export const YesterdayReportView: React.FC = () => {
     );
   }, [enrichedRows, selectedLineFilter]);
 
+  const filteredItemProduction = useMemo(() => {
+    if (selectedLineFilter === "ALL") return itemProduction;
+    return itemProduction.filter(
+      (p) => (p.line || "").trim() === selectedLineFilter
+    );
+  }, [itemProduction, selectedLineFilter]);
+
+  const filteredQcInspections = useMemo(() => {
+    const completed = qcInspections.filter(
+      (q) => (q.status || "").trim().toLowerCase() === "completed"
+    );
+    if (selectedLineFilter === "ALL") return completed;
+    return completed.filter(
+      (q) => (q.line || "").trim() === selectedLineFilter
+    );
+  }, [qcInspections, selectedLineFilter]);
+
   const overallMetrics = useMemo(
     () => calculateOeeMetrics(filteredRows),
     [filteredRows]
   );
 
   const resolveItem = useMemo(
-    () => createItemMetaResolver(masterData?.items, itemProduction),
-    [masterData?.items, itemProduction]
+    () => createItemMetaResolver(masterData?.items, filteredItemProduction),
+    [masterData?.items, filteredItemProduction]
   );
 
   const treeGroups = useMemo(
     () =>
       buildYesterdayTree({
         enrichedRows: filteredRows,
+        itemProduction: filteredItemProduction,
+        qcInspections: filteredQcInspections,
+        masterItems: masterData?.items,
         groupByShift,
         groupBySecondary,
         resolveItem,
         sortKey,
         sortOrder,
       }),
-    [filteredRows, groupByShift, groupBySecondary, resolveItem, sortKey, sortOrder]
+    [
+      filteredRows,
+      filteredItemProduction,
+      filteredQcInspections,
+      masterData?.items,
+      groupByShift,
+      groupBySecondary,
+      resolveItem,
+      sortKey,
+      sortOrder,
+    ]
   );
 
   const groupByButtonLabel = useMemo(
@@ -376,6 +411,104 @@ export const YesterdayReportView: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
+  };
+
+  const renderGroupProductionStrip = (
+    production: YesterdayGroupProductionSummary | undefined,
+    groupType: "shift" | "line" | "item" | "flat",
+    options?: { compact?: boolean }
+  ) => {
+    const compact = Boolean(options?.compact);
+    const totalQty = production?.totalPreQcProd ?? 0;
+
+    const fullLabel =
+      groupType === "line"
+        ? "Line Production (Pre-QC)"
+        : groupType === "shift"
+        ? "Shift Production (Pre-QC)"
+        : groupType === "item"
+        ? "Item Prod (Pre-QC)"
+        : "Total Production (Pre-QC)";
+
+    const shortLabel =
+      groupType === "line"
+        ? "Line Prod (Pre-QC)"
+        : groupType === "shift"
+        ? "Shift Prod (Pre-QC)"
+        : groupType === "item"
+        ? "Prod (Pre-QC)"
+        : "Total Prod (Pre-QC)";
+
+    if (!production || totalQty <= 0) {
+      return (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200/70 border border-slate-300/80 text-[10px] font-semibold text-slate-600">
+            <span>{compact ? shortLabel : fullLabel}:</span>
+            <strong className="font-mono">0 pcs</strong>
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex items-center gap-1.5 flex-wrap">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900 whitespace-nowrap">
+          <span>{compact ? shortLabel : fullLabel}:</span>
+          <span className="font-mono font-extrabold">
+            {totalQty.toLocaleString()} pcs
+          </span>
+        </span>
+
+        {groupType !== "item" &&
+          production.items.map((it) => {
+            const shiftSplitText =
+              it.shiftBreakdown.length > 0
+                ? ` (${it.shiftBreakdown
+                    .map((sb) => `${sb.shift}: ${sb.qty.toLocaleString()}`)
+                    .join(", ")})`
+                : "";
+            const qcText =
+              it.qcStatus === "completed"
+                ? ` · QC Pass: ${it.qcPassed}/${it.qcInspected} (${it.qcPassPct}%)`
+                : " · QC: Pending";
+            const tooltip = `${it.itemName}${
+              it.itemCode ? ` (${it.itemCode})` : ""
+            }: ${it.qty.toLocaleString()} pcs${shiftSplitText}${qcText}`;
+
+            return (
+              <span
+                key={it.canonicalKey}
+                title={tooltip}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-[10px] font-semibold text-slate-800 shadow-2xs"
+              >
+                <span className="truncate max-w-[160px] sm:max-w-[220px]">
+                  {it.itemName}
+                </span>
+                {it.itemCode &&
+                  it.itemCode.trim().toLowerCase() !==
+                    it.itemName.trim().toLowerCase() && (
+                    <span className="text-[9px] font-mono text-slate-500">
+                      ({it.itemCode})
+                    </span>
+                  )}
+                <span className="font-mono font-bold text-emerald-700">
+                  : {it.qty.toLocaleString()}
+                </span>
+              </span>
+            );
+          })}
+
+        {production.qcInspectedTotal > 0 && (
+          <span
+            title={`Completed QC — Passed: ${production.qcPassedTotal} · Rework: ${production.qcReworkTotal} · Rejected: ${production.qcRejectedTotal}`}
+            className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap ${OEE_METRIC_COLORS.quality.badgeClass}`}
+          >
+            QC Pass: {production.qcPassedTotal}/{production.qcInspectedTotal} (
+            {production.qcPassPct}%)
+          </span>
+        )}
+      </div>
+    );
   };
 
   const renderDesktopMachineBlock = (m: YesterdayLeafMachineRow) => {
@@ -1084,7 +1217,7 @@ export const YesterdayReportView: React.FC = () => {
         <div className="bg-rose-50 border border-rose-200 rounded-xl p-6 text-center text-xs text-rose-800 font-semibold">
           {loadError}
         </div>
-      ) : hasLoaded && uniqueMachinesCount === 0 ? (
+      ) : hasLoaded && treeGroups.length === 0 ? (
         <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
           {lastWorkingDate
             ? `No machine logs found on ${formatDisplayDate(lastWorkingDate)}${
@@ -1100,39 +1233,57 @@ export const YesterdayReportView: React.FC = () => {
           <div className="md:hidden p-3 space-y-3">
             {treeGroups.map((grp) => (
               <div key={`mob_grp_${grp.groupKey}`} className="space-y-2.5">
-                {grp.groupType !== "flat" && (
-                  <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-slate-900 truncate flex items-center gap-1.5">
-                        <span>{grp.label}</span>
-                        {grp.subLabel && (
-                          <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-mono">
-                            {grp.subLabel}
-                          </span>
-                        )}
+                {grp.groupType !== "flat" ? (
+                  <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-300 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-900 truncate flex items-center gap-1.5">
+                          <span>{grp.label}</span>
+                          {grp.subLabel && (
+                            <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-mono">
+                              {grp.subLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-600">
+                          {grp.subGroups.length > 0
+                            ? `${grp.subGroups.length} ${
+                                grp.subGroups[0].groupType === "line"
+                                  ? "Lines"
+                                  : "Items"
+                              }`
+                            : `${grp.machines.length} ${
+                                grp.machines.length === 1 ? "Machine" : "Machines"
+                              }`}{" "}
+                          · {grp.metrics.totalActual.toLocaleString()} pcs ·{" "}
+                          {grp.metrics.downtimeMinutes}m DT
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-600">
-                        {grp.subGroups.length > 0
-                          ? `${grp.subGroups.length} ${
-                              grp.subGroups[0].groupType === "line"
-                                ? "Lines"
-                                : "Items"
-                            }`
-                          : `${grp.machines.length} ${
-                              grp.machines.length === 1 ? "Machine" : "Machines"
-                            }`}{" "}
-                        · {grp.metrics.totalActual.toLocaleString()} pcs ·{" "}
-                        {grp.metrics.downtimeMinutes}m DT
-                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
+                          grp.metrics.oeePct
+                        )}`}
+                      >
+                        {grp.metrics.oeePct}%
+                      </span>
                     </div>
-                    <span
-                      className={`px-2 py-0.5 rounded text-xs font-black border shrink-0 ${getOeeBadgeClass(
-                        grp.metrics.oeePct
-                      )}`}
-                    >
-                      {grp.metrics.oeePct}%
-                    </span>
+                    {grp.groupKey !== `root__item:${NO_ITEM_GROUP_KEY}` && (
+                      <div className="pt-1 border-t border-slate-200/80">
+                        {renderGroupProductionStrip(grp.production, grp.groupType, {
+                          compact: true,
+                        })}
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  grp.production &&
+                  grp.production.totalPreQcProd > 0 && (
+                    <div className="px-3 py-2 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                      {renderGroupProductionStrip(grp.production, "flat", {
+                        compact: true,
+                      })}
+                    </div>
+                  )
                 )}
 
                 {grp.subGroups.length > 0
@@ -1141,36 +1292,59 @@ export const YesterdayReportView: React.FC = () => {
                         key={`mob_sub_${sub.groupKey}`}
                         className="pl-2 space-y-2 border-l-2 border-slate-200"
                       >
-                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-800 truncate flex items-center gap-1.5">
-                              <span>↳ {sub.label}</span>
-                              {sub.subLabel && (
-                                <span className="px-1 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-mono">
-                                  {sub.subLabel}
-                                </span>
+                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800 truncate flex items-center gap-1.5">
+                                <span>↳ {sub.label}</span>
+                                {sub.subLabel && (
+                                  <span className="px-1 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-mono">
+                                    {sub.subLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {sub.machines.length}{" "}
+                                {sub.machines.length === 1
+                                  ? "Machine"
+                                  : "Machines"}{" "}
+                                · {sub.metrics.totalActual.toLocaleString()} pcs
+                              </div>
+                            </div>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[11px] font-black border shrink-0 ${getOeeBadgeClass(
+                                sub.metrics.oeePct
+                              )}`}
+                            >
+                              {sub.metrics.oeePct}%
+                            </span>
+                          </div>
+                          {!sub.groupKey.endsWith(`item:${NO_ITEM_GROUP_KEY}`) && (
+                            <div className="pt-1 border-t border-slate-200/70">
+                              {renderGroupProductionStrip(
+                                sub.production,
+                                sub.groupType,
+                                { compact: true }
                               )}
                             </div>
-                            <div className="text-[10px] text-slate-500">
-                              {sub.machines.length}{" "}
-                              {sub.machines.length === 1
-                                ? "Machine"
-                                : "Machines"}{" "}
-                              · {sub.metrics.totalActual.toLocaleString()} pcs
-                            </div>
-                          </div>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] font-black border shrink-0 ${getOeeBadgeClass(
-                              sub.metrics.oeePct
-                            )}`}
-                          >
-                            {sub.metrics.oeePct}%
-                          </span>
+                          )}
                         </div>
-                        {sub.machines.map((m) => renderMobileMachineCard(m))}
+                        {sub.machines.length === 0 ? (
+                          <div className="px-3 py-2 text-[11px] text-slate-400 italic bg-slate-50/60 rounded border border-slate-200">
+                            No machine logs recorded (Pre-QC carryover production only).
+                          </div>
+                        ) : (
+                          sub.machines.map((m) => renderMobileMachineCard(m))
+                        )}
                       </div>
                     ))
-                  : grp.machines.map((m) => renderMobileMachineCard(m))}
+                  : grp.machines.length === 0 ? (
+                      <div className="px-3 py-2 text-[11px] text-slate-400 italic bg-slate-50/60 rounded border border-slate-200">
+                        No machine logs recorded (Pre-QC carryover production only).
+                      </div>
+                    ) : (
+                      grp.machines.map((m) => renderMobileMachineCard(m))
+                    )}
               </div>
             ))}
           </div>
@@ -1321,84 +1495,105 @@ export const YesterdayReportView: React.FC = () => {
                   treeGroups.map((grp) => (
                     <React.Fragment key={grp.groupKey}>
                       {/* LEVEL 1 GROUP HEADER ROW (hidden in Flat mode) */}
-                      {grp.groupType !== "flat" && (
-                        <tr className="bg-slate-100/95 border-y border-slate-200 font-semibold text-slate-900">
-                          <td colSpan={2} className="px-3 py-2 font-sans">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span
-                                className={`px-2 py-0.5 rounded text-xs font-extrabold ${
-                                  grp.groupType === "shift"
-                                    ? "bg-slate-900 text-white"
-                                    : "bg-slate-200 text-slate-900"
-                                }`}
-                              >
-                                {grp.label}
-                              </span>
-                              {grp.subLabel && (
-                                <span className="text-[10px] font-mono font-bold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
-                                  {grp.subLabel}
+                      {grp.groupType !== "flat" ? (
+                        <>
+                          <tr className="bg-slate-100/95 border-y border-slate-200 font-semibold text-slate-900">
+                            <td colSpan={2} className="px-3 py-2 font-sans">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-xs font-extrabold ${
+                                    grp.groupType === "shift"
+                                      ? "bg-slate-900 text-white"
+                                      : "bg-slate-200 text-slate-900"
+                                  }`}
+                                >
+                                  {grp.label}
                                 </span>
-                              )}
-                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-bold">
-                                {grp.subGroups.length > 0
-                                  ? `${grp.subGroups.reduce(
-                                      (s, sg) => s + sg.machines.length,
-                                      0
-                                    )} Machines`
-                                  : `${grp.machines.length} ${
-                                      grp.machines.length === 1
-                                        ? "Machine"
-                                        : "Machines"
-                                    }`}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-2.5 py-2 text-center text-slate-700 tabular-nums">
-                            {grp.runsCount}
-                          </td>
-                          <td className="px-2.5 py-2 text-right text-slate-700 tabular-nums">
-                            {Math.round(grp.metrics.totalStd).toLocaleString()}
-                          </td>
-                          <td className="px-2.5 py-2 text-right font-bold text-slate-900 tabular-nums">
-                            {grp.metrics.totalActual.toLocaleString()}
-                          </td>
-                          <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">
-                            {grp.metrics.goodOutput.toLocaleString()}
-                          </td>
-                          <td
-                            className={`px-2.5 py-2 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
-                          >
-                            {grp.metrics.downtimeMinutes}m
-                          </td>
-                          <td className="px-3 py-2">
-                            <DtBreakdownPills pills={grp.dtPills} />
-                          </td>
-                          <td
-                            className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
-                          >
-                            {grp.metrics.availabilityPct}%
-                          </td>
-                          <td className="px-2.5 py-2 text-right tabular-nums">
-                            {renderProdBadge(
-                              grp.metrics.productivityPctDisplay
-                            )}
-                          </td>
-                          <td
-                            className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
-                          >
-                            {grp.metrics.qualityPct}%
-                          </td>
-                          <td className="px-2.5 py-2 text-right">
-                            <span
-                              className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
-                                grp.metrics.oeePct
-                              )}`}
+                                {grp.subLabel && (
+                                  <span className="text-[10px] font-mono font-bold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                                    {grp.subLabel}
+                                  </span>
+                                )}
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-bold">
+                                  {grp.subGroups.length > 0
+                                    ? `${grp.subGroups.reduce(
+                                        (s, sg) => s + sg.machines.length,
+                                        0
+                                      )} Machines`
+                                    : `${grp.machines.length} ${
+                                        grp.machines.length === 1
+                                          ? "Machine"
+                                          : "Machines"
+                                      }`}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-2 text-center text-slate-700 tabular-nums">
+                              {grp.runsCount}
+                            </td>
+                            <td className="px-2.5 py-2 text-right text-slate-700 tabular-nums">
+                              {Math.round(grp.metrics.totalStd).toLocaleString()}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-bold text-slate-900 tabular-nums">
+                              {grp.metrics.totalActual.toLocaleString()}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">
+                              {grp.metrics.goodOutput.toLocaleString()}
+                            </td>
+                            <td
+                              className={`px-2.5 py-2 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}
                             >
-                              {grp.metrics.oeePct}%
-                            </span>
-                          </td>
-                          <td className="px-2.5 py-2" />
-                        </tr>
+                              {grp.metrics.downtimeMinutes}m
+                            </td>
+                            <td className="px-3 py-2">
+                              <DtBreakdownPills pills={grp.dtPills} />
+                            </td>
+                            <td
+                              className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.availability.cellClass}`}
+                            >
+                              {grp.metrics.availabilityPct}%
+                            </td>
+                            <td className="px-2.5 py-2 text-right tabular-nums">
+                              {renderProdBadge(
+                                grp.metrics.productivityPctDisplay
+                              )}
+                            </td>
+                            <td
+                              className={`px-2.5 py-2 text-right tabular-nums ${OEE_METRIC_COLORS.quality.cellClass}`}
+                            >
+                              {grp.metrics.qualityPct}%
+                            </td>
+                            <td className="px-2.5 py-2 text-right">
+                              <span
+                                className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                                  grp.metrics.oeePct
+                                )}`}
+                              >
+                                {grp.metrics.oeePct}%
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2" />
+                          </tr>
+                          {grp.groupKey !== `root__item:${NO_ITEM_GROUP_KEY}` && (
+                            <tr className="bg-emerald-50/45 border-b border-emerald-200/70">
+                              <td colSpan={13} className="px-3 py-1.5 font-sans">
+                                {renderGroupProductionStrip(
+                                  grp.production,
+                                  grp.groupType
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </>
+                      ) : (
+                        grp.production &&
+                        grp.production.totalPreQcProd > 0 && (
+                          <tr className="bg-emerald-50/50 border-b border-emerald-200/80">
+                            <td colSpan={13} className="px-3 py-2 font-sans">
+                              {renderGroupProductionStrip(grp.production, "flat")}
+                            </td>
+                          </tr>
+                        )
                       )}
 
                       {/* LEVEL 2 SUB-GROUP HEADER + MACHINES OR LEVEL 1 MACHINES */}
@@ -1476,12 +1671,50 @@ export const YesterdayReportView: React.FC = () => {
                                 </td>
                                 <td className="px-2.5 py-1.5" />
                               </tr>
-                              {sub.machines.map((m) =>
-                                renderDesktopMachineBlock(m)
+                              {!sub.groupKey.endsWith(
+                                `item:${NO_ITEM_GROUP_KEY}`
+                              ) && (
+                                <tr className="bg-emerald-50/30 border-b border-emerald-200/60">
+                                  <td
+                                    colSpan={13}
+                                    className="py-1.5 pr-3 pl-6 border-l-2 border-slate-300 font-sans"
+                                  >
+                                    {renderGroupProductionStrip(
+                                      sub.production,
+                                      sub.groupType,
+                                      { compact: true }
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+                              {sub.machines.length === 0 ? (
+                                <tr>
+                                  <td
+                                    colSpan={13}
+                                    className="py-2 pr-3 pl-6 border-l-2 border-slate-300 text-[11px] text-slate-400 italic font-sans"
+                                  >
+                                    No machine logs recorded in this group (Pre-QC carryover production only).
+                                  </td>
+                                </tr>
+                              ) : (
+                                sub.machines.map((m) =>
+                                  renderDesktopMachineBlock(m)
+                                )
                               )}
                             </React.Fragment>
                           ))
-                        : grp.machines.map((m) => renderDesktopMachineBlock(m))}
+                        : grp.machines.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={13}
+                                className="px-3 py-2 text-[11px] text-slate-400 italic font-sans"
+                              >
+                                No machine logs recorded in this group (Pre-QC carryover production only).
+                              </td>
+                            </tr>
+                          ) : (
+                            grp.machines.map((m) => renderDesktopMachineBlock(m))
+                          )}
                     </React.Fragment>
                   ))
                 )}

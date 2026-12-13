@@ -1,12 +1,17 @@
 import { DT_CATEGORY_COLORS } from "@/lib/metricColors";
-import { buildCanonicalItemKey } from "@/services/storageService";
+import {
+  buildCanonicalItemLookup,
+  CanonicalItemLookup,
+  resolveCanonicalItem,
+  sanitizeDisplayItemCode,
+} from "@/lib/itemKey";
 import {
   BreakdownTotals,
   EnrichedAnalyticsRow,
   OeeMetrics,
   calculateOeeMetrics,
 } from "@/services/analyticsEngine";
-import { ItemMaster, ShiftItemProductionRow } from "@/types";
+import { ItemMaster, QcBatchInspection, ShiftItemProductionRow } from "@/types";
 
 export type YesterdaySortKey =
   | "machine"
@@ -58,6 +63,30 @@ export interface YesterdayLeafMachineRow {
   shifts: YesterdayShiftSubRow[];
 }
 
+export interface YesterdayGroupProductionItem {
+  canonicalKey: string;
+  itemName: string;
+  itemCode: string;
+  qty: number;
+  shiftBreakdown: Array<{ shift: string; qty: number }>;
+  qcPassed: number;
+  qcInspected: number;
+  qcRework: number;
+  qcRejected: number;
+  qcStatus: "completed" | "pending";
+  qcPassPct: number | null;
+}
+
+export interface YesterdayGroupProductionSummary {
+  totalPreQcProd: number;
+  qcPassedTotal: number;
+  qcInspectedTotal: number;
+  qcReworkTotal: number;
+  qcRejectedTotal: number;
+  qcPassPct: number | null;
+  items: YesterdayGroupProductionItem[];
+}
+
 export interface YesterdayLevel2Group {
   groupKey: string;
   groupType: "line" | "item";
@@ -66,6 +95,7 @@ export interface YesterdayLevel2Group {
   runsCount: number;
   metrics: OeeMetrics;
   dtPills: DtPillItem[];
+  production?: YesterdayGroupProductionSummary;
   machines: YesterdayLeafMachineRow[];
 }
 
@@ -77,6 +107,7 @@ export interface YesterdayLevel1Group {
   runsCount: number;
   metrics: OeeMetrics;
   dtPills: DtPillItem[];
+  production?: YesterdayGroupProductionSummary;
   subGroups: YesterdayLevel2Group[];
   machines: YesterdayLeafMachineRow[];
 }
@@ -236,73 +267,200 @@ export interface ResolvedItemMeta {
 
 export type ItemMetaResolver = (row: EnrichedAnalyticsRow) => ResolvedItemMeta;
 
+function resolveCanonicalKeyFromProdOrQc(
+  row: {
+    itemId?: string | null;
+    itemKey?: string | null;
+    itemCode?: string | null;
+    itemName?: string | null;
+  },
+  lookup: CanonicalItemLookup
+): { key: string; label: string; code: string } | null {
+  const resolved = resolveCanonicalItem(row, lookup);
+  if (resolved) {
+    return {
+      key: resolved.canonicalKey,
+      label: resolved.displayName,
+      code: resolved.displayCode,
+    };
+  }
+  const fallbackKey = (
+    row.itemName ||
+    row.itemCode ||
+    row.itemKey ||
+    row.itemId ||
+    ""
+  )
+    .trim()
+    .toUpperCase();
+  if (!fallbackKey) return null;
+  return {
+    key: fallbackKey,
+    label: (row.itemName || row.itemCode || fallbackKey).trim(),
+    code: sanitizeDisplayItemCode(row.itemCode, row.itemId),
+  };
+}
+
 export function createItemMetaResolver(
   masterItems?: ItemMaster[],
   itemProdRows?: ShiftItemProductionRow[]
 ): ItemMetaResolver {
-  const idMap = new Map<string, ResolvedItemMeta>();
-  const nameMap = new Map<string, ResolvedItemMeta>();
-  const codeMap = new Map<string, ResolvedItemMeta>();
-
-  for (const it of masterItems || []) {
-    const code = (it.itemCode || "").trim();
-    const name = (it.itemName || "").trim();
-    const key = buildCanonicalItemKey(code, name);
-    if (!key) continue;
-    const meta: ResolvedItemMeta = {
-      key,
-      label: name || code || key,
-      code: code || undefined,
-    };
-    if (it.id) idMap.set(it.id.trim().toLowerCase(), meta);
-    if (name) nameMap.set(name.toLowerCase(), meta);
-    if (code) codeMap.set(code.toLowerCase(), meta);
-  }
-
-  for (const p of itemProdRows || []) {
-    const code = (p.itemCode || "").trim();
-    const name = (p.itemName || "").trim();
-    const key = (p.itemKey || buildCanonicalItemKey(code, name))
-      .trim()
-      .toLowerCase();
-    if (!key) continue;
-    const meta: ResolvedItemMeta = {
-      key,
-      label: name || code || key,
-      code: code || undefined,
-    };
-    if (p.itemId && !idMap.has(p.itemId.trim().toLowerCase())) {
-      idMap.set(p.itemId.trim().toLowerCase(), meta);
-    }
-    if (name && !nameMap.has(name.toLowerCase())) {
-      nameMap.set(name.toLowerCase(), meta);
-    }
-    if (code && !codeMap.has(code.toLowerCase())) {
-      codeMap.set(code.toLowerCase(), meta);
-    }
-  }
+  const lookup = buildCanonicalItemLookup(masterItems, itemProdRows);
 
   return (row: EnrichedAnalyticsRow): ResolvedItemMeta => {
-    const rawName = (row.itemName || "").trim();
-    const rawId = (row.itemId || "").trim();
-    if (!rawName && !rawId) {
+    const resolved = resolveCanonicalItem(
+      { itemId: row.itemId, itemName: row.itemName },
+      lookup
+    );
+    if (!resolved) {
       return { key: NO_ITEM_GROUP_KEY, label: NO_ITEM_GROUP_LABEL };
     }
-    const nId = rawId.toLowerCase();
-    const nName = rawName.toLowerCase();
-    const matched =
-      (nId && (idMap.get(nId) || codeMap.get(nId))) ||
-      (nName && (nameMap.get(nName) || codeMap.get(nName)));
-    if (matched) return matched;
-    const key =
-      buildCanonicalItemKey(undefined, rawName) ||
-      buildCanonicalItemKey(rawId, undefined) ||
-      NO_ITEM_GROUP_KEY;
-    if (key === NO_ITEM_GROUP_KEY) {
-      return { key: NO_ITEM_GROUP_KEY, label: NO_ITEM_GROUP_LABEL };
-    }
-    return { key, label: rawName || rawId };
+    return {
+      key: resolved.canonicalKey,
+      label: resolved.displayName,
+      code: resolved.displayCode || undefined,
+    };
   };
+}
+
+export function summarizeGroupProduction(
+  rows: ShiftItemProductionRow[],
+  completedQc: QcBatchInspection[],
+  lookup: CanonicalItemLookup
+): YesterdayGroupProductionSummary {
+  const accMap = new Map<
+    string,
+    {
+      canonicalKey: string;
+      itemName: string;
+      itemCode: string;
+      qty: number;
+      byShift: Map<string, number>;
+      qcPassed: number;
+      qcInspected: number;
+      qcRework: number;
+      qcRejected: number;
+    }
+  >();
+
+  let totalPreQcProd = 0;
+
+  for (const r of rows) {
+    const qty = Math.max(0, Number(r.totalProduction) || 0);
+    if (qty <= 0) continue;
+    const meta = resolveCanonicalKeyFromProdOrQc(r, lookup);
+    if (!meta) continue;
+    totalPreQcProd += qty;
+
+    let entry = accMap.get(meta.key);
+    if (!entry) {
+      entry = {
+        canonicalKey: meta.key,
+        itemName: meta.label,
+        itemCode: meta.code,
+        qty: 0,
+        byShift: new Map<string, number>(),
+        qcPassed: 0,
+        qcInspected: 0,
+        qcRework: 0,
+        qcRejected: 0,
+      };
+      accMap.set(meta.key, entry);
+    }
+    entry.qty += qty;
+    const sLabel = getShortShiftLabel(r.shift);
+    entry.byShift.set(sLabel, (entry.byShift.get(sLabel) || 0) + qty);
+  }
+
+  let qcPassedTotal = 0;
+  let qcInspectedTotal = 0;
+  let qcReworkTotal = 0;
+  let qcRejectedTotal = 0;
+
+  for (const q of completedQc) {
+    if ((q.status || "").trim().toLowerCase() !== "completed") continue;
+    const insp = Math.max(0, Number(q.inspectedQty) || 0);
+    if (insp <= 0) continue;
+    const passed = Math.max(0, Number(q.passedQty) || 0);
+    const rew = Math.max(0, Number(q.reworkQty) || 0);
+    const rej = Math.max(0, Number(q.scrapQty) || 0);
+
+    qcInspectedTotal += insp;
+    qcPassedTotal += passed;
+    qcReworkTotal += rew;
+    qcRejectedTotal += rej;
+
+    const meta = resolveCanonicalKeyFromProdOrQc(q, lookup);
+    if (!meta) continue;
+    const entry = accMap.get(meta.key);
+    if (entry) {
+      entry.qcInspected += insp;
+      entry.qcPassed += passed;
+      entry.qcRework += rew;
+      entry.qcRejected += rej;
+    }
+  }
+
+  const items: YesterdayGroupProductionItem[] = Array.from(accMap.values())
+    .map((e) => {
+      const shiftBreakdown = Array.from(e.byShift.entries())
+        .sort(([a], [b]) => {
+          const rankDiff = getShiftSortRank(a) - getShiftSortRank(b);
+          return rankDiff !== 0 ? rankDiff : a.localeCompare(b);
+        })
+        .map(([shift, qty]) => ({ shift, qty }));
+
+      const completed = e.qcInspected > 0;
+      const qcPassPct = completed
+        ? Math.round((e.qcPassed / e.qcInspected) * 1000) / 10
+        : null;
+
+      return {
+        canonicalKey: e.canonicalKey,
+        itemName: e.itemName,
+        itemCode: e.itemCode,
+        qty: e.qty,
+        shiftBreakdown,
+        qcPassed: e.qcPassed,
+        qcInspected: e.qcInspected,
+        qcRework: e.qcRework,
+        qcRejected: e.qcRejected,
+        qcStatus: completed ? ("completed" as const) : ("pending" as const),
+        qcPassPct,
+      };
+    })
+    .sort((a, b) => {
+      if (b.qty !== a.qty) return b.qty - a.qty;
+      return a.itemName.localeCompare(b.itemName);
+    });
+
+  const qcPassPct =
+    qcInspectedTotal > 0
+      ? Math.round((qcPassedTotal / qcInspectedTotal) * 1000) / 10
+      : null;
+
+  return {
+    totalPreQcProd,
+    qcPassedTotal,
+    qcInspectedTotal,
+    qcReworkTotal,
+    qcRejectedTotal,
+    qcPassPct,
+    items,
+  };
+}
+
+export function formatGroupProductionExcelSummary(
+  prod?: YesterdayGroupProductionSummary
+): string {
+  if (!prod || prod.totalPreQcProd <= 0) return "0 pcs";
+  if (prod.items.length === 0) {
+    return `${prod.totalPreQcProd.toLocaleString()} pcs`;
+  }
+  const itemsText = prod.items
+    .map((it) => `${it.itemName}: ${it.qty.toLocaleString()}`)
+    .join(", ");
+  return `${prod.totalPreQcProd.toLocaleString()} pcs (${itemsText})`;
 }
 
 export function compareYesterdayMachines(
@@ -446,6 +604,9 @@ function buildLeafMachineRows(
 
 function groupSliceBySecondary(
   sliceRows: EnrichedAnalyticsRow[],
+  sliceProdRows: ShiftItemProductionRow[],
+  sliceQcRows: QcBatchInspection[],
+  lookup: CanonicalItemLookup,
   secondary: Exclude<YesterdaySecondaryGroup, null>,
   parentPath: string,
   includeShiftChildren: boolean,
@@ -455,26 +616,62 @@ function groupSliceBySecondary(
 ): YesterdayLevel2Group[] {
   const buckets = new Map<
     string,
-    { label: string; subLabel?: string; rows: EnrichedAnalyticsRow[] }
+    {
+      label: string;
+      subLabel?: string;
+      rows: EnrichedAnalyticsRow[];
+      prodRows: ShiftItemProductionRow[];
+      qcRows: QcBatchInspection[];
+    }
   >();
+
+  const getOrCreateBucket = (key: string, label: string, subLabel?: string) => {
+    let b = buckets.get(key);
+    if (!b) {
+      b = { label, subLabel, rows: [], prodRows: [], qcRows: [] };
+      buckets.set(key, b);
+    } else if (!b.subLabel && subLabel) {
+      b.subLabel = subLabel;
+    }
+    return b;
+  };
 
   for (const r of sliceRows) {
     if (secondary === "line") {
       const line = (r.line || "Unassigned").trim() || "Unassigned";
-      const existing = buckets.get(line);
-      if (existing) existing.rows.push(r);
-      else buckets.set(line, { label: line, rows: [r] });
+      getOrCreateBucket(line, line).rows.push(r);
     } else {
       const itemMeta = resolveItem(r);
-      const existing = buckets.get(itemMeta.key);
-      if (existing) existing.rows.push(r);
-      else {
-        buckets.set(itemMeta.key, {
-          label: itemMeta.label,
-          subLabel: itemMeta.code,
-          rows: [r],
-        });
-      }
+      getOrCreateBucket(itemMeta.key, itemMeta.label, itemMeta.code).rows.push(r);
+    }
+  }
+
+  // Merge Pre-QC production rows into matching secondary bucket (preserving carryover-only lines/items)
+  for (const p of sliceProdRows) {
+    const qty = Math.max(0, Number(p.totalProduction) || 0);
+    if (qty <= 0) continue;
+    if (secondary === "line") {
+      const line = (p.line || "Unassigned").trim() || "Unassigned";
+      getOrCreateBucket(line, line).prodRows.push(p);
+    } else {
+      const meta = resolveCanonicalKeyFromProdOrQc(p, lookup);
+      if (!meta) continue;
+      getOrCreateBucket(meta.key, meta.label, meta.code || undefined).prodRows.push(p);
+    }
+  }
+
+  // Attach completed QC rows strictly into matching buckets
+  for (const q of sliceQcRows) {
+    if ((q.status || "").trim().toLowerCase() !== "completed") continue;
+    if (secondary === "line") {
+      const line = (q.line || "Unassigned").trim() || "Unassigned";
+      const existing = buckets.get(line);
+      if (existing) existing.qcRows.push(q);
+    } else {
+      const meta = resolveCanonicalKeyFromProdOrQc(q, lookup);
+      if (!meta) continue;
+      const existing = buckets.get(meta.key);
+      if (existing) existing.qcRows.push(q);
     }
   }
 
@@ -501,6 +698,11 @@ function groupSliceBySecondary(
       sortKey,
       sortOrder
     );
+    const production = summarizeGroupProduction(
+      entry.prodRows,
+      entry.qcRows,
+      lookup
+    );
     return {
       groupKey,
       groupType: secondary,
@@ -509,6 +711,7 @@ function groupSliceBySecondary(
       runsCount: entry.rows.length,
       metrics,
       dtPills,
+      production,
       machines,
     };
   });
@@ -516,22 +719,40 @@ function groupSliceBySecondary(
 
 export function buildYesterdayTree(params: {
   enrichedRows: EnrichedAnalyticsRow[];
+  itemProduction?: ShiftItemProductionRow[];
+  qcInspections?: QcBatchInspection[];
+  masterItems?: ItemMaster[];
   groupByShift: boolean;
   groupBySecondary: YesterdaySecondaryGroup;
-  resolveItem: ItemMetaResolver;
+  resolveItem?: ItemMetaResolver;
   sortKey: YesterdaySortKey;
   sortOrder: "asc" | "desc";
 }): YesterdayLevel1Group[] {
   const {
     enrichedRows,
+    itemProduction = [],
+    qcInspections = [],
+    masterItems = [],
     groupByShift,
     groupBySecondary,
-    resolveItem,
+    resolveItem: passedResolveItem,
     sortKey,
     sortOrder,
   } = params;
 
-  if (enrichedRows.length === 0) return [];
+  const hasProdRows = itemProduction.some(
+    (p) => Math.max(0, Number(p.totalProduction) || 0) > 0
+  );
+  if (enrichedRows.length === 0 && !hasProdRows) return [];
+
+  const lookup = buildCanonicalItemLookup(masterItems, itemProduction);
+  const resolveItem =
+    passedResolveItem || createItemMetaResolver(masterItems, itemProduction);
+  const completedQc = qcInspections.filter(
+    (q) =>
+      (q.status || "").trim().toLowerCase() === "completed" &&
+      (Number(q.inspectedQty) || 0) > 0
+  );
 
   const includeShiftChildren = !groupByShift;
 
@@ -549,6 +770,11 @@ export function buildYesterdayTree(params: {
       sortKey,
       sortOrder
     );
+    const production = summarizeGroupProduction(
+      itemProduction,
+      completedQc,
+      lookup
+    );
     return [
       {
         groupKey: "__all__",
@@ -557,6 +783,7 @@ export function buildYesterdayTree(params: {
         runsCount: enrichedRows.length,
         metrics,
         dtPills,
+        production,
         subGroups: [],
         machines,
       },
@@ -565,12 +792,34 @@ export function buildYesterdayTree(params: {
 
   // Case 2: Shifts at Level 1 (Shift only OR Shift -> Line / Shift -> Item)
   if (groupByShift) {
-    const byShift = new Map<string, EnrichedAnalyticsRow[]>();
+    const byShift = new Map<
+      string,
+      {
+        rows: EnrichedAnalyticsRow[];
+        prodRows: ShiftItemProductionRow[];
+        qcRows: QcBatchInspection[];
+      }
+    >();
+    const ensureShift = (sLabel: string) => {
+      let bucket = byShift.get(sLabel);
+      if (!bucket) {
+        bucket = { rows: [], prodRows: [], qcRows: [] };
+        byShift.set(sLabel, bucket);
+      }
+      return bucket;
+    };
+
     for (const r of enrichedRows) {
-      const sLabel = getShortShiftLabel(r.shift);
-      const list = byShift.get(sLabel) || [];
-      list.push(r);
-      byShift.set(sLabel, list);
+      ensureShift(getShortShiftLabel(r.shift)).rows.push(r);
+    }
+    for (const p of itemProduction) {
+      if (Math.max(0, Number(p.totalProduction) || 0) <= 0) continue;
+      ensureShift(getShortShiftLabel(p.shift)).prodRows.push(p);
+    }
+    for (const q of completedQc) {
+      const sLabel = getShortShiftLabel(q.shift);
+      const bucket = byShift.get(sLabel);
+      if (bucket) bucket.qcRows.push(q);
     }
 
     const shiftEntries = Array.from(byShift.entries()).sort(([a], [b]) => {
@@ -578,17 +827,25 @@ export function buildYesterdayTree(params: {
       return rankDiff !== 0 ? rankDiff : a.localeCompare(b);
     });
 
-    return shiftEntries.map(([shiftLabel, sRows]) => {
+    return shiftEntries.map(([shiftLabel, bucket]) => {
       const groupKey = `shift:${shiftLabel}`;
-      const metrics = calculateOeeMetrics(sRows);
+      const metrics = calculateOeeMetrics(bucket.rows);
       const dtPills = buildDtBreakdownPills(
         metrics.breakdownTotals,
         metrics.plannedMinutes
       );
+      const production = summarizeGroupProduction(
+        bucket.prodRows,
+        bucket.qcRows,
+        lookup
+      );
 
       if (groupBySecondary) {
         const subGroups = groupSliceBySecondary(
-          sRows,
+          bucket.rows,
+          bucket.prodRows,
+          bucket.qcRows,
+          lookup,
           groupBySecondary,
           groupKey,
           false,
@@ -600,16 +857,17 @@ export function buildYesterdayTree(params: {
           groupKey,
           groupType: "shift",
           label: shiftLabel,
-          runsCount: sRows.length,
+          runsCount: bucket.rows.length,
           metrics,
           dtPills,
+          production,
           subGroups,
           machines: [],
         };
       }
 
       const machines = buildLeafMachineRows(
-        sRows,
+        bucket.rows,
         groupKey,
         false,
         sortKey,
@@ -619,9 +877,10 @@ export function buildYesterdayTree(params: {
         groupKey,
         groupType: "shift",
         label: shiftLabel,
-        runsCount: sRows.length,
+        runsCount: bucket.rows.length,
         metrics,
         dtPills,
+        production,
         subGroups: [],
         machines,
       };
@@ -632,6 +891,9 @@ export function buildYesterdayTree(params: {
   const secondary = groupBySecondary!;
   const groups = groupSliceBySecondary(
     enrichedRows,
+    itemProduction,
+    completedQc,
+    lookup,
     secondary,
     "root",
     includeShiftChildren,
@@ -648,6 +910,7 @@ export function buildYesterdayTree(params: {
     runsCount: g.runsCount,
     metrics: g.metrics,
     dtPills: g.dtPills,
+    production: g.production,
     subGroups: [],
     machines: g.machines,
   }));

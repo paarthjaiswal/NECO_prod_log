@@ -207,6 +207,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     inchargeLookupMap,
     enrichedAllRows,
     selectDayMode,
+    stepAnalyticsDay,
     selectLast7Mode,
     applyCustomRange,
     selectedLines,
@@ -1403,34 +1404,77 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
           {/* Left: Strictly 3 Date Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Control 1: Single-Day Pill (1-click Date Picker) */}
-            <div className="inline-flex items-center gap-1">
-              <DatePickerInput
-                value={isSingleDayActive ? fromDate : todayIso}
-                displayText={singleDayButtonText}
-                onClick={() => {
-                  setIsCustomRangeOpen(false);
-                  if (!isSingleDayActive) {
-                    selectDayMode(todayIso);
-                  }
-                }}
-                onChange={(v) => {
-                  if (v) {
-                    setIsCustomRangeOpen(false);
-                    selectDayMode(v);
-                  }
-                }}
-                aria-label="Select single date"
-                iconClassName={`w-3.5 h-3.5 shrink-0 ${
-                  isSingleDayActive ? "text-slate-200" : "text-slate-500"
-                }`}
-                textClassName="font-sans font-semibold text-xs sm:text-[13px]"
-                className={`min-h-[40px] px-3.5 py-2 rounded-lg border transition-colors ${
+            {/* Control 1: Single-Day Pill Stepper ([ ◀ | Date | ▶ ]) */}
+            <div className="inline-flex items-center gap-1.5">
+              <div
+                className={`inline-flex items-center rounded-lg border overflow-hidden transition-colors ${
                   isSingleDayActive
-                    ? "bg-slate-900 border-slate-900 text-white shadow-2xs"
-                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                    ? "border-slate-900 bg-slate-900 text-white shadow-2xs"
+                    : "border-slate-300 bg-white text-slate-700"
                 }`}
-              />
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCustomRangeOpen(false);
+                    stepAnalyticsDay(-1);
+                  }}
+                  className={`min-h-[40px] px-2.5 border-r transition-colors cursor-pointer ${
+                    isSingleDayActive
+                      ? "border-slate-700 hover:bg-slate-800 text-slate-100"
+                      : "border-slate-200 hover:bg-slate-50 text-slate-600"
+                  }`}
+                  aria-label="Previous day"
+                  title="Previous day"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <DatePickerInput
+                  value={isSingleDayActive ? fromDate : todayIso}
+                  max={todayIso}
+                  displayText={singleDayButtonText}
+                  onClick={() => {
+                    setIsCustomRangeOpen(false);
+                    if (!isSingleDayActive) {
+                      selectDayMode(todayIso);
+                    }
+                  }}
+                  onChange={(v) => {
+                    if (v) {
+                      setIsCustomRangeOpen(false);
+                      selectDayMode(v);
+                    }
+                  }}
+                  aria-label="Select single date"
+                  iconClassName={`w-3.5 h-3.5 shrink-0 ${
+                    isSingleDayActive ? "text-slate-200" : "text-slate-500"
+                  }`}
+                  textClassName="font-sans font-semibold text-xs sm:text-[13px]"
+                  className={`min-h-[40px] px-3 py-2 border-0 rounded-none transition-colors ${
+                    isSingleDayActive
+                      ? "bg-slate-900 text-white hover:bg-slate-800"
+                      : "bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                  title="Click to pick a single date"
+                />
+                <button
+                  type="button"
+                  disabled={isSingleDayActive && fromDate >= todayIso}
+                  onClick={() => {
+                    setIsCustomRangeOpen(false);
+                    stepAnalyticsDay(1);
+                  }}
+                  className={`min-h-[40px] px-2.5 border-l transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    isSingleDayActive
+                      ? "border-slate-700 hover:bg-slate-800 text-slate-100"
+                      : "border-slate-200 hover:bg-slate-50 text-slate-600"
+                  }`}
+                  aria-label="Next day"
+                  title="Next day"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
               {isSingleDayActive && fromDate !== todayIso && (
                 <button
                   type="button"
