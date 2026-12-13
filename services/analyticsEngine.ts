@@ -302,12 +302,21 @@ export interface LineRollupItem {
   qcMetrics: ProductQcMetrics;
 }
 
+export interface ShiftProducedItemSummary {
+  canonicalKey: string;
+  itemName: string;
+  itemCode: string;
+  preQcProd: number;
+  machineOps: number;
+}
+
 export interface ShiftDayLineEntry {
   date: string;                 // YYYY-MM-DD
   shift: string;                // full shift string
   line: string;                 // e.g. 'Line 4'
   machinesCount: number;
   qc: ProductQcMetrics;         // from resolveProductQcMetrics for (date, shift, line)
+  items: ShiftProducedItemSummary[];
   machineOpsActual: number;
   machineOpsStd: number;
   rework: number;
@@ -324,6 +333,8 @@ export interface ShiftRollupItem {
   shift: string;
   metrics: OeeMetrics;
   topItems: ItemSummary[];
+  preQcItemCount: number;
+  producedItems: ShiftProducedItemSummary[];
   machineCount: number;
   preQcProduction: number;
   finishedProduction: number;
@@ -1738,30 +1749,101 @@ export function groupByLine(
 export function groupByShift(
   enrichedRows: EnrichedAnalyticsRow[],
   shiftItemTotals?: ShiftItemProductionRow[],
-  qcInspections?: QcBatchInspection[]
+  qcInspections?: QcBatchInspection[],
+  masterItems?: ItemMaster[]
 ): ShiftRollupItem[] {
-  const shiftMap = new Map<string, EnrichedAnalyticsRow[]>();
+  const canonicalLookup = buildCanonicalItemLookup(masterItems, shiftItemTotals);
+
+  const shiftMap = new Map<string, { label: string; rows: EnrichedAnalyticsRow[] }>();
 
   for (const r of enrichedRows) {
-    const shift = r.shift || "Shift A";
-    const list = shiftMap.get(shift) || [];
-    list.push(r);
-    shiftMap.set(shift, list);
+    const rawShift = (r.shift || "Shift A").trim() || "Shift A";
+    const sKey = extractAnalyticsShiftCode(rawShift) || rawShift.toLowerCase();
+    const existing = shiftMap.get(sKey) || { label: rawShift, rows: [] };
+    if (rawShift.length > existing.label.length) existing.label = rawShift;
+    existing.rows.push(r);
+    shiftMap.set(sKey, existing);
   }
 
   // Union shifts that only have shiftItemTotals logged
   if (shiftItemTotals && shiftItemTotals.length > 0) {
     for (const p of shiftItemTotals) {
-      const shift = p.shift || "Shift A";
-      if (!shiftMap.has(shift)) {
-        shiftMap.set(shift, []);
+      const rawShift = (p.shift || "Shift A").trim() || "Shift A";
+      const sKey = extractAnalyticsShiftCode(rawShift) || rawShift.toLowerCase();
+      if (!shiftMap.has(sKey)) {
+        shiftMap.set(sKey, { label: rawShift, rows: [] });
       }
     }
   }
 
+  const buildCanonicalShiftItems = (
+    logRows: EnrichedAnalyticsRow[],
+    prodRows: ShiftItemProductionRow[]
+  ): { items: ShiftProducedItemSummary[]; preQcItemCount: number } => {
+    const acc = new Map<string, ShiftProducedItemSummary>();
+
+    for (const p of prodRows) {
+      const qty = Math.max(0, Number(p.totalProduction) || 0);
+      const resolved = resolveCanonicalItem(
+        {
+          itemId: p.itemId,
+          itemKey: p.itemKey,
+          itemCode: p.itemCode,
+          itemName: p.itemName,
+        },
+        canonicalLookup
+      );
+      const key =
+        resolved?.canonicalKey ||
+        (p.itemKey || p.itemName || p.itemCode || "").trim().toUpperCase();
+      if (!key) continue;
+      if (qty <= 0) continue;
+
+      const existing = acc.get(key) || {
+        canonicalKey: key,
+        itemName: resolved?.displayName || (p.itemName || p.itemCode || key).trim(),
+        itemCode: resolved?.displayCode || sanitizeDisplayItemCode(p.itemCode, p.itemId),
+        preQcProd: 0,
+        machineOps: 0,
+      };
+      existing.preQcProd += qty;
+      acc.set(key, existing);
+    }
+
+    for (const r of logRows) {
+      const act = Math.max(0, Number(r.actualOutput) || 0);
+      const rew = Math.max(0, Number(r.rework) || 0);
+      if (act <= 0 && rew <= 0) continue;
+      const resolved = resolveCanonicalItem(
+        { itemId: r.itemId, itemName: r.itemName },
+        canonicalLookup
+      );
+      if (!resolved) continue;
+
+      const existing = acc.get(resolved.canonicalKey) || {
+        canonicalKey: resolved.canonicalKey,
+        itemName: resolved.displayName,
+        itemCode: resolved.displayCode,
+        preQcProd: 0,
+        machineOps: 0,
+      };
+      existing.machineOps += act;
+      acc.set(resolved.canonicalKey, existing);
+    }
+
+    const items = Array.from(acc.values()).sort((a, b) => {
+      if (b.preQcProd !== a.preQcProd) return b.preQcProd - a.preQcProd;
+      if (b.machineOps !== a.machineOps) return b.machineOps - a.machineOps;
+      return a.itemName.localeCompare(b.itemName);
+    });
+
+    const preQcItemCount = items.filter((it) => it.preQcProd > 0).length;
+    return { items, preQcItemCount };
+  };
+
   const result: ShiftRollupItem[] = [];
 
-  for (const [shift, rows] of shiftMap.entries()) {
+  for (const [shiftCode, { label: shift, rows }] of shiftMap.entries()) {
     const metrics = calculateOeeMetrics(rows);
 
     const itemMap = new Map<string, ItemSummary>();
@@ -1794,12 +1876,16 @@ export function groupByShift(
     const machines = new Set(rows.map((r) => r.machineId || r.machineName));
 
     const shiftProdRows = (shiftItemTotals || []).filter(
-      (r) => (r.shift || "Shift A").toLowerCase() === shift.toLowerCase()
+      (r) => extractAnalyticsShiftCode(r.shift || "Shift A") === shiftCode
+    );
+    const { items: producedItems, preQcItemCount } = buildCanonicalShiftItems(
+      rows,
+      shiftProdRows
     );
     const shiftPreQc = shiftProdRows.reduce((sum, r) => sum + (Number(r.totalProduction) || 0), 0);
     const shiftHasLogged = shiftProdRows.length > 0;
     const shiftInspections = (qcInspections || []).filter(
-      (i) => extractAnalyticsShiftCode(i.shift) === extractAnalyticsShiftCode(shift)
+      (i) => extractAnalyticsShiftCode(i.shift) === shiftCode
     );
     const qcMetrics = resolveProductQcMetrics(shiftPreQc, shiftHasLogged, shiftInspections);
 
@@ -1852,6 +1938,7 @@ export function groupByShift(
       const dlMachines = new Set(
         entry.logRows.map((r) => r.machineId || r.machineName).filter(Boolean)
       );
+      const { items: dlItems } = buildCanonicalShiftItems(entry.logRows, entry.prodRows);
 
       return {
         date: entry.date,
@@ -1859,6 +1946,7 @@ export function groupByShift(
         line: entry.line,
         machinesCount: dlMachines.size,
         qc: dlQc,
+        items: dlItems,
         machineOpsActual: dlMetrics.totalActual,
         machineOpsStd: dlMetrics.totalStd,
         rework: dlMetrics.totalRework,
@@ -1882,6 +1970,8 @@ export function groupByShift(
       shift,
       metrics,
       topItems,
+      preQcItemCount,
+      producedItems,
       machineCount: machines.size,
       preQcProduction: shiftPreQc,
       finishedProduction: shiftPreQc,

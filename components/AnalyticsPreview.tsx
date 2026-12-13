@@ -633,8 +633,23 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   // Tab 3: Shift Rollups
   const shiftRollups = useMemo(() => {
-    return groupByShift(filteredRows, filteredShiftItemTotals, filteredQcInspections);
-  }, [filteredRows, filteredShiftItemTotals, filteredQcInspections]);
+    return groupByShift(
+      filteredRows,
+      filteredShiftItemTotals,
+      filteredQcInspections,
+      masterData?.items
+    );
+  }, [filteredRows, filteredShiftItemTotals, filteredQcInspections, masterData?.items]);
+
+  const shiftDistinctPreQcItemCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const sh of shiftRollups) {
+      for (const it of sh.producedItems) {
+        if (it.preQcProd > 0) keys.add(it.canonicalKey);
+      }
+    }
+    return keys.size;
+  }, [shiftRollups]);
 
   const [shiftSheetModal, setShiftSheetModal] = useState<{
     date: string;
@@ -2551,6 +2566,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             <div className="font-extrabold text-emerald-800">
                               {(s.preQcProduction ?? s.finishedProduction ?? 0).toLocaleString()}
                             </div>
+                            <div className="text-[9px] font-sans font-semibold text-emerald-700/80">
+                              {s.preQcItemCount > 0
+                                ? `${s.preQcItemCount} ${s.preQcItemCount === 1 ? "item" : "items"}`
+                                : s.producedItems.length > 0
+                                ? `${s.producedItems.length} WIP`
+                                : "0 items"}
+                            </div>
                           </div>
                           <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
                             <div className="text-[9px] font-sans text-slate-500 uppercase">Act / Std</div>
@@ -2578,6 +2600,29 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           </div>
                         </div>
 
+                        {s.producedItems.length > 0 && (
+                          <div className="pt-1 border-t border-slate-100 flex flex-wrap gap-1">
+                            {s.producedItems.slice(0, 4).map((it) => (
+                              <span
+                                key={it.canonicalKey}
+                                className="px-1.5 py-0.5 rounded bg-emerald-50/80 border border-emerald-200 text-[10px] font-semibold text-slate-700"
+                              >
+                                {it.itemName}:{" "}
+                                <strong className="font-mono text-emerald-800">
+                                  {it.preQcProd > 0
+                                    ? `${it.preQcProd.toLocaleString()} pcs`
+                                    : `${it.machineOps.toLocaleString()} ops`}
+                                </strong>
+                              </span>
+                            ))}
+                            {s.producedItems.length > 4 && (
+                              <span className="text-[10px] text-slate-500 self-center">
+                                +{s.producedItems.length - 4} more
+                              </span>
+                            )}
+                          </div>
+                        )}
+
                         <div className="pt-1 border-t border-slate-100">
                           <DtBreakdownPills
                             dtBreakdown={s.metrics.breakdownTotals}
@@ -2597,11 +2642,11 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             s.dailyEntries.map((entry) => (
                               <div
                                 key={`${entry.date}_${entry.line}`}
-                                className="p-2.5 flex items-center justify-between gap-2 text-xs"
+                                className="p-2.5 flex items-start justify-between gap-2 text-xs"
                               >
-                                <div className="min-w-0">
+                                <div className="min-w-0 space-y-1">
                                   <div className="font-mono font-bold text-slate-900">
-                                    {entry.date} · {entry.line}
+                                    {formatDisplayDate(entry.date)} · {entry.line}
                                   </div>
                                   <div className="text-[11px] text-slate-600">
                                     Pre-QC:{" "}
@@ -2610,6 +2655,28 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     </strong>{" "}
                                     · OEE <strong>{entry.oeePct}%</strong>
                                   </div>
+                                  {entry.items.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 pt-0.5">
+                                      {entry.items.slice(0, 4).map((it) => (
+                                        <span
+                                          key={it.canonicalKey}
+                                          className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-700"
+                                        >
+                                          {it.itemName}:{" "}
+                                          <strong className="font-mono">
+                                            {it.preQcProd > 0
+                                              ? `${it.preQcProd.toLocaleString()} pcs`
+                                              : `${it.machineOps.toLocaleString()} ops`}
+                                          </strong>
+                                        </span>
+                                      ))}
+                                      {entry.items.length > 4 && (
+                                        <span className="text-[10px] text-slate-400 self-center">
+                                          +{entry.items.length - 4} more
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                                 <button
                                   type="button"
@@ -2703,8 +2770,54 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                           <td className="px-3 py-2 text-right text-emerald-700 font-bold">
                             {s.metrics.goodOutput.toLocaleString()}
                           </td>
-                          <td className="px-3 py-2 text-right text-emerald-700 font-black bg-emerald-50/50">
-                            {(s.preQcProduction ?? s.finishedProduction ?? 0).toLocaleString()}
+                          <td
+                            className="px-3 py-2 text-right text-emerald-700 font-black bg-emerald-50/50 align-top"
+                            title={
+                              s.producedItems.length > 0
+                                ? s.producedItems
+                                    .map((it) =>
+                                      `${it.itemName}${it.itemCode ? ` (${it.itemCode})` : ""}: ${
+                                        it.preQcProd > 0
+                                          ? `${it.preQcProd.toLocaleString()} pcs`
+                                          : `${it.machineOps.toLocaleString()} ops`
+                                      }`
+                                    )
+                                    .join(" | ")
+                                : undefined
+                            }
+                          >
+                            <div className="tabular-nums whitespace-nowrap">
+                              {(s.preQcProduction ?? s.finishedProduction ?? 0).toLocaleString()} pcs{" "}
+                              <span className="text-[10px] font-sans font-semibold text-emerald-700/80">
+                                ({s.preQcItemCount > 0
+                                  ? `${s.preQcItemCount} ${s.preQcItemCount === 1 ? "item" : "items"}`
+                                  : s.producedItems.length > 0
+                                  ? `${s.producedItems.length} WIP`
+                                  : "0 items"})
+                              </span>
+                            </div>
+                            {s.producedItems.length > 0 && (
+                              <div className="mt-1 flex flex-wrap justify-end gap-1 max-w-[260px] ml-auto font-sans font-normal">
+                                {s.producedItems.slice(0, 4).map((it) => (
+                                  <span
+                                    key={it.canonicalKey}
+                                    className="px-1.5 py-0.2 rounded bg-white border border-emerald-200 text-[10px] font-medium text-slate-700"
+                                  >
+                                    {it.itemName}:{" "}
+                                    <span className="font-mono font-bold text-emerald-800">
+                                      {it.preQcProd > 0
+                                        ? it.preQcProd.toLocaleString()
+                                        : `${it.machineOps.toLocaleString()} ops`}
+                                    </span>
+                                  </span>
+                                ))}
+                                {s.producedItems.length > 4 && (
+                                  <span className="text-[10px] text-emerald-700 font-semibold self-center">
+                                    +{s.producedItems.length - 4} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className={`px-3 py-2 text-right ${TOTAL_DOWNTIME_THEME.textClass}`}>{s.metrics.downtimeMinutes}m</td>
                           <td className="px-3 py-2 align-middle">
@@ -2759,6 +2872,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                         <th className="px-3 py-2">Line</th>
                                         <th className="px-3 py-2 text-center">Machines</th>
                                         <th className="px-3 py-2 text-right text-emerald-300">Total Prod (Pre-QC)</th>
+                                        <th className="px-3 py-2">Items Made</th>
                                         <th className="px-3 py-2 text-right">Machine Ops (Act / Std)</th>
                                         <th className="px-3 py-2 text-right">Plan %</th>
                                         <th className="px-3 py-2 text-right">BD (m)</th>
@@ -2786,7 +2900,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                     <tbody className="divide-y divide-slate-200">
                                       {s.dailyEntries.length === 0 ? (
                                         <tr>
-                                          <td colSpan={13} className="px-3 py-4 text-center text-slate-400 italic">
+                                          <td colSpan={14} className="px-3 py-4 text-center text-slate-400 italic">
                                             No daily shift records found for this shift.
                                           </td>
                                         </tr>
@@ -2797,7 +2911,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             className="hover:bg-slate-50/80 transition-colors"
                                           >
                                             <td className="px-3 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                              {entry.date}
+                                              {formatDisplayDate(entry.date)}
                                             </td>
                                             <td className="px-3 py-2 font-sans font-semibold text-slate-700 whitespace-nowrap">
                                               {entry.line}
@@ -2805,7 +2919,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                             <td className="px-3 py-2 text-center font-mono text-slate-600">
                                               {entry.machinesCount}
                                             </td>
-                                            <td className="px-3 py-2 text-right font-mono tabular-nums bg-emerald-50/40">
+                                            <td className="px-3 py-2 text-right font-mono tabular-nums bg-emerald-50/40 whitespace-nowrap">
                                               {entry.qc.hasLoggedProduction ? (
                                                 <span className="font-extrabold text-emerald-800">
                                                   {entry.qc.preQcProduction.toLocaleString()} pcs
@@ -2814,6 +2928,52 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                                                 <span className="text-slate-400 text-[11px] font-sans">
                                                   0 (Not Logged)
                                                 </span>
+                                              )}
+                                            </td>
+                                            <td className="px-3 py-2 font-sans">
+                                              {entry.items.length === 0 ? (
+                                                <span className="text-slate-400 text-[11px]">—</span>
+                                              ) : (
+                                                <div
+                                                  className="flex flex-wrap gap-1 max-w-[260px]"
+                                                  title={entry.items
+                                                    .map((it) =>
+                                                      `${it.itemName}${it.itemCode ? ` (${it.itemCode})` : ""}: ${
+                                                        it.preQcProd > 0
+                                                          ? `${it.preQcProd.toLocaleString()} pcs`
+                                                          : `${it.machineOps.toLocaleString()} ops`
+                                                      }`
+                                                    )
+                                                    .join(" | ")}
+                                                >
+                                                  {entry.items.slice(0, 4).map((it) => (
+                                                    <span
+                                                      key={it.canonicalKey}
+                                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-medium text-slate-700"
+                                                    >
+                                                      <span className="font-semibold text-slate-900">
+                                                        {it.itemName}
+                                                      </span>
+                                                      {it.itemCode &&
+                                                        it.itemCode.trim().toLowerCase() !==
+                                                          it.itemName.trim().toLowerCase() && (
+                                                          <span className="font-mono text-[9px] text-slate-500">
+                                                            ({it.itemCode})
+                                                          </span>
+                                                        )}
+                                                      <span className="font-mono text-emerald-700 font-bold">
+                                                        {it.preQcProd > 0
+                                                          ? `${it.preQcProd.toLocaleString()}`
+                                                          : `${it.machineOps.toLocaleString()} ops`}
+                                                      </span>
+                                                    </span>
+                                                  ))}
+                                                  {entry.items.length > 4 && (
+                                                    <span className="text-[10px] text-slate-400 self-center">
+                                                      +{entry.items.length - 4} more
+                                                    </span>
+                                                  )}
+                                                </div>
                                               )}
                                             </td>
                                             <td className="px-3 py-2 text-right font-mono tabular-nums">
@@ -2925,9 +3085,16 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                         {overallMetrics.goodOutput.toLocaleString()}
                       </td>
                       <td className="px-3 py-2.5 text-right font-black text-emerald-800 bg-emerald-50/70 tabular-nums">
-                        {shiftRollups
-                          .reduce((sum, sh) => sum + (sh.preQcProduction ?? sh.finishedProduction ?? 0), 0)
-                          .toLocaleString()}
+                        <div>
+                          {shiftRollups
+                            .reduce((sum, sh) => sum + (sh.preQcProduction ?? sh.finishedProduction ?? 0), 0)
+                            .toLocaleString()}{" "}
+                          pcs
+                        </div>
+                        <div className="text-[10px] font-sans font-semibold text-emerald-700/80 whitespace-nowrap">
+                          {shiftDistinctPreQcItemCount}{" "}
+                          {shiftDistinctPreQcItemCount === 1 ? "item" : "items"}
+                        </div>
                       </td>
                       <td className={`px-3 py-2.5 text-right tabular-nums ${TOTAL_DOWNTIME_THEME.textClass}`}>
                         {overallMetrics.downtimeMinutes}m

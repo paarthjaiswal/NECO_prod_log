@@ -3305,7 +3305,13 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
   // --------------------------------------------------------------------------
   // Sheet 4: By Shift
   // --------------------------------------------------------------------------
-  const shifts = groupByShift(filteredRows, shiftItemTotals);
+  const shifts = groupByShift(filteredRows, shiftItemTotals, qcInspections, masterData?.items);
+  const sDistinctPreQcKeys = new Set<string>();
+  for (const s of shifts) {
+    for (const it of s.producedItems) {
+      if (it.preQcProd > 0) sDistinctPreQcKeys.add(it.canonicalKey);
+    }
+  }
   const sHeaders = [
     "Shift Name",
     "Active Machines",
@@ -3313,6 +3319,8 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     "Actual Output",
     "Good Output",
     "Total Prod (Pre-QC)",
+    "Specific Items (Pre-QC)",
+    "Items Produced",
     "Plan %",
     "Downtime (m)",
     "DT Breakdown",
@@ -3328,6 +3336,18 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     s.metrics.totalActual,
     s.metrics.goodOutput,
     s.preQcProduction ?? s.finishedProduction ?? 0,
+    s.preQcItemCount,
+    s.producedItems.length > 0
+      ? s.producedItems
+          .map((it) =>
+            `${it.itemName}: ${
+              it.preQcProd > 0
+                ? `${it.preQcProd} pcs`
+                : `${it.machineOps} ops`
+            }`
+          )
+          .join(", ")
+      : "—",
     `${s.metrics.planAchievementPct}%`,
     s.metrics.downtimeMinutes,
     formatMetricsDtBreakdownText(s.metrics),
@@ -3343,6 +3363,8 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     overallMetrics.totalActual,
     overallMetrics.goodOutput,
     shifts.reduce((acc, s) => acc + (s.preQcProduction ?? s.finishedProduction ?? 0), 0),
+    sDistinctPreQcKeys.size,
+    `${sDistinctPreQcKeys.size} distinct items`,
     `${overallMetrics.planAchievementPct}%`,
     overallMetrics.downtimeMinutes,
     formatMetricsDtBreakdownText(overallMetrics),
@@ -3867,6 +3889,8 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       "Actual Output",
       "Good Output",
       "Total Prod (Pre-QC)",
+      "Specific Items (Pre-QC)",
+      "Items Produced",
       "Plan %",
       "Downtime (m)",
       "DT Breakdown",
@@ -3876,7 +3900,13 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       "Shift OEE %",
     ];
 
-    const shifts = groupByShift(filteredRows, shiftItemTotals);
+    const shifts = groupByShift(filteredRows, shiftItemTotals, qcInspections, masterData?.items);
+    const shiftTabDistinctPreQcKeys = new Set<string>();
+    for (const s of shifts) {
+      for (const it of s.producedItems) {
+        if (it.preQcProd > 0) shiftTabDistinctPreQcKeys.add(it.canonicalKey);
+      }
+    }
     tabRows = shifts.map((s) => [
       s.shift,
       s.machineCount,
@@ -3884,6 +3914,18 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       s.metrics.totalActual,
       s.metrics.goodOutput,
       s.preQcProduction ?? s.finishedProduction ?? 0,
+      s.preQcItemCount,
+      s.producedItems.length > 0
+        ? s.producedItems
+            .map((it) =>
+              `${it.itemName}: ${
+                it.preQcProd > 0
+                  ? `${it.preQcProd} pcs`
+                  : `${it.machineOps} ops`
+              }`
+            )
+            .join(", ")
+        : "—",
       `${s.metrics.planAchievementPct}%`,
       s.metrics.downtimeMinutes,
       formatMetricsDtBreakdownText(s.metrics),
@@ -3900,6 +3942,8 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       overallMetrics.totalActual,
       overallMetrics.goodOutput,
       shifts.reduce((acc, s) => acc + (s.preQcProduction ?? s.finishedProduction ?? 0), 0),
+      shiftTabDistinctPreQcKeys.size,
+      `${shiftTabDistinctPreQcKeys.size} distinct items`,
       `${overallMetrics.planAchievementPct}%`,
       overallMetrics.downtimeMinutes,
       formatMetricsDtBreakdownText(overallMetrics),
