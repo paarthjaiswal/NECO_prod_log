@@ -22,14 +22,19 @@ import {
 import {
   MachineShiftRow,
   MasterDataState,
+  ItemGroup,
   ShiftType,
   OpenMachineParams,
 } from "@/types";
 import { buildCanonicalItemKey } from "@/services/storageService";
 import {
   buildCanonicalItemLookup,
+  getItemGroupDisplayLabel,
+  getItemGroupKey,
+  matchesSelectedItemGroups,
   normalizeItemText,
   resolveCanonicalItem,
+  UNGROUPED_GROUP_KEY,
 } from "@/lib/itemKey";
 import { formatDisplayDate, formatDisplayDateRange, formatDisplayDateWithWeekday } from "@/lib/dateFormat";
 import { DatePickerInput } from "@/components/DatePickerInput";
@@ -201,6 +206,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     setCustomToInput,
     historicalItemProduction,
     mtdItemProduction,
+    orderProgressByItemKey,
     historicalIncharges,
     qcInspections,
     qcAttributions,
@@ -214,6 +220,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     selectedShifts,
     selectedItemKeys,
     selectedMachineIds,
+    selectedGroupKeys,
     activeFilterCount,
     applyFilters,
     clearAllFilters,
@@ -222,6 +229,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     setPeriodGranularity,
     productMatrixView,
     setProductMatrixView,
+    productGroupByItemGroup,
+    setProductGroupByItemGroup,
     machineMatrixView,
     setMachineMatrixView,
     machineSortKey,
@@ -242,11 +251,12 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   const canonicalItemLookup = useMemo(
     () =>
-      buildCanonicalItemLookup(masterData?.items, [
-        ...historicalItemProduction,
-        ...mtdItemProduction,
-      ]),
-    [masterData?.items, historicalItemProduction, mtdItemProduction]
+      buildCanonicalItemLookup(
+        masterData?.items,
+        [...historicalItemProduction, ...mtdItemProduction],
+        masterData?.itemGroups
+      ),
+    [masterData?.items, masterData?.itemGroups, historicalItemProduction, mtdItemProduction]
   );
 
   const resolveRowCanonical = useCallback(
@@ -358,6 +368,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             itemKey: resolved.canonicalKey,
             itemName: resolved.displayName,
             itemCode: resolved.displayCode || undefined,
+            itemGroupId: resolved.itemGroupId,
             hasData: false,
             runsCount: 0,
           });
@@ -437,6 +448,20 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       return a.itemName.localeCompare(b.itemName);
     });
 
+    const itemCountByGroupKey: Record<string, number> = {};
+    const countedItemKeys = new Set<string>();
+    for (const it of masterData?.items || []) {
+      const resolved = resolveRowCanonical({
+        itemId: it.id,
+        itemCode: it.itemCode,
+        itemName: it.itemName,
+      });
+      if (!resolved || countedItemKeys.has(resolved.canonicalKey)) continue;
+      countedItemKeys.add(resolved.canonicalKey);
+      const gk = getItemGroupKey(resolved.itemGroupId);
+      itemCountByGroupKey[gk] = (itemCountByGroupKey[gk] ?? 0) + 1;
+    }
+
     const lines = Array.from(lineSet).sort((a, b) => a.localeCompare(b));
     const shifts = Array.from(shiftSet).sort(compareShiftsCanonicallyLocal);
     const machines = Array.from(machMap.values()).sort((a, b) => {
@@ -445,8 +470,25 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       return a.name.localeCompare(b.name);
     });
 
-    return { lines, shifts, items, machines };
+    return { lines, shifts, itemCountByGroupKey, items, machines };
   }, [enrichedAllRows, historicalItemProduction, masterData, resolveRowCanonical]);
+
+  const itemGroupIdByCanonicalKey = useMemo(() => {
+    const map = new Map<string, number | null>();
+    for (const it of masterData?.items || []) {
+      const resolved = resolveRowCanonical({
+        itemId: it.id,
+        itemCode: it.itemCode,
+        itemName: it.itemName,
+      });
+      if (!resolved) continue;
+      const existing = map.get(resolved.canonicalKey);
+      if (existing === undefined || (existing === null && resolved.itemGroupId != null)) {
+        map.set(resolved.canonicalKey, resolved.itemGroupId);
+      }
+    }
+    return map;
+  }, [masterData?.items, resolveRowCanonical]);
 
   const itemLabelByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -477,6 +519,9 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   // Filtered rows for analytics calculations (instant 0ms client-side multi-select)
   const filteredRows: EnrichedAnalyticsRow[] = useMemo(() => {
     const { lines, shifts, itemKeys, machineIds } = activeFilterSets;
+    const hasGroupFilter = selectedGroupKeys.length > 0;
+    const includeUngrouped = selectedGroupKeys.includes(UNGROUPED_GROUP_KEY);
+
     return enrichedAllRows.filter((r) => {
       if (lines.size > 0 && !lines.has((r.line || "").trim().toLowerCase())) {
         return false;
@@ -484,9 +529,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       if (shifts.size > 0 && !shifts.has((r.shift || "").trim().toLowerCase())) {
         return false;
       }
-      if (itemKeys.size > 0) {
-        const rKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
-        if (!itemKeys.has(rKey)) return false;
+      if (itemKeys.size > 0 || hasGroupFilter) {
+        const hasItemIdentity = Boolean((r.itemName || "").trim() || (r.itemId || "").trim());
+        if (!hasItemIdentity) {
+          if (itemKeys.size > 0) return false;
+          if (hasGroupFilter && !includeUngrouped) return false;
+        } else {
+          const rKey = resolveRowItemKey(r.itemName, undefined, r.itemId);
+          if (itemKeys.size > 0 && !itemKeys.has(rKey)) return false;
+          if (hasGroupFilter) {
+            const gid = itemGroupIdByCanonicalKey.get(rKey) ?? null;
+            if (!matchesSelectedItemGroups(gid, selectedGroupKeys)) return false;
+          }
+        }
       }
       if (machineIds.size > 0) {
         const mKey = (r.machineId || r.machineName || "").trim();
@@ -494,7 +549,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       }
       return true;
     });
-  }, [enrichedAllRows, activeFilterSets, resolveRowItemKey]);
+  }, [enrichedAllRows, activeFilterSets, selectedGroupKeys, resolveRowItemKey, itemGroupIdByCanonicalKey]);
 
   const machineFilteredItemKeys = useMemo(() => {
     if (activeFilterSets.machineIds.size === 0) return null;
@@ -509,6 +564,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   // Filtered shift-level finished goods totals reflecting active filters
   const filteredShiftItemTotals = useMemo(() => {
     const { lines, shifts, itemKeys } = activeFilterSets;
+    const hasGroupFilter = selectedGroupKeys.length > 0;
     return historicalItemProduction.filter((r) => {
       if (lines.size > 0 && !lines.has((r.line || "").trim().toLowerCase())) {
         return false;
@@ -520,16 +576,21 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       if (itemKeys.size > 0 && !itemKeys.has(rKey)) {
         return false;
       }
+      if (hasGroupFilter) {
+        const gid = itemGroupIdByCanonicalKey.get(rKey) ?? null;
+        if (!matchesSelectedItemGroups(gid, selectedGroupKeys)) return false;
+      }
       if (machineFilteredItemKeys && !machineFilteredItemKeys.has(rKey)) {
         return false;
       }
       return true;
     });
-  }, [historicalItemProduction, activeFilterSets, machineFilteredItemKeys, resolveRowItemKey]);
+  }, [historicalItemProduction, activeFilterSets, selectedGroupKeys, machineFilteredItemKeys, resolveRowItemKey, itemGroupIdByCanonicalKey]);
 
   // Filtered Month-To-Date Pre-QC production reflecting active filters
   const filteredMtdItemTotals = useMemo(() => {
     const { lines, shifts, itemKeys } = activeFilterSets;
+    const hasGroupFilter = selectedGroupKeys.length > 0;
     return mtdItemProduction.filter((r) => {
       if (lines.size > 0 && !lines.has((r.line || "").trim().toLowerCase())) {
         return false;
@@ -541,12 +602,16 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       if (itemKeys.size > 0 && !itemKeys.has(rKey)) {
         return false;
       }
+      if (hasGroupFilter) {
+        const gid = itemGroupIdByCanonicalKey.get(rKey) ?? null;
+        if (!matchesSelectedItemGroups(gid, selectedGroupKeys)) return false;
+      }
       if (machineFilteredItemKeys && !machineFilteredItemKeys.has(rKey)) {
         return false;
       }
       return true;
     });
-  }, [mtdItemProduction, activeFilterSets, machineFilteredItemKeys, resolveRowItemKey]);
+  }, [mtdItemProduction, activeFilterSets, selectedGroupKeys, machineFilteredItemKeys, resolveRowItemKey, itemGroupIdByCanonicalKey]);
 
   const monthStartIso = useMemo(
     () => (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? `${toDate.slice(0, 7)}-01` : ""),
@@ -571,6 +636,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
   const filteredQcInspections = useMemo(() => {
     const { lines, shifts, itemKeys, machineIds } = activeFilterSets;
+    const hasGroupFilter = selectedGroupKeys.length > 0;
     return qcInspections.filter((q) => {
       if (lines.size > 0 && !lines.has((q.line || "").trim().toLowerCase())) {
         return false;
@@ -582,6 +648,10 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       if (itemKeys.size > 0 && !itemKeys.has(qKey)) {
         return false;
       }
+      if (hasGroupFilter) {
+        const gid = itemGroupIdByCanonicalKey.get(qKey) ?? null;
+        if (!matchesSelectedItemGroups(gid, selectedGroupKeys)) return false;
+      }
       if (machineIds.size > 0 && itemKeys.size === 0) {
         const hasBlamedMachine = inspectionIdsForMachines.has(q.id);
         const ranOnMachine = machineFilteredItemKeys ? machineFilteredItemKeys.has(qKey) : false;
@@ -592,9 +662,11 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
   }, [
     qcInspections,
     activeFilterSets,
+    selectedGroupKeys,
     inspectionIdsForMachines,
     machineFilteredItemKeys,
     resolveRowItemKey,
+    itemGroupIdByCanonicalKey,
   ]);
 
   // Overall OEE Metrics reflecting active filters
@@ -615,7 +687,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       filteredQcInspections,
       masterData?.items,
       filteredMtdItemTotals,
-      mtdRangeLabel
+      mtdRangeLabel,
+      masterData?.itemGroups
     );
   }, [
     filteredRows,
@@ -625,6 +698,97 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     masterData?.items,
     filteredMtdItemTotals,
     mtdRangeLabel,
+    masterData?.itemGroups,
+  ]);
+
+  const productGroupBuckets = useMemo(() => {
+    const groupMetaMap = new Map<number, ItemGroup>();
+    for (const g of masterData?.itemGroups || []) {
+      groupMetaMap.set(g.id, g);
+    }
+
+    const logsByItemKey = new Map<string, EnrichedAnalyticsRow[]>();
+    for (const r of filteredRows) {
+      const k = resolveRowItemKey(r.itemName, undefined, r.itemId);
+      if (!k) continue;
+      const arr = logsByItemKey.get(k) || [];
+      arr.push(r);
+      logsByItemKey.set(k, arr);
+    }
+
+    const buckets = new Map<
+      string,
+      {
+        key: string;
+        group: ItemGroup | null;
+        label: string;
+        items: ProductMatrixItem[];
+      }
+    >();
+
+    for (const prod of productMatrix) {
+      const gid = prod.itemGroupId ?? null;
+      const groupObj = gid != null ? groupMetaMap.get(gid) || null : null;
+      const bucketKey = groupObj ? `grp_${groupObj.id}` : "__UNGROUPED__";
+      const label = groupObj ? groupObj.name : "Ungrouped Items";
+      const existing = buckets.get(bucketKey);
+      if (existing) {
+        existing.items.push(prod);
+      } else {
+        buckets.set(bucketKey, {
+          key: bucketKey,
+          group: groupObj,
+          label,
+          items: [prod],
+        });
+      }
+    }
+
+    return Array.from(buckets.values())
+      .map((b) => {
+        let rangePreQc = 0;
+        let mtdPreQc = 0;
+        let cumOrderProd = 0;
+        const groupRows: EnrichedAnalyticsRow[] = [];
+        for (const it of b.items) {
+          rangePreQc += it.preQcProduction ?? it.finishedProduction ?? 0;
+          mtdPreQc += it.cumulativeMtdProd ?? 0;
+          const orderVal =
+            orderProgressByItemKey[it.productKey] ??
+            it.cumulativeMtdProd ??
+            it.preQcProduction ??
+            0;
+          cumOrderProd += orderVal;
+          const itemLogs = logsByItemKey.get(it.productKey);
+          if (itemLogs) groupRows.push(...itemLogs);
+        }
+        const metrics = calculateOeeMetrics(groupRows);
+        const orderQty = b.group?.orderQty ?? 0;
+        const orderPct =
+          orderQty > 0 ? Math.min(999, Math.round((cumOrderProd / orderQty) * 100)) : 0;
+        const remainingQty = orderQty > 0 ? Math.max(0, orderQty - cumOrderProd) : 0;
+        return {
+          ...b,
+          rangePreQc,
+          mtdPreQc,
+          cumOrderProd,
+          orderQty,
+          orderPct,
+          remainingQty,
+          metrics,
+        };
+      })
+      .sort((a, b) => {
+        if (a.group === null && b.group !== null) return 1;
+        if (a.group !== null && b.group === null) return -1;
+        return a.label.localeCompare(b.label);
+      });
+  }, [
+    productMatrix,
+    masterData?.itemGroups,
+    filteredRows,
+    resolveRowItemKey,
+    orderProgressByItemKey,
   ]);
 
   // Tab 2: Line Rollups
@@ -1196,12 +1360,29 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         selectedItemKeys.length > 0
           ? selectedItemKeys.map((k) => itemLabelByKey.get(k) || k).join(", ")
           : undefined,
+      group:
+        selectedGroupKeys.length > 0
+          ? selectedGroupKeys
+              .map((gKey) => getItemGroupDisplayLabel(gKey, masterData?.itemGroups))
+              .join(", ")
+          : undefined,
       machine:
         selectedMachineIds.length > 0
           ? selectedMachineIds.map((id) => machineLabelById.get(id) || id).join(", ")
           : undefined,
     }),
-    [fromDate, toDate, selectedLines, selectedShifts, selectedItemKeys, selectedMachineIds, itemLabelByKey, machineLabelById]
+    [
+      fromDate,
+      toDate,
+      selectedLines,
+      selectedShifts,
+      selectedItemKeys,
+      selectedGroupKeys,
+      selectedMachineIds,
+      itemLabelByKey,
+      masterData?.itemGroups,
+      machineLabelById,
+    ]
   );
 
   const handleExportFilteredWorkbook = useCallback(async () => {
@@ -1212,7 +1393,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       }
       setIsExportingFiltered(true);
       const { exportFilteredAnalyticsWorkbook } = await import("@/services/excelExport");
-        await exportFilteredAnalyticsWorkbook({
+      await exportFilteredAnalyticsWorkbook({
         filteredRows,
         activeFilters: activeFiltersMeta,
         periodGranularity,
@@ -1221,6 +1402,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         mtdItemTotals: filteredMtdItemTotals,
         mtdRangeLabel,
         qcInspections: filteredQcInspections,
+        groupByItemGroup: productGroupByItemGroup,
       });
       notifySuccess(
         "Excel Export Complete",
@@ -1241,6 +1423,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
     filteredMtdItemTotals,
     mtdRangeLabel,
     filteredQcInspections,
+    productGroupByItemGroup,
     fromDate,
     toDate,
     notifySuccess,
@@ -1331,6 +1514,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
           machineGroupBy,
           groupedMachines: groupedMachineMatrix,
           machineMatrixView,
+          groupByItemGroup: productGroupByItemGroup,
         });
 
         const tabNames: Record<Exclude<TabType, "daily_sheet">, string> = {
@@ -1371,6 +1555,7 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
       machineGroupBy,
       groupedMachineMatrix,
       machineMatrixView,
+      productGroupByItemGroup,
       fromDate,
       toDate,
       notifySuccess,
@@ -1680,6 +1865,19 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
               <X className="w-3 h-3 text-slate-400" />
             </button>
           ))}
+          {selectedGroupKeys.map((gKey) => (
+            <button
+              key={`chip_group_${gKey}`}
+              type="button"
+              onClick={() => removeFilterChip("group", gKey)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-300 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer transition-colors"
+            >
+              <span className="max-w-[180px] truncate">
+                Group: {getItemGroupDisplayLabel(gKey, masterData?.itemGroups)}
+              </span>
+              <X className="w-3 h-3 text-indigo-400 shrink-0" />
+            </button>
+          ))}
           {selectedItemKeys.map((itemKey) => (
             <button
               key={`chip_item_${itemKey}`}
@@ -1801,6 +1999,20 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setProductGroupByItemGroup((prev) => !prev)}
+                  className={`min-h-[36px] px-3 py-1.5 text-xs font-bold rounded-lg border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    productGroupByItemGroup
+                      ? "bg-indigo-600 border-indigo-600 text-white shadow-2xs"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                  }`}
+                  title="Roll up items under their parent Item Group & client blanket order"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Group by Item Group</span>
+                </button>
+
+                <button
+                  type="button"
                   disabled={productMatrix.length === 0 || isExportingTab}
                   onClick={() => handleExportActiveTab("product")}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-2xs transition-colors cursor-pointer"
@@ -1821,8 +2033,8 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                 No product manufacturing data found for current filters.
               </div>
             ) : (
-              <div className="space-y-3">
-                {productMatrix.map((prod) => {
+              (() => {
+                const renderProductCard = (prod: ProductMatrixItem) => {
                   const isMachineOpView = productMatrixView === "machineOp";
                   const isExpanded =
                     isMachineOpView && !collapsedMachineOpProducts.has(prod.productKey);
@@ -1856,11 +2068,16 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                             </button>
                           )}
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <h4 className="text-sm font-extrabold text-slate-900">{prod.productName}</h4>
                               {prod.productCode && (
                                 <span className="text-[11px] font-mono font-bold text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded">
                                   {prod.productCode}
+                                </span>
+                              )}
+                              {prod.itemGroupName && (
+                                <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                  {prod.itemGroupName}
                                 </span>
                               )}
                             </div>
@@ -2247,8 +2464,136 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
                       )}
                     </div>
                   );
-                })}
-              </div>
+                };
+
+                if (!productGroupByItemGroup) {
+                  return <div className="space-y-3">{productMatrix.map(renderProductCard)}</div>;
+                }
+
+                return (
+                  <div className="space-y-4">
+                    {productGroupBuckets.map((grp) => {
+                      const pctClamped = Math.min(100, Math.max(0, grp.orderPct));
+                      const barColor =
+                        grp.orderPct >= 100
+                          ? "bg-emerald-500"
+                          : grp.orderPct >= 65
+                            ? "bg-indigo-600"
+                            : "bg-amber-500";
+                      return (
+                        <div
+                          key={grp.key}
+                          className="rounded-xl border border-indigo-200/80 bg-white overflow-hidden shadow-2xs"
+                        >
+                          {/* Item Group Header Band */}
+                          <div className="p-3.5 bg-gradient-to-r from-indigo-50/90 via-slate-50 to-white border-b border-indigo-200/70 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <Layers className="w-4 h-4 text-indigo-600 shrink-0" />
+                                  <h4 className="text-sm font-extrabold text-slate-900">
+                                    {grp.label}
+                                  </h4>
+                                  {grp.group?.clientName && (
+                                    <span className="text-[11px] font-semibold text-indigo-800 bg-indigo-100/80 px-2 py-0.5 rounded-full">
+                                      {grp.group.clientName}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">
+                                    {grp.items.length}{" "}
+                                    {grp.items.length === 1 ? "item" : "items"}
+                                  </span>
+                                  {grp.group?.orderStartDate && (
+                                    <span className="text-[11px] text-slate-500">
+                                      Order since {formatDisplayDate(grp.group.orderStartDate)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                                <div className="text-right px-2.5 py-1 bg-emerald-50 rounded border border-emerald-200">
+                                  <span className="text-[10px] text-emerald-700 font-bold uppercase block tracking-wider">
+                                    Range Prod (Pre-QC)
+                                  </span>
+                                  <span className="font-mono font-extrabold text-emerald-900 tabular-nums">
+                                    {grp.rangePreQc.toLocaleString()} pcs
+                                  </span>
+                                </div>
+                                <div className="text-right px-2.5 py-1 bg-slate-100 rounded border border-slate-200">
+                                  <span className="text-[10px] text-slate-600 font-bold uppercase block tracking-wider">
+                                    Cum. Prod (MTD)
+                                  </span>
+                                  <span className="font-mono font-extrabold text-slate-900 tabular-nums">
+                                    {grp.mtdPreQc.toLocaleString()} pcs
+                                  </span>
+                                </div>
+                                <div className="text-right pl-2 border-l border-slate-200">
+                                  <span className="text-[10px] text-slate-500 uppercase block">
+                                    Quality (Post-QC)
+                                  </span>
+                                  <span
+                                    className={`font-mono font-bold ${OEE_METRIC_COLORS.quality.textClass}`}
+                                  >
+                                    {grp.metrics.qualityPct}%
+                                  </span>
+                                </div>
+                                <div className="text-right pl-2 border-l border-slate-200">
+                                  <span className="text-[10px] text-slate-500 uppercase block">
+                                    Group OEE
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-xs font-black border ${getOeeBadgeClass(
+                                      grp.metrics.oeePct
+                                    )}`}
+                                  >
+                                    {grp.metrics.oeePct}%
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Live Blanket Order Progress Bar */}
+                            {grp.orderQty > 0 && (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-bold text-slate-700">
+                                    Order Progress
+                                  </span>
+                                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                    {grp.cumOrderProd.toLocaleString()} /{" "}
+                                    {grp.orderQty.toLocaleString()} pcs ({grp.orderPct}%) ·{" "}
+                                    <span
+                                      className={
+                                        grp.remainingQty === 0
+                                          ? "text-emerald-700"
+                                          : "text-amber-700"
+                                      }
+                                    >
+                                      {grp.remainingQty.toLocaleString()} left
+                                    </span>
+                                  </span>
+                                </div>
+                                <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${barColor}`}
+                                    style={{ width: `${pctClamped}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Group Member Cards */}
+                          <div className="p-2.5 sm:p-3 space-y-2.5 bg-slate-50/40">
+                            {grp.items.map(renderProductCard)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()
             )}
           </div>
         )}
@@ -5539,10 +5884,13 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
         onClose={() => setIsFilterModalOpen(false)}
         availableLines={availableFilterOptions.lines}
         availableShifts={availableFilterOptions.shifts}
+        itemGroups={masterData?.itemGroups || []}
+        itemCountByGroupKey={availableFilterOptions.itemCountByGroupKey}
         availableItems={availableFilterOptions.items}
         availableMachines={availableFilterOptions.machines}
         selectedLines={selectedLines}
         selectedShifts={selectedShifts}
+        selectedGroupKeys={selectedGroupKeys}
         selectedItemKeys={selectedItemKeys}
         selectedMachineIds={selectedMachineIds}
         onApply={applyFilters}

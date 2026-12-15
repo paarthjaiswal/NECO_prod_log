@@ -23,6 +23,7 @@ import {
 } from "@/types";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { formatDisplayDate } from "@/lib/dateFormat";
+import { parseOperationsList } from "@/lib/itemOperations";
 import { Spinner } from "@/components/LoadingIndicators";
 import { useFeedback } from "@/context/FeedbackContext";
 import {
@@ -249,21 +250,21 @@ export const QcBatchInspectorModal: React.FC<QcBatchInspectorModalProps> = ({
         (itemCodeLower &&
           (item.itemCode || "").trim().toLowerCase() === itemCodeLower);
       if (!matches) continue;
-      const op = (item.operation || "").trim();
-      if (!op) continue;
-      const key = op.toLowerCase();
-      if (!shiftSet.has(key) && !result.has(key)) {
-        result.set(key, op);
+      for (const op of parseOperationsList(item.operation)) {
+        const key = op.toLowerCase();
+        if (!shiftSet.has(key) && !result.has(key)) {
+          result.set(key, op);
+        }
       }
     }
 
     for (const ct of masterData.cycleTimes || []) {
       if (batch.itemId && ct.itemId !== batch.itemId) continue;
-      const op = (ct.operation || "").trim();
-      if (!op) continue;
-      const key = op.toLowerCase();
-      if (!shiftSet.has(key) && !result.has(key)) {
-        result.set(key, op);
+      for (const op of parseOperationsList(ct.operation)) {
+        const key = op.toLowerCase();
+        if (!shiftSet.has(key) && !result.has(key)) {
+          result.set(key, op);
+        }
       }
     }
 

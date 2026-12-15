@@ -12,6 +12,8 @@ import {
   isMergedSplitGroup,
 } from "@/lib/splitAllocation";
 import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
+import { normalizeItemText } from "@/lib/itemKey";
+import { groupMasterItems, parseOperationsList } from "@/lib/itemOperations";
 
 /**
  * Sums the 4 downtime categories (NO/DISC, CHANGE, POWER, OPERATOR).
@@ -91,28 +93,27 @@ export function buildCanonicalItemKey(itemCode?: string | null, itemName?: strin
 }
 
 /**
- * Deduplicates ItemMaster array by normalized itemName and/or itemCode
- * so each unique component/part appears only once in dropdown menus.
+ * Deduplicates ItemMaster array via groupMasterItems (normalized itemName/itemCode)
+ * so each unique component/part appears strictly once in dropdown menus.
  */
 export function getUniqueItems(items: ItemMaster[]): ItemMaster[] {
   if (!items || items.length === 0) return [];
-  const seen = new Set<string>();
-  const unique: ItemMaster[] = [];
-
-  for (const item of items) {
-    if (!item) continue;
-    const nameKey = (item.itemName || "").trim().toLowerCase();
-    const codeKey = (item.itemCode || "").trim().toLowerCase();
-    const key = codeKey ? `${codeKey}:::${nameKey}` : nameKey;
-    if (!key) continue;
-
-    if (!seen.has(key)) {
-      seen.add(key);
-      unique.push(item);
-    }
+  const grouped = groupMasterItems(items);
+  const byId = new Map<string, ItemMaster>();
+  for (const it of items) {
+    if (it?.id) byId.set(it.id, it);
   }
-
-  return unique;
+  return grouped.map((g) => {
+    const primary = byId.get(g.rowIds[0]);
+    return {
+      id: g.rowIds[0] || g.canonicalKey,
+      itemCode: g.code || primary?.itemCode || "",
+      itemName: g.name,
+      operation: g.operations.map((o) => o.name).join(", "),
+      itemGroupId: g.itemGroupId,
+      itemGroupName: g.itemGroupName,
+    };
+  });
 }
 
 /**
@@ -124,34 +125,33 @@ export function getSiblingItemIds(
 ): string[] {
   if (!itemId || !itemId.trim() || !items || items.length === 0) return [];
   const cleanId = itemId.trim().toLowerCase();
+  const normIdText = normalizeItemText(itemId);
   if (!cleanId) return [];
 
-  const baseItem = items.find(
-    (it) => {
-      if (!it) return false;
-      const itId = (it.id || "").trim().toLowerCase();
-      const itCode = (it.itemCode || "").trim().toLowerCase();
-      const itName = (it.itemName || "").trim().toLowerCase();
-      return (
-        (itId.length > 0 && itId === cleanId) ||
-        (itCode.length > 0 && itCode === cleanId) ||
-        (itName.length > 0 && itName === cleanId)
-      );
-    }
-  );
+  const baseItem = items.find((it) => {
+    if (!it) return false;
+    const itId = (it.id || "").trim().toLowerCase();
+    const itCode = normalizeItemText(it.itemCode);
+    const itName = normalizeItemText(it.itemName);
+    return (
+      (itId.length > 0 && itId === cleanId) ||
+      (itCode.length > 0 && itCode === normIdText) ||
+      (itName.length > 0 && itName === normIdText)
+    );
+  });
 
   if (!baseItem) return [itemId.trim()];
 
-  const baseName = (baseItem.itemName || "").trim().toLowerCase();
-  const baseCode = (baseItem.itemCode || "").trim().toLowerCase();
+  const baseName = normalizeItemText(baseItem.itemName);
+  const baseCode = normalizeItemText(baseItem.itemCode);
 
   const siblingIds = new Set<string>();
   if (baseItem.id && baseItem.id.trim()) siblingIds.add(baseItem.id.trim());
 
   for (const it of items) {
     if (!it) continue;
-    const itName = (it.itemName || "").trim().toLowerCase();
-    const itCode = (it.itemCode || "").trim().toLowerCase();
+    const itName = normalizeItemText(it.itemName);
+    const itCode = normalizeItemText(it.itemCode);
 
     const matchesName = Boolean(baseName.length > 0 && itName.length > 0 && itName === baseName);
     const matchesCode = Boolean(baseCode.length > 0 && itCode.length > 0 && itCode === baseCode);
@@ -262,11 +262,12 @@ export function getOperationsForItem(
 
   const opsByLower = new Map<string, string>();
   const addAtomicOp = (rawOp?: string | null) => {
-    const clean = normalizeOperationLabel(rawOp);
-    if (!clean) return;
-    const key = clean.toLowerCase();
-    if (!opsByLower.has(key)) {
-      opsByLower.set(key, clean);
+    const parsed = parseOperationsList(rawOp);
+    for (const clean of parsed) {
+      const key = clean.toLowerCase();
+      if (!opsByLower.has(key)) {
+        opsByLower.set(key, clean);
+      }
     }
   };
 

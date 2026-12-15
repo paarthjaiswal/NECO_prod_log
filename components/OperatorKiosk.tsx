@@ -28,6 +28,7 @@ import {
 } from "@/services/downtimePalette";
 import { getDtCategoryColor } from "@/lib/metricColors";
 import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
+import { parseOperationsList } from "@/lib/itemOperations";
 import {
   MachineShiftRow,
   MasterDataState,
@@ -2290,8 +2291,10 @@ export function OperatorKiosk({
         const sameName = cleanName && (it.itemName || "").trim().toLowerCase() === cleanName;
         return it.id === currentItem.id || sameCode || sameName;
       });
-      const alreadyExists = siblingOps.some(
-        (it) => normalizeOperationLabel(it.operation).toLowerCase() === cleanOp.toLowerCase()
+      const alreadyExists = siblingOps.some((it) =>
+        parseOperationsList(it.operation).some(
+          (op) => op.toLowerCase() === cleanOp.toLowerCase()
+        )
       );
       if (alreadyExists) {
         setQuickAddError(`Operation "${cleanOp}" already exists for this item.`);

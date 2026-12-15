@@ -1,4 +1,4 @@
-import { ItemMaster, ShiftItemProductionRow } from "@/types";
+import { ItemGroup, ItemMaster, ShiftItemProductionRow } from "@/types";
 
 export interface CanonicalItemInput {
   itemId?: string | null;
@@ -11,6 +11,8 @@ export interface CanonicalItemResolved {
   canonicalKey: string;
   displayName: string;
   displayCode: string;
+  itemGroupId: number | null;
+  itemGroupName: string | null;
 }
 
 export interface CanonicalItemLookup {
@@ -61,13 +63,21 @@ export function sanitizeDisplayItemCode(
  */
 export function buildCanonicalItemLookup(
   masterItems?: ItemMaster[],
-  prodRows?: ShiftItemProductionRow[]
+  prodRows?: ShiftItemProductionRow[],
+  itemGroups?: ItemGroup[]
 ): CanonicalItemLookup {
   const byId = new Map<string, CanonicalItemResolved>();
   const byName = new Map<string, CanonicalItemResolved>();
   const byCode = new Map<string, CanonicalItemResolved>();
   const byKey = new Map<string, CanonicalItemResolved>();
   const entriesByCanonical = new Map<string, CanonicalItemResolved>();
+
+  const groupNameById = new Map<number, string>();
+  for (const g of itemGroups || []) {
+    if (g && typeof g.id === "number" && g.name) {
+      groupNameById.set(g.id, g.name);
+    }
+  }
 
   const registerEntry = (
     entry: CanonicalItemResolved,
@@ -103,12 +113,23 @@ export function buildCanonicalItemLookup(
     const canonicalKey = normName || normCode || String(it.id || "").trim();
     if (!canonicalKey) continue;
 
+    const rawGroupId =
+      typeof it.itemGroupId === "number" && it.itemGroupId > 0
+        ? it.itemGroupId
+        : null;
+    const rawGroupName =
+      rawGroupId !== null
+        ? groupNameById.get(rawGroupId) || it.itemGroupName || null
+        : null;
+
     let entry = entriesByCanonical.get(canonicalKey);
     if (!entry) {
       entry = {
         canonicalKey,
         displayName: cleanName || cleanCode || canonicalKey,
         displayCode: cleanCode,
+        itemGroupId: rawGroupId,
+        itemGroupName: rawGroupName,
       };
       entriesByCanonical.set(canonicalKey, entry);
     } else {
@@ -117,6 +138,10 @@ export function buildCanonicalItemLookup(
       }
       if (!entry.displayName && cleanName) {
         entry.displayName = cleanName;
+      }
+      if (entry.itemGroupId === null && rawGroupId !== null) {
+        entry.itemGroupId = rawGroupId;
+        entry.itemGroupName = rawGroupName;
       }
     }
 
@@ -154,6 +179,8 @@ export function buildCanonicalItemLookup(
             normalizeItemText(rawKey) !== normalizeItemText(cleanName)
               ? rawKey
               : ""),
+          itemGroupId: null,
+          itemGroupName: null,
         };
         entriesByCanonical.set(canonicalKey, existing);
       }
@@ -215,6 +242,8 @@ export function resolveCanonicalItem(
         canonicalKey: matched.canonicalKey,
         displayName: matched.displayName || rawName || rawCode || rawId,
         displayCode: matched.displayCode || fallbackCode,
+        itemGroupId: matched.itemGroupId ?? null,
+        itemGroupName: matched.itemGroupName ?? null,
       };
     }
   }
@@ -235,5 +264,49 @@ export function resolveCanonicalItem(
     canonicalKey,
     displayName,
     displayCode: cleanCode || cleanKeyAsCode,
+    itemGroupId: null,
+    itemGroupName: null,
   };
+}
+
+export const UNGROUPED_GROUP_KEY = "__UNGROUPED__";
+
+export function getItemGroupKey(
+  itemGroupId: number | null | undefined
+): string {
+  return typeof itemGroupId === "number" && itemGroupId > 0
+    ? String(itemGroupId)
+    : UNGROUPED_GROUP_KEY;
+}
+
+export function matchesSelectedItemGroups(
+  itemGroupId: number | null | undefined,
+  selectedGroupKeys: string[]
+): boolean {
+  if (!selectedGroupKeys || selectedGroupKeys.length === 0) return true;
+  const key = getItemGroupKey(itemGroupId);
+  return selectedGroupKeys.includes(key);
+}
+
+export function getGroupFilterButtonLabel(
+  selectedGroupKeys: string[],
+  itemGroups: ItemGroup[] = []
+): string {
+  if (!selectedGroupKeys || selectedGroupKeys.length === 0) return "All Groups";
+  if (selectedGroupKeys.length === 1) {
+    const onlyKey = selectedGroupKeys[0];
+    if (onlyKey === UNGROUPED_GROUP_KEY) return "Group: Ungrouped";
+    const found = itemGroups.find((g) => String(g.id) === onlyKey);
+    return found ? `Group: ${found.name}` : `Group #${onlyKey}`;
+  }
+  return `Groups (${selectedGroupKeys.length})`;
+}
+
+export function getItemGroupDisplayLabel(
+  groupKey: string,
+  itemGroups: ItemGroup[] = []
+): string {
+  if (groupKey === UNGROUPED_GROUP_KEY) return "Ungrouped";
+  const found = itemGroups.find((g) => String(g.id) === groupKey);
+  return found ? found.name : `Group #${groupKey}`;
 }

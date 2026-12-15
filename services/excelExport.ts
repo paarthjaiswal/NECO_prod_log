@@ -29,9 +29,11 @@ import {
   MachineShiftRow,
   MachineMaster,
   MasterDataState,
+  ItemGroup,
   ItemProductionRollup,
   ShiftItemProductionRow,
   QcBatchInspection,
+  RunSheetItemRow,
   RunSheetMonthData,
 } from "@/types";
 import { calculateTotalBreakdown, buildCanonicalItemKey } from "@/services/storageService";
@@ -1276,6 +1278,7 @@ export interface ActiveFiltersMetadata {
   toDate: string;
   line?: string;
   shift?: string;
+  group?: string;
   product?: string;
   machine?: string;
   operator?: string;
@@ -1306,6 +1309,9 @@ export function buildFilterMetadataRows(filters: ActiveFiltersMetadata): (string
   ]);
   rows.push(["LINE FILTER", filters.line && filters.line !== "all" ? filters.line : "All Lines"]);
   rows.push(["SHIFT FILTER", filters.shift && filters.shift !== "all" ? filters.shift : "All Shifts"]);
+  if (filters.group && filters.group !== "all") {
+    rows.push(["ITEM GROUP FILTER", filters.group]);
+  }
   if (filters.product && filters.product !== "all") {
     rows.push(["PRODUCT FILTER", filters.product]);
   }
@@ -1350,6 +1356,9 @@ export function buildFilterMetadataList(filters: ActiveFiltersMetadata): Array<{
     value: filters.shift && filters.shift !== "all" ? filters.shift : "All Shifts",
   });
 
+  if (filters.group && filters.group !== "all") {
+    list.push({ label: "ITEM GROUP FILTER", value: filters.group });
+  }
   if (filters.product && filters.product !== "all") {
     list.push({ label: "PRODUCT FILTER", value: filters.product });
   }
@@ -2933,6 +2942,7 @@ export interface ExportFilteredAnalyticsParams {
   mtdItemTotals?: ShiftItemProductionRow[];
   mtdRangeLabel?: string;
   qcInspections?: QcBatchInspection[];
+  groupByItemGroup?: boolean;
 }
 
 export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnalyticsParams): Promise<void> {
@@ -2946,6 +2956,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     mtdItemTotals,
     mtdRangeLabel,
     qcInspections = [],
+    groupByItemGroup = false,
   } = params;
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
@@ -3165,7 +3176,8 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     qcInspections,
     masterData?.items,
     mtdItemTotals,
-    mtdRangeLabel
+    mtdRangeLabel,
+    masterData?.itemGroups
   );
   const mtdHeaderLabel = mtdRangeLabel
     ? `Cum. Prod (MTD: ${mtdRangeLabel})`
@@ -3173,6 +3185,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
   const pHeaders = [
     "Product Name",
     "Product Code",
+    "Item Group",
     "Lines",
     "Machine Allocations",
     "Target (Std)",
@@ -3188,28 +3201,83 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     "Qual %",
     "OEE %",
   ];
-  const pRows = products.map((p) => [
-    p.productName,
-    p.productCode || "—",
-    p.lines.join(", ") || "—",
-    p.matrix.length,
-    p.metrics.totalStd,
-    p.metrics.totalActual,
-    p.metrics.goodOutput,
-    p.preQcProduction ?? p.finishedProduction ?? 0,
-    p.cumulativeMtdProd ?? 0,
-    p.qcMetrics?.isQcAssumed
-      ? "Pending QC (100%)"
-      : `${p.qcMetrics.qcPassPct}%`,
-    `${p.metrics.planAchievementPct}%`,
-    p.metrics.downtimeMinutes,
-    `${p.metrics.availabilityPct}%`,
-    formatProdExcel(p.metrics.productivityPctDisplay),
-    `${p.metrics.qualityPct}%`,
-    `${p.metrics.oeePct}%`,
-  ]);
+  const pRows: (string | number)[][] = [];
+  const pRowStyleHints: Record<number, "group_header" | "group_subtotal"> = {};
+
+  const pushProductSummaryRow = (p: (typeof products)[number]) => {
+    pRows.push([
+      p.productName,
+      p.productCode || "—",
+      p.itemGroupName || "Ungrouped",
+      p.lines.join(", ") || "—",
+      p.matrix.length,
+      p.metrics.totalStd,
+      p.metrics.totalActual,
+      p.metrics.goodOutput,
+      p.preQcProduction ?? p.finishedProduction ?? 0,
+      p.cumulativeMtdProd ?? 0,
+      p.qcMetrics?.isQcAssumed
+        ? "Pending QC (100%)"
+        : `${p.qcMetrics.qcPassPct}%`,
+      `${p.metrics.planAchievementPct}%`,
+      p.metrics.downtimeMinutes,
+      `${p.metrics.availabilityPct}%`,
+      formatProdExcel(p.metrics.productivityPctDisplay),
+      `${p.metrics.qualityPct}%`,
+      `${p.metrics.oeePct}%`,
+    ]);
+  };
+
+  if (groupByItemGroup) {
+    const grpMap = new Map<string, { label: string; isUngrouped: boolean; items: (typeof products) }>();
+    for (const p of products) {
+      const key = p.itemGroupId != null ? `grp_${p.itemGroupId}` : "__UNGROUPED__";
+      const label = p.itemGroupName || "Ungrouped Items";
+      const entry = grpMap.get(key);
+      if (entry) entry.items.push(p);
+      else grpMap.set(key, { label, isUngrouped: p.itemGroupId == null, items: [p] });
+    }
+    const sortedGroups = Array.from(grpMap.values()).sort((a, b) => {
+      if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+      return a.label.localeCompare(b.label);
+    });
+    for (const grp of sortedGroups) {
+      const grpAllocs = grp.items.reduce((s, p) => s + p.matrix.length, 0);
+      const grpStd = grp.items.reduce((s, p) => s + p.metrics.totalStd, 0);
+      const grpAct = grp.items.reduce((s, p) => s + p.metrics.totalActual, 0);
+      const grpGood = grp.items.reduce((s, p) => s + p.metrics.goodOutput, 0);
+      const grpPreQc = grp.items.reduce((s, p) => s + (p.preQcProduction ?? p.finishedProduction ?? 0), 0);
+      const grpMtd = grp.items.reduce((s, p) => s + (p.cumulativeMtdProd ?? 0), 0);
+      const grpDt = grp.items.reduce((s, p) => s + p.metrics.downtimeMinutes, 0);
+      pRowStyleHints[pRows.length] = "group_subtotal";
+      pRows.push([
+        `GROUP: ${grp.label} (${grp.items.length} items)`,
+        "—",
+        grp.label,
+        "—",
+        grpAllocs,
+        grpStd,
+        grpAct,
+        grpGood,
+        grpPreQc,
+        grpMtd,
+        "—",
+        grpStd > 0 ? `${Math.round((grpAct / grpStd) * 100)}%` : "0%",
+        grpDt,
+        "—",
+        "—",
+        "—",
+        "—",
+      ]);
+      for (const p of grp.items) pushProductSummaryRow(p);
+    }
+  } else {
+    for (const p of products) pushProductSummaryRow(p);
+  }
+
   const pTotals = [
     "TOTALS / OVERALL",
+    "-",
     "-",
     "-",
     products.reduce((acc, p) => acc + p.matrix.length, 0),
@@ -3234,6 +3302,7 @@ export async function exportFilteredAnalyticsWorkbook(params: ExportFilteredAnal
     headers: pHeaders,
     rows: pRows,
     totalsRow: pTotals,
+    rowStyleHints: Object.keys(pRowStyleHints).length > 0 ? pRowStyleHints : undefined,
   });
   XLSX.utils.book_append_sheet(wb, ws2, sanitizeSheetName("By Product", usedNames));
 
@@ -3646,6 +3715,7 @@ export interface ExportActiveAnalyticsTabParams {
   machineGroupBy?: MachineGroupByMode;
   groupedMachines?: MachineMatrixGroup[];
   machineMatrixView?: "oee" | "dt";
+  groupByItemGroup?: boolean;
 }
 
 export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalyticsTabParams): Promise<void> {
@@ -3663,6 +3733,7 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
     machineGroupBy = "none",
     groupedMachines,
     machineMatrixView = "oee",
+    groupByItemGroup = false,
   } = params;
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
@@ -3686,6 +3757,7 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
     tabHeaders = [
       "Product Name",
       "Product Code",
+      "Item Group",
       "Total Prod (Pre-QC)",
       mtdColHeader,
       "Line",
@@ -3721,15 +3793,18 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
       qcInspections,
       masterData?.items,
       mtdItemTotals,
-      mtdRangeLabel
+      mtdRangeLabel,
+      masterData?.itemGroups
     );
-    for (const p of products) {
+    const appendProductMatrixRows = (p: (typeof products)[number]) => {
       const pPreQc = p.preQcProduction ?? p.finishedProduction ?? 0;
       const pMtd = p.cumulativeMtdProd ?? 0;
+      const grpLabel = p.itemGroupName || "Ungrouped";
       if (p.matrix.length === 0) {
         tabRows.push([
           p.productName,
           p.productCode || "—",
+          grpLabel,
           pPreQc,
           pMtd,
           p.lines.join(", ") || "—",
@@ -3757,12 +3832,13 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
           "100%",
           "0%",
         ]);
-        continue;
+        return;
       }
       for (const m of p.matrix) {
         tabRows.push([
           p.productName,
           p.productCode || "—",
+          grpLabel,
           pPreQc,
           pMtd,
           m.line,
@@ -3791,10 +3867,71 @@ export async function exportActiveAnalyticsTabExcel(params: ExportActiveAnalytic
           `${m.metrics.oeePct}%`,
         ]);
       }
+    };
+
+    if (groupByItemGroup) {
+      tabRowStyleHints = {};
+      const grpMap = new Map<string, { label: string; isUngrouped: boolean; items: (typeof products) }>();
+      for (const p of products) {
+        const key = p.itemGroupId != null ? `grp_${p.itemGroupId}` : "__UNGROUPED__";
+        const label = p.itemGroupName || "Ungrouped Items";
+        const entry = grpMap.get(key);
+        if (entry) entry.items.push(p);
+        else grpMap.set(key, { label, isUngrouped: p.itemGroupId == null, items: [p] });
+      }
+      const sortedGroups = Array.from(grpMap.values()).sort((a, b) => {
+        if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+        return a.label.localeCompare(b.label);
+      });
+      for (const grp of sortedGroups) {
+        const grpPreQc = grp.items.reduce((s, p) => s + (p.preQcProduction ?? p.finishedProduction ?? 0), 0);
+        const grpMtd = grp.items.reduce((s, p) => s + (p.cumulativeMtdProd ?? 0), 0);
+        const grpRuns = grp.items.reduce((s, p) => s + p.metrics.rowCount, 0);
+        const grpStd = grp.items.reduce((s, p) => s + p.metrics.totalStd, 0);
+        const grpAct = grp.items.reduce((s, p) => s + p.metrics.totalActual, 0);
+        const grpGood = grp.items.reduce((s, p) => s + p.metrics.goodOutput, 0);
+        const grpDt = grp.items.reduce((s, p) => s + p.metrics.downtimeMinutes, 0);
+        tabRowStyleHints[tabRows.length] = "group_subtotal";
+        tabRows.push([
+          `GROUP: ${grp.label} (${grp.items.length} items)`,
+          "—",
+          grp.label,
+          grpPreQc,
+          grpMtd,
+          "—",
+          "—",
+          "—",
+          "—",
+          "—",
+          grpRuns,
+          grpStd,
+          grpAct,
+          grpGood,
+          grpStd > 0 ? `${Math.round((grpAct / grpStd) * 100)}%` : "0%",
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          grpDt,
+          "—",
+          "—",
+          "—",
+          "—",
+        ]);
+        for (const p of grp.items) appendProductMatrixRows(p);
+      }
+    } else {
+      for (const p of products) appendProductMatrixRows(p);
     }
 
     tabTotals = [
       "TOTALS / OVERALL",
+      "-",
       "-",
       products.reduce((acc, p) => acc + (p.preQcProduction ?? p.finishedProduction ?? 0), 0),
       products.reduce((acc, p) => acc + (p.cumulativeMtdProd ?? 0), 0),
@@ -5472,14 +5609,28 @@ function formatRunSheetDayHeader(isoDate: string): string {
   return `${dayStr} ${monStr}`;
 }
 
-export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void> {
+export async function exportRunSheetExcel(
+  data: RunSheetMonthData,
+  options?: {
+    groupByItemGroup?: boolean;
+    itemGroups?: ItemGroup[];
+    activeGroupFilter?: string;
+  }
+): Promise<void> {
   const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const ws: XLSXTypes.WorkSheet = {};
   const merges: XLSXTypes.Range[] = [];
   const rowHeights: Array<{ hpt: number }> = [];
 
-  const leftCols = 6; // Item Name, Item Code, Opening Stock, Closing Stock, Total Prod, Total Disp
+  const groupByItemGroup = Boolean(options?.groupByItemGroup);
+  const activeGroupFilter = options?.activeGroupFilter;
+  const groupMetaById = new Map<number, ItemGroup>();
+  for (const g of options?.itemGroups || []) {
+    groupMetaById.set(g.id, g);
+  }
+
+  const leftCols = 7; // Item Name, Item Code, Item Group, Opening Stock, Closing Stock, Total Prod, Total Disp
   const daySubCols = 5; // Prod, Cum. P, Disp, Cum. D, Stock
   const totalCols = leftCols + data.daysInMonth * daySubCols;
 
@@ -5491,7 +5642,7 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
   for (let c = 0; c < totalCols; c++) {
     const addr = XLSX.utils.encode_cell({ r, c });
     ws[addr] = {
-      v: c === 0 ? `MONTHLY ITEM RUN SHEET — ${data.monthKey}` : "",
+      v: c === 0 ? `MONTHLY ITEM RUN SHEET — ${data.monthKey}${activeGroupFilter ? ` (Group: ${activeGroupFilter})` : ""}` : "",
       t: "s",
       s: {
         fill: { fgColor: { rgb: EXCEL_PALETTE.navySlate } },
@@ -5510,6 +5661,9 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
     ["Month Production", data.totals.totalProd],
     ["Month Dispatch", data.totals.totalDispatch],
     ["Closing Stock", data.totals.currentStock],
+    ...(activeGroupFilter
+      ? ([["Item Group Filter", activeGroupFilter]] as Array<[string, string | number]>)
+      : []),
   ];
   rowHeights.push({ hpt: 20 });
   summaryItems.forEach(([label, val], idx) => {
@@ -5560,6 +5714,7 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
   const pinnedLabels = [
     "Item Name",
     "Item Code",
+    "Item Group",
     "Opening Stock",
     "Closing Stock",
     "Total Prod",
@@ -5568,11 +5723,11 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
   pinnedLabels.forEach((label, c) => {
     merges.push({ s: { r: headerTopRow, c }, e: { r: headerSubRow, c } });
     const headerFill =
-      c === 3
+      c === 4
         ? EXCEL_PALETTE.deepEmerald
-        : c === 4
+        : c === 5
           ? EXCEL_PALETTE.royalBlue
-          : c === 5
+          : c === 6
             ? "4338CA"
             : EXCEL_PALETTE.navySlate;
     [headerTopRow, headerSubRow].forEach((rr) => {
@@ -5584,7 +5739,7 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
           font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.white } },
           alignment: {
             vertical: "center",
-            horizontal: c <= 1 ? "left" : "right",
+            horizontal: c <= 2 ? "left" : "right",
             wrapText: true,
           },
           border: {
@@ -5649,29 +5804,30 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
   r += 2;
   const firstDataRow = r;
 
-  // 5. Item Rows
-  data.rows.forEach((row, rowIdx) => {
+  // 5. Item Rows (optionally grouped with Group Subtotal Header Rows)
+  const writeExcelRunSheetItemRow = (row: RunSheetItemRow, rowIdx: number) => {
     rowHeights.push({ hpt: 19 });
     const baseBg = rowIdx % 2 === 0 ? EXCEL_PALETTE.white : EXCEL_PALETTE.softBg;
 
     const pinnedVals: Array<string | number> = [
       row.itemName,
       row.itemCode || "—",
+      row.itemGroupName || "Ungrouped",
       row.openingStock,
       row.currentStock,
       row.totalProd,
       row.totalDispatch,
     ];
     pinnedVals.forEach((val, c) => {
-      const isNegativeStock = c === 3 && row.currentStock < 0;
+      const isNegativeStock = c === 4 && row.currentStock < 0;
       const cellBg = isNegativeStock
         ? EXCEL_PALETTE.oeeRedBg
-        : c === 3
+        : c === 4
           ? EXCEL_PALETTE.oeeGreenBg
           : baseBg;
       const cellColor = isNegativeStock
         ? EXCEL_PALETTE.oeeRedText
-        : c === 3
+        : c === 4
           ? EXCEL_PALETTE.oeeGreenText
           : EXCEL_PALETTE.darkSlate;
       ws[XLSX.utils.encode_cell({ r, c })] = {
@@ -5679,8 +5835,8 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
         t: typeof val === "number" ? "n" : "s",
         s: {
           fill: { fgColor: { rgb: cellBg } },
-          font: { name: "Calibri", sz: 10, bold: c === 0 || c === 3, color: { rgb: cellColor } },
-          alignment: { vertical: "center", horizontal: c <= 1 ? "left" : "right" },
+          font: { name: "Calibri", sz: 10, bold: c === 0 || c === 4, color: { rgb: cellColor } },
+          alignment: { vertical: "center", horizontal: c <= 2 ? "left" : "right" },
           numFmt: typeof val === "number" ? "#,##0" : undefined,
           border: {
             top: thinBorder(EXCEL_PALETTE.gridBorder),
@@ -5736,13 +5892,157 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
     });
 
     r++;
-  });
+  };
+
+  if (groupByItemGroup) {
+    const grpBuckets = new Map<
+      string,
+      { key: string; label: string; group: ItemGroup | null; items: RunSheetItemRow[] }
+    >();
+    for (const row of data.rows) {
+      const gid = row.itemGroupId ?? null;
+      const grp = gid != null ? groupMetaById.get(gid) ?? null : null;
+      const bucketKey = grp ? `grp_${grp.id}` : "__UNGROUPED__";
+      const label = grp ? grp.name : row.itemGroupName || "Ungrouped Items";
+      const entry = grpBuckets.get(bucketKey);
+      if (entry) entry.items.push(row);
+      else grpBuckets.set(bucketKey, { key: bucketKey, label, group: grp, items: [row] });
+    }
+    const sortedSections = Array.from(grpBuckets.values()).sort((a, b) => {
+      if (a.group === null && b.group !== null) return 1;
+      if (a.group !== null && b.group === null) return -1;
+      return a.label.localeCompare(b.label);
+    });
+
+    let globalRowIdx = 0;
+    for (const section of sortedSections) {
+      const grpOpen = section.items.reduce((s, it) => s + it.openingStock, 0);
+      const grpCurrent = section.items.reduce((s, it) => s + it.currentStock, 0);
+      const grpProd = section.items.reduce((s, it) => s + it.totalProd, 0);
+      const grpDisp = section.items.reduce((s, it) => s + it.totalDispatch, 0);
+      const grpOrderQty = section.group?.orderQty ?? 0;
+      const grpOrderProd = section.items.reduce(
+        (s, it) => s + (it.orderProgressQty ?? it.totalProd),
+        0
+      );
+      const grpPct =
+        grpOrderQty > 0
+          ? Math.min(999, Math.round((grpOrderProd / grpOrderQty) * 100))
+          : 0;
+
+      rowHeights.push({ hpt: 21 });
+      const grpBg = "EEF2FF";
+      const grpPinned: Array<string | number> = [
+        `${section.label} (${section.items.length} items)`,
+        section.group?.clientName || "—",
+        grpOrderQty > 0
+          ? `Order: ${grpOrderProd.toLocaleString()}/${grpOrderQty.toLocaleString()} (${grpPct}%)`
+          : section.label,
+        grpOpen,
+        grpCurrent,
+        grpProd,
+        grpDisp,
+      ];
+      grpPinned.forEach((val, c) => {
+        ws[XLSX.utils.encode_cell({ r, c })] = {
+          v: val,
+          t: typeof val === "number" ? "n" : "s",
+          s: {
+            fill: { fgColor: { rgb: grpBg } },
+            font: {
+              name: "Calibri",
+              sz: 10,
+              bold: true,
+              color: {
+                rgb:
+                  c === 4 && grpCurrent < 0
+                    ? EXCEL_PALETTE.oeeRedText
+                    : EXCEL_PALETTE.darkSlate,
+              },
+            },
+            alignment: { vertical: "center", horizontal: c <= 2 ? "left" : "right" },
+            numFmt: typeof val === "number" ? "#,##0" : undefined,
+            border: {
+              top: mediumBorder(EXCEL_PALETTE.borderSlate),
+              bottom: thinBorder(EXCEL_PALETTE.borderSlate),
+              left: thinBorder(EXCEL_PALETTE.kpiBorder),
+              right:
+                c === leftCols - 1
+                  ? mediumBorder(EXCEL_PALETTE.navySlate)
+                  : thinBorder(EXCEL_PALETTE.kpiBorder),
+            },
+          },
+        };
+      });
+
+      data.dates.forEach((_, dIdx) => {
+        const startC = leftCols + dIdx * daySubCols;
+        let dProd = 0;
+        let dCumProd = 0;
+        let dDisp = 0;
+        let dCumDisp = 0;
+        let dClose = 0;
+        for (const it of section.items) {
+          const cell = it.days[dIdx];
+          if (!cell) continue;
+          dProd += cell.prod;
+          dCumProd += cell.cumProd;
+          dDisp += cell.dispatch;
+          dCumDisp += cell.cumDispatch;
+          dClose += cell.closingStock;
+        }
+        const vals = [dProd, dCumProd, dDisp, dCumDisp, dClose];
+        vals.forEach((val, sc) => {
+          const c = startC + sc;
+          ws[XLSX.utils.encode_cell({ r, c })] = {
+            v: val,
+            t: "n",
+            s: {
+              fill: { fgColor: { rgb: grpBg } },
+              font: {
+                name: "Calibri",
+                sz: 9,
+                bold: true,
+                color: {
+                  rgb:
+                    sc === 4 && dClose < 0
+                      ? EXCEL_PALETTE.oeeRedText
+                      : EXCEL_PALETTE.darkSlate,
+                },
+              },
+              alignment: { vertical: "center", horizontal: "right" },
+              numFmt: "#,##0",
+              border: {
+                top: mediumBorder(EXCEL_PALETTE.borderSlate),
+                bottom: thinBorder(EXCEL_PALETTE.borderSlate),
+                left:
+                  sc === 0
+                    ? mediumBorder(EXCEL_PALETTE.borderSlate)
+                    : thinBorder(EXCEL_PALETTE.kpiBorder),
+                right: thinBorder(EXCEL_PALETTE.kpiBorder),
+              },
+            },
+          };
+        });
+      });
+
+      r++;
+      for (const row of section.items) {
+        writeExcelRunSheetItemRow(row, globalRowIdx++);
+      }
+    }
+  } else {
+    data.rows.forEach((row, rowIdx) => {
+      writeExcelRunSheetItemRow(row, rowIdx);
+    });
+  }
 
   // 6. Grand Total Footer Row
   if (data.rows.length > 0) {
     rowHeights.push({ hpt: 22 });
     const pinnedTotals: Array<string | number> = [
       `GRAND TOTALS (${data.rows.length} Items)`,
+      "—",
       "—",
       data.totals.openingStock,
       data.totals.currentStock,
@@ -5756,7 +6056,7 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
         s: {
           fill: { fgColor: { rgb: EXCEL_PALETTE.dividerBorder } },
           font: { name: "Calibri", sz: 10, bold: true, color: { rgb: EXCEL_PALETTE.darkSlate } },
-          alignment: { vertical: "center", horizontal: c <= 1 ? "left" : "right" },
+          alignment: { vertical: "center", horizontal: c <= 2 ? "left" : "right" },
           numFmt: typeof val === "number" ? "#,##0" : undefined,
           border: {
             top: mediumBorder(EXCEL_PALETTE.navySlate),
@@ -5811,6 +6111,7 @@ export async function exportRunSheetExcel(data: RunSheetMonthData): Promise<void
   const cols: Array<{ wch: number }> = [
     { wch: 24 },
     { wch: 11 },
+    { wch: 18 },
     { wch: 13 },
     { wch: 13 },
     { wch: 11 },
@@ -5839,6 +6140,7 @@ export interface ExportYesterdayReportParams {
   overallMetrics: OeeMetrics;
   groupByLabel: string;
   activeLineFilter?: string;
+  activeGroupFilter?: string;
   uniqueMachinesCount: number;
 }
 
@@ -5851,6 +6153,7 @@ export async function exportYesterdayReportExcel(
     overallMetrics,
     groupByLabel,
     activeLineFilter,
+    activeGroupFilter,
     uniqueMachinesCount,
   } = params;
   const XLSX = await loadXlsx();
@@ -5887,9 +6190,9 @@ export async function exportYesterdayReportExcel(
         c === 0
           ? `LAST WORKING DAY PERFORMANCE REPORT — ${displayDate} · ${groupByLabel}${
               activeLineFilter && activeLineFilter !== "ALL"
-                ? ` (${activeLineFilter})`
+                ? ` · ${activeLineFilter}`
                 : ""
-            }`
+            }${activeGroupFilter ? ` · Group: ${activeGroupFilter}` : ""}`
           : "",
       t: "s",
       s: {
@@ -6150,7 +6453,11 @@ export async function exportYesterdayReportExcel(
           : "";
       writeMetricsRow(
         [
-          grp.groupType === "line" ? grp.label : grp.groupType.toUpperCase(),
+          grp.groupType === "line"
+            ? grp.label
+            : grp.groupType === "itemGroup"
+              ? "ITEM GROUP"
+              : grp.groupType.toUpperCase(),
           `${grp.label}${grp.subLabel ? ` [${grp.subLabel}]` : ""} (${countText})${prodSummaryText}`,
           grp.runsCount,
           Math.round(grp.metrics.totalStd),
@@ -6177,7 +6484,11 @@ export async function exportYesterdayReportExcel(
             : "";
         writeMetricsRow(
           [
-            sub.groupType === "line" ? sub.label : sub.groupType.toUpperCase(),
+            sub.groupType === "line"
+              ? sub.label
+              : sub.groupType === "itemGroup"
+                ? "ITEM GROUP"
+                : sub.groupType.toUpperCase(),
             `  ↳ ${sub.label}${sub.subLabel ? ` [${sub.subLabel}]` : ""} (${sub.machines.length} Machines)${subProdText}`,
             sub.runsCount,
             Math.round(sub.metrics.totalStd),

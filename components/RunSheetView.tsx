@@ -14,12 +14,15 @@ import {
   FileSpreadsheet,
   Filter,
   History,
+  Layers,
   RotateCcw,
   Save,
   Search,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import {
+  ItemGroup,
   ItemMaster,
   RunSheetDayCell,
   RunSheetItemRow,
@@ -27,6 +30,14 @@ import {
   RunSheetRawMonthPayload,
 } from "@/types";
 import { buildCanonicalItemKey } from "@/services/storageService";
+import {
+  buildCanonicalItemLookup,
+  getItemGroupDisplayLabel,
+  getItemGroupKey,
+  matchesSelectedItemGroups,
+  resolveCanonicalItem,
+} from "@/lib/itemKey";
+import { ItemGroupFilterPopover } from "@/components/ItemGroupFilterControl";
 import {
   carryOverPreviousMonthStock,
   getMonthlyRunSheet,
@@ -106,6 +117,8 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
   const [monthKey, setMonthKey] = useState<string>(initialRaw.monthKey);
   const [dayWindow, setDayWindow] = useState<DayWindowMode>("full");
   const [itemSearch, setItemSearch] = useState<string>("");
+  const [selectedGroupKeys, setSelectedGroupKeys] = useState<string[]>([]);
+  const [groupByItemGroup, setGroupByItemGroup] = useState<boolean>(false);
   const [activeItemsOnly, setActiveItemsOnly] = useState<boolean>(false);
   const [showDailyStock, setShowDailyStock] = useState<boolean>(false);
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
@@ -200,31 +213,73 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
     [dirtyCount, runWithFeedback, dayWindow, initialTodayIst]
   );
 
+  const itemGroups = useMemo(
+    () => masterData.itemGroups ?? [],
+    [masterData.itemGroups]
+  );
+
+  const itemGroupById = useMemo(() => {
+    const map = new Map<number, ItemGroup>();
+    for (const g of itemGroups) {
+      map.set(g.id, g);
+    }
+    return map;
+  }, [itemGroups]);
+
+  const canonicalLookup = useMemo(
+    () => buildCanonicalItemLookup(masterData.items || [], [], itemGroups),
+    [masterData.items, itemGroups]
+  );
+
   // Deduplicate masterData.items using the exact canonical buildCanonicalItemKey
   // rule used by saveShiftItemProduction, and merge with DB-discovered items.
   const deduplicatedItems = useMemo(() => {
     const itemMap = new Map<
       string,
-      { itemKey: string; itemCode: string; itemName: string }
+      {
+        itemKey: string;
+        itemCode: string;
+        itemName: string;
+        itemGroupId: number | null;
+        itemGroupName: string | null;
+      }
     >();
 
     const mergeItemMeta = (
       rawKey: string,
       rawCode?: string | null,
-      rawName?: string | null
+      rawName?: string | null,
+      explicitGroupId?: number | null,
+      explicitGroupName?: string | null
     ) => {
       const canonical = rawKey.trim().toLowerCase();
       if (!canonical) return;
       const cleanCode = (rawCode || "").trim();
       const cleanName = (rawName || "").trim();
+      const resolved = resolveCanonicalItem(
+        { itemKey: canonical, itemCode: cleanCode, itemName: cleanName },
+        canonicalLookup
+      );
+      const gid = explicitGroupId ?? resolved?.itemGroupId ?? null;
+      const gname =
+        explicitGroupName ??
+        resolved?.itemGroupName ??
+        (gid != null ? itemGroupById.get(gid)?.name ?? null : null);
+
       const prev = itemMap.get(canonical);
       if (!prev) {
         itemMap.set(canonical, {
           itemKey: canonical,
           itemCode: cleanCode,
           itemName: cleanName || cleanCode || canonical,
+          itemGroupId: gid,
+          itemGroupName: gname,
         });
       } else {
+        const nextGid = prev.itemGroupId ?? gid;
+        const nextGname =
+          prev.itemGroupName ??
+          (nextGid != null ? itemGroupById.get(nextGid)?.name ?? gname : null);
         itemMap.set(canonical, {
           itemKey: canonical,
           itemCode: prev.itemCode || cleanCode,
@@ -232,6 +287,8 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
             prev.itemName && prev.itemName !== prev.itemKey
               ? prev.itemName
               : cleanName || prev.itemName || cleanCode || canonical,
+          itemGroupId: nextGid,
+          itemGroupName: nextGname,
         });
       }
     };
@@ -240,7 +297,18 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
       if (!item) continue;
       const key = buildCanonicalItemKey(item.itemCode, item.itemName);
       if (!key) continue;
-      mergeItemMeta(key, item.itemCode, item.itemName);
+      const gname =
+        item.itemGroupName ??
+        (item.itemGroupId != null
+          ? itemGroupById.get(item.itemGroupId)?.name ?? null
+          : null);
+      mergeItemMeta(
+        key,
+        item.itemCode,
+        item.itemName,
+        item.itemGroupId ?? null,
+        gname
+      );
     }
 
     for (const ex of raw.extraItems || []) {
@@ -250,7 +318,16 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
     return Array.from(itemMap.values()).sort((a, b) =>
       a.itemName.localeCompare(b.itemName)
     );
-  }, [masterData.items, raw.extraItems]);
+  }, [masterData.items, raw.extraItems, canonicalLookup, itemGroupById]);
+
+  const itemCountByGroupKey = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of deduplicatedItems) {
+      const gk = getItemGroupKey(item.itemGroupId);
+      counts[gk] = (counts[gk] ?? 0) + 1;
+    }
+    return counts;
+  }, [deduplicatedItems]);
 
   // Compute full Day 1..daysInMonth cumulative inventory math for every unique item
   const filteredMonthData: RunSheetMonthData = useMemo(() => {
@@ -258,11 +335,16 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
     const rows: RunSheetItemRow[] = [];
 
     for (const item of deduplicatedItems) {
+      if (!matchesSelectedItemGroups(item.itemGroupId, selectedGroupKeys)) {
+        continue;
+      }
+
       if (
         q &&
         !item.itemName.toLowerCase().includes(q) &&
         !item.itemCode.toLowerCase().includes(q) &&
-        !item.itemKey.includes(q)
+        !item.itemKey.includes(q) &&
+        !(item.itemGroupName || "").toLowerCase().includes(q)
       ) {
         continue;
       }
@@ -324,6 +406,10 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
         itemKey: item.itemKey,
         itemCode: item.itemCode,
         itemName: item.itemName,
+        itemGroupId: item.itemGroupId,
+        itemGroupName: item.itemGroupName,
+        orderProgressQty:
+          raw.orderProgressByItemKey?.[item.itemKey] ?? cumProd,
         openingStock,
         totalProd: cumProd,
         totalDispatch: cumDispatch,
@@ -379,12 +465,103 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
     };
   }, [
     deduplicatedItems,
+    selectedGroupKeys,
     itemSearch,
     activeItemsOnly,
     openingDrafts,
     dispatchDrafts,
     raw,
   ]);
+
+  const groupedRunSheetSections = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        group: ItemGroup | null;
+        label: string;
+        items: RunSheetItemRow[];
+      }
+    >();
+
+    for (const row of filteredMonthData.rows) {
+      const gid = row.itemGroupId ?? null;
+      const grp = gid != null ? itemGroupById.get(gid) ?? null : null;
+      const bucketKey = grp ? `grp_${grp.id}` : "__UNGROUPED__";
+      const label = grp ? grp.name : row.itemGroupName || "Ungrouped Items";
+      const existing = map.get(bucketKey);
+      if (existing) {
+        existing.items.push(row);
+      } else {
+        map.set(bucketKey, {
+          key: bucketKey,
+          group: grp,
+          label,
+          items: [row],
+        });
+      }
+    }
+
+    return Array.from(map.values())
+      .map((section) => {
+        let openingStock = 0;
+        let currentStock = 0;
+        let totalProd = 0;
+        let totalDispatch = 0;
+        let cumOrderProd = 0;
+        const byDay: RunSheetDayCell[] = filteredMonthData.dates.map(
+          (dateStr, idx) => ({
+            date: dateStr,
+            day: idx + 1,
+            prod: 0,
+            cumProd: 0,
+            dispatch: 0,
+            cumDispatch: 0,
+            closingStock: 0,
+            breakdown: [],
+          })
+        );
+
+        for (const r of section.items) {
+          openingStock += r.openingStock;
+          currentStock += r.currentStock;
+          totalProd += r.totalProd;
+          totalDispatch += r.totalDispatch;
+          cumOrderProd += r.orderProgressQty ?? r.totalProd;
+          for (let i = 0; i < r.days.length; i++) {
+            const c = r.days[i];
+            byDay[i].prod += c.prod;
+            byDay[i].cumProd += c.cumProd;
+            byDay[i].dispatch += c.dispatch;
+            byDay[i].cumDispatch += c.cumDispatch;
+            byDay[i].closingStock += c.closingStock;
+          }
+        }
+
+        const orderQty = section.group?.orderQty ?? 0;
+        const orderPct =
+          orderQty > 0
+            ? Math.min(999, Math.round((cumOrderProd / orderQty) * 100))
+            : 0;
+
+        return {
+          ...section,
+          openingStock,
+          currentStock,
+          totalProd,
+          totalDispatch,
+          cumOrderProd,
+          orderQty,
+          orderPct,
+          byDay,
+        };
+      })
+      .sort((a, b) => {
+        if (a.group === null && b.group !== null) return 1;
+        if (a.group !== null && b.group === null) return -1;
+        return a.label.localeCompare(b.label);
+      });
+  }, [filteredMonthData, itemGroupById]);
 
   // Visible day indices (Cum. P, Cum. D, and Stock ALWAYS start from Day 1!)
   const visibleDayIndices = useMemo(() => {
@@ -656,7 +833,17 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                   const { exportRunSheetExcel } = await import(
                     "@/services/excelExport"
                   );
-                  await exportRunSheetExcel(filteredMonthData);
+                  const activeGroupFilterLabel =
+                    selectedGroupKeys.length > 0
+                      ? selectedGroupKeys
+                          .map((gk) => getItemGroupDisplayLabel(gk, itemGroups))
+                          .join(", ")
+                      : undefined;
+                  await exportRunSheetExcel(filteredMonthData, {
+                    groupByItemGroup,
+                    itemGroups,
+                    activeGroupFilter: activeGroupFilterLabel,
+                  });
                 } catch (err) {
                   console.error("Run sheet export failed:", err);
                   notifyError("Export Failed", "Could not export Item Run Sheet.");
@@ -689,7 +876,11 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
             type="button"
             onClick={() => setIsMobileFiltersOpen((v) => !v)}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
-              isMobileFiltersOpen || activeItemsOnly || dayWindow !== "full"
+              isMobileFiltersOpen ||
+              activeItemsOnly ||
+              dayWindow !== "full" ||
+              selectedGroupKeys.length > 0 ||
+              groupByItemGroup
                 ? "bg-slate-900 border-slate-900 text-white"
                 : "bg-slate-50 border-slate-300 text-slate-800"
             }`}
@@ -742,7 +933,7 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                 ))}
             </div>
 
-            <div className="relative hidden md:block w-56">
+            <div className="relative hidden md:block w-52">
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
@@ -753,6 +944,28 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                 className="w-full pl-8 pr-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:border-slate-700"
               />
             </div>
+
+            <ItemGroupFilterPopover
+              itemGroups={itemGroups}
+              selectedKeys={selectedGroupKeys}
+              onChange={setSelectedGroupKeys}
+              itemCountByGroupKey={itemCountByGroupKey}
+              align="left"
+            />
+
+            <button
+              type="button"
+              onClick={() => setGroupByItemGroup((v) => !v)}
+              className={`min-h-[38px] md:min-h-0 px-2.5 py-1 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                groupByItemGroup
+                  ? "bg-indigo-600 border-indigo-600 text-white shadow-2xs"
+                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}
+              title="Group Run Sheet rows under Item Groups with subtotals and order progress"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Group by Item Group</span>
+            </button>
 
             <button
               type="button"
@@ -816,6 +1029,34 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Active Item Group Chips */}
+        {selectedGroupKeys.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            {selectedGroupKeys.map((gKey) => (
+              <button
+                key={`rs_chip_grp_${gKey}`}
+                type="button"
+                onClick={() =>
+                  setSelectedGroupKeys((prev) => prev.filter((k) => k !== gKey))
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-300 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer transition-colors"
+              >
+                <span className="max-w-[180px] truncate">
+                  Group: {getItemGroupDisplayLabel(gKey, itemGroups)}
+                </span>
+                <X className="w-3 h-3 text-indigo-400 shrink-0" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setSelectedGroupKeys([])}
+              className="px-2 py-1 text-xs font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ==================================================================== */}
@@ -921,8 +1162,8 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
           <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500">
             No items match the current Search / Active Items filter.
           </div>
-        ) : (
-          filteredMonthData.rows.map((row) => {
+        ) : (() => {
+          const renderMobileCard = (row: RunSheetItemRow) => {
             const isExpanded = expandedItems.has(row.itemKey);
             const showAll = showAllDaysForItem.has(row.itemKey);
             const isNegTotalStock = row.currentStock < 0;
@@ -967,10 +1208,19 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                         <h3 className="text-sm font-extrabold text-slate-900 truncate">
                           {row.itemName}
                         </h3>
-                        {hasDistinctCode && (
-                          <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono font-semibold text-slate-700">
-                            {row.itemCode}
-                          </span>
+                        {(hasDistinctCode || row.itemGroupName) && (
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                            {hasDistinctCode && (
+                              <span className="inline-block px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono font-semibold text-slate-700">
+                                {row.itemCode}
+                              </span>
+                            )}
+                            {row.itemGroupName && (
+                              <span className="inline-block px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-semibold text-indigo-700">
+                                {row.itemGroupName}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1169,8 +1419,88 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                 )}
               </div>
             );
-          })
-        )}
+          };
+
+          if (!groupByItemGroup) {
+            return filteredMonthData.rows.map(renderMobileCard);
+          }
+
+          return groupedRunSheetSections.map((section) => (
+            <div key={`mob_grp_${section.key}`} className="space-y-2">
+              <div className="bg-indigo-50/90 border border-indigo-200 rounded-xl p-3 space-y-2 shadow-2xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Layers className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                      <span className="text-xs font-extrabold text-slate-900">
+                        {section.label}
+                      </span>
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-800">
+                        {section.items.length}{" "}
+                        {section.items.length === 1 ? "item" : "items"}
+                      </span>
+                    </div>
+                    {section.group?.clientName && (
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        {section.group.clientName}
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg border text-[11px] font-mono font-black shrink-0 ${
+                      section.currentStock < 0
+                        ? "bg-rose-100 text-rose-800 border-rose-300"
+                        : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                    }`}
+                  >
+                    Stk: {section.currentStock.toLocaleString()}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                  <div className="p-1 rounded bg-white border border-indigo-100">
+                    <span className="text-[9px] font-sans text-slate-500 block uppercase">
+                      Open
+                    </span>
+                    <strong className="text-slate-900">
+                      {section.openingStock.toLocaleString()}
+                    </strong>
+                  </div>
+                  <div className="p-1 rounded bg-white border border-sky-200">
+                    <span className="text-[9px] font-sans text-sky-700 block uppercase">
+                      Prod
+                    </span>
+                    <strong className="text-sky-800">
+                      {section.totalProd.toLocaleString()}
+                    </strong>
+                  </div>
+                  <div className="p-1 rounded bg-white border border-indigo-200">
+                    <span className="text-[9px] font-sans text-indigo-700 block uppercase">
+                      Disp
+                    </span>
+                    <strong className="text-indigo-800">
+                      {section.totalDispatch.toLocaleString()}
+                    </strong>
+                  </div>
+                </div>
+
+                {section.orderQty > 0 && (
+                  <div className="text-[11px] font-mono font-bold text-indigo-900 bg-white border border-indigo-200 rounded-lg px-2.5 py-1 flex items-center justify-between gap-2">
+                    <span className="font-sans text-indigo-700">Order Progress</span>
+                    <span>
+                      {section.cumOrderProd.toLocaleString()} /{" "}
+                      {section.orderQty.toLocaleString()} ({section.orderPct}%)
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 pl-2 border-l-2 border-indigo-200">
+                {section.items.map(renderMobileCard)}
+              </div>
+            </div>
+          ));
+        })()}
       </div>
 
       {/* ==================================================================== */}
@@ -1291,8 +1621,8 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                     No items match the current Search / Active Items filter.
                   </td>
                 </tr>
-              ) : (
-                filteredMonthData.rows.map((row, rIdx) => {
+              ) : (() => {
+                const renderDesktopItemRow = (row: RunSheetItemRow, rIdx: number) => {
                   const rowBg = rIdx % 2 === 0 ? "bg-white" : "bg-slate-50";
                   const isNegStock = row.currentStock < 0;
                   const hasDistinctCode =
@@ -1326,6 +1656,13 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                             </span>
                           )}
                         </div>
+                        {row.itemGroupName && (
+                          <div className="mt-0.5">
+                            <span className="inline-block px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-200/80 text-[9px] font-semibold text-indigo-700 truncate max-w-full">
+                              {row.itemGroupName}
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Pinned 2: Open Stock */}
@@ -1485,8 +1822,117 @@ export const RunSheetView: React.FC<RunSheetViewProps> = ({
                       })}
                     </tr>
                   );
-                })
-              )}
+                };
+
+                if (!groupByItemGroup) {
+                  return filteredMonthData.rows.map((row, rIdx) =>
+                    renderDesktopItemRow(row, rIdx)
+                  );
+                }
+
+                return groupedRunSheetSections.map((section) => {
+                  const grpBg = "bg-indigo-50";
+                  const isNegGrpStock = section.currentStock < 0;
+                  return (
+                    <React.Fragment key={`dt_grp_${section.key}`}>
+                      <tr className="bg-indigo-50/90 border-y-2 border-indigo-200 font-mono font-extrabold text-slate-900">
+                        <td
+                          className={`sticky left-0 z-20 w-[200px] min-w-[200px] max-w-[200px] px-2.5 py-2 border-r border-indigo-200 font-sans ${grpBg}`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Layers className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            <span className="truncate text-xs font-extrabold text-slate-900">
+                              {section.label}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[10px] font-semibold">
+                            <span className="text-indigo-700">
+                              {section.items.length}{" "}
+                              {section.items.length === 1 ? "item" : "items"}
+                            </span>
+                            {section.group?.clientName && (
+                              <span className="text-slate-500 truncate">
+                                · {section.group.clientName}
+                              </span>
+                            )}
+                          </div>
+                          {section.orderQty > 0 && (
+                            <div className="mt-1">
+                              <span className="inline-block px-1.5 py-0.2 rounded bg-white border border-indigo-200 text-[9px] font-mono font-bold text-indigo-800">
+                                Order: {section.cumOrderProd.toLocaleString()} /{" "}
+                                {section.orderQty.toLocaleString()} ({section.orderPct}%)
+                              </span>
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className={`sticky left-[200px] z-20 w-[86px] min-w-[86px] max-w-[86px] px-2 py-2 text-right border-r border-indigo-200 tabular-nums ${grpBg}`}
+                        >
+                          {section.openingStock.toLocaleString()}
+                        </td>
+                        <td
+                          className={`sticky left-[286px] z-20 w-[82px] min-w-[82px] max-w-[82px] px-2 py-2 text-right border-r border-indigo-200 tabular-nums ${grpBg} ${
+                            isNegGrpStock ? "text-rose-700" : "text-emerald-800"
+                          }`}
+                        >
+                          {section.currentStock.toLocaleString()}
+                        </td>
+                        <td
+                          className={`sticky left-[368px] z-20 w-[76px] min-w-[76px] max-w-[76px] px-2 py-2 text-right border-r border-indigo-200 tabular-nums text-sky-900 ${grpBg}`}
+                        >
+                          {section.totalProd.toLocaleString()}
+                        </td>
+                        <td
+                          className={`sticky left-[444px] z-20 w-[76px] min-w-[76px] max-w-[76px] px-2 py-2 text-right border-r-2 border-indigo-300 tabular-nums text-indigo-900 shadow-[4px_0_8px_-2px_rgba(15,23,42,0.12)] ${grpBg}`}
+                        >
+                          {section.totalDispatch.toLocaleString()}
+                        </td>
+                        {visibleDayIndices.map((dayIdx) => {
+                          const gd = section.byDay[dayIdx];
+                          return (
+                            <React.Fragment key={`${section.key}_${gd.date}`}>
+                              <td className="px-1.5 py-2 text-right border-r border-indigo-100 tabular-nums text-sky-900">
+                                {gd.prod > 0 ? gd.prod.toLocaleString() : "—"}
+                              </td>
+                              <td className="px-1.5 py-2 text-right border-r border-indigo-100 tabular-nums text-slate-700">
+                                {gd.cumProd > 0 ? gd.cumProd.toLocaleString() : "—"}
+                              </td>
+                              <td className="px-1.5 py-2 text-right border-r border-indigo-100 tabular-nums text-indigo-900">
+                                {gd.dispatch > 0 ? gd.dispatch.toLocaleString() : "—"}
+                              </td>
+                              <td
+                                className={`px-1.5 py-2 text-right ${
+                                  showDailyStock
+                                    ? "border-r border-indigo-100"
+                                    : "border-r-2 border-indigo-300"
+                                } tabular-nums text-slate-700`}
+                              >
+                                {gd.cumDispatch > 0
+                                  ? gd.cumDispatch.toLocaleString()
+                                  : "—"}
+                              </td>
+                              {showDailyStock && (
+                                <td
+                                  className={`px-1.5 py-2 text-right border-r-2 border-indigo-300 tabular-nums ${
+                                    gd.closingStock < 0
+                                      ? "text-rose-700"
+                                      : "text-emerald-800"
+                                  }`}
+                                >
+                                  {gd.closingStock.toLocaleString()}
+                                </td>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tr>
+                      {section.items.map((row, rIdx) =>
+                        renderDesktopItemRow(row, rIdx)
+                      )}
+                    </React.Fragment>
+                  );
+                });
+              })()}
             </tbody>
 
             {/* Grand Total Footer Row */}

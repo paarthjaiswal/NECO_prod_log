@@ -13,6 +13,7 @@ import {
   MachineShiftRow,
   MachineMaster,
   ItemMaster,
+  ItemGroup,
   MachineItemCycleTime,
   BreakdownMinutes,
   ShiftItemProductionRow,
@@ -267,6 +268,8 @@ export interface ProductMatrixItem {
   productKey: string;
   productName: string;
   productCode: string;
+  itemGroupId?: number | null;
+  itemGroupName?: string | null;
   metrics: OeeMetrics;
   lines: string[];
   matrix: ProductMatrixRow[];
@@ -1356,13 +1359,15 @@ export function buildProductLineMachineMatrix(
   qcInspections?: QcBatchInspection[],
   masterItems?: ItemMaster[],
   mtdItemTotals?: ShiftItemProductionRow[],
-  mtdRangeLabel?: string
+  mtdRangeLabel?: string,
+  itemGroups?: ItemGroup[]
 ): ProductMatrixItem[] {
   const categoryLookup = buildMachineCategoryLookup(machines);
-  const canonicalLookup = buildCanonicalItemLookup(masterItems, [
-    ...(shiftItemTotals || []),
-    ...(mtdItemTotals || []),
-  ]);
+  const canonicalLookup = buildCanonicalItemLookup(
+    masterItems,
+    [...(shiftItemTotals || []), ...(mtdItemTotals || [])],
+    itemGroups
+  );
 
   // 1. Bucket shift_logs rows strictly by canonicalKey
   const productMap = new Map<
@@ -1370,6 +1375,8 @@ export function buildProductLineMachineMatrix(
     {
       displayName: string;
       displayCode: string;
+      itemGroupId: number | null;
+      itemGroupName: string | null;
       rows: EnrichedAnalyticsRow[];
     }
   >();
@@ -1394,10 +1401,16 @@ export function buildProductLineMachineMatrix(
       if (!existing.displayCode && resolved.displayCode) {
         existing.displayCode = resolved.displayCode;
       }
+      if (existing.itemGroupId == null && resolved.itemGroupId != null) {
+        existing.itemGroupId = resolved.itemGroupId;
+        existing.itemGroupName = resolved.itemGroupName;
+      }
     } else {
       productMap.set(resolved.canonicalKey, {
         displayName: resolved.displayName,
         displayCode: resolved.displayCode,
+        itemGroupId: resolved.itemGroupId,
+        itemGroupName: resolved.itemGroupName,
         rows: [r],
       });
     }
@@ -1409,6 +1422,8 @@ export function buildProductLineMachineMatrix(
     {
       displayName: string;
       displayCode: string;
+      itemGroupId: number | null;
+      itemGroupName: string | null;
       rows: ShiftItemProductionRow[];
       preQcProduction: number;
       dailyPreQc: Record<string, number>;
@@ -1441,12 +1456,18 @@ export function buildProductLineMachineMatrix(
       if (!existing.displayCode && resolved.displayCode) {
         existing.displayCode = resolved.displayCode;
       }
+      if (existing.itemGroupId == null && resolved.itemGroupId != null) {
+        existing.itemGroupId = resolved.itemGroupId;
+        existing.itemGroupName = resolved.itemGroupName;
+      }
     } else {
       const dailyPreQc: Record<string, number> = {};
       if (p.date) dailyPreQc[p.date] = qty;
       prodByKey.set(resolved.canonicalKey, {
         displayName: resolved.displayName,
         displayCode: resolved.displayCode,
+        itemGroupId: resolved.itemGroupId,
+        itemGroupName: resolved.itemGroupName,
         rows: [p],
         preQcProduction: qty,
         dailyPreQc,
@@ -1578,6 +1599,8 @@ export function buildProductLineMachineMatrix(
     const dailyPreQc = prodEntry?.dailyPreQc ?? {};
     const productName = bucket.displayName || prodEntry?.displayName || key;
     const productCode = bucket.displayCode || prodEntry?.displayCode || "";
+    const itemGroupId = bucket.itemGroupId ?? prodEntry?.itemGroupId ?? null;
+    const itemGroupName = bucket.itemGroupName ?? prodEntry?.itemGroupName ?? null;
 
     const matchingInspections = qcByKey.get(key) || [];
     const qcMetrics = resolveProductQcMetrics(
@@ -1596,6 +1619,8 @@ export function buildProductLineMachineMatrix(
       productKey: key,
       productName,
       productCode,
+      itemGroupId,
+      itemGroupName,
       metrics: overallMetrics,
       lines,
       matrix,
@@ -1631,6 +1656,8 @@ export function buildProductLineMachineMatrix(
       productKey: k,
       productName: prodEntry.displayName || k,
       productCode: prodEntry.displayCode || "",
+      itemGroupId: prodEntry.itemGroupId ?? null,
+      itemGroupName: prodEntry.itemGroupName ?? null,
       metrics: calculateOeeMetrics([]),
       lines,
       matrix: [],

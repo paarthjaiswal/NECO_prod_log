@@ -25,6 +25,7 @@ import {
 } from '@/types';
 import { ENFORCE_SHIFT_TIME_LOCKS } from '@/lib/editLockConfig';
 import { formatDisplayDate } from '@/lib/dateFormat';
+import { parseOperationsList } from '@/lib/itemOperations';
 import { Spinner } from '@/components/LoadingIndicators';
 import {
   calculateEfficiency,
@@ -1407,8 +1408,10 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
               const sameName = cleanName && (it.itemName || "").trim().toLowerCase() === cleanName;
               return it.id === currentItem.id || sameCode || sameName;
             });
-            const alreadyExists = siblingOps.some(
-              (it) => normalizeOperationLabel(it.operation).toLowerCase() === cleanOp.toLowerCase()
+            const alreadyExists = siblingOps.some((it) =>
+              parseOperationsList(it.operation).some(
+                (op) => op.toLowerCase() === cleanOp.toLowerCase()
+              )
             );
             if (!alreadyExists) {
               if (!normalizeOperationLabel(currentItem.operation)) {

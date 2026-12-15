@@ -9,9 +9,12 @@ import { allocateMergedSplitGroup, extractCombinedSplitTotals } from "@/lib/spli
 import { ENFORCE_SHIFT_TIME_LOCKS } from "@/lib/editLockConfig";
 import { getFallbackFactoryTimeContext } from "@/utils/factoryTime";
 import { getAnalyticsQcData } from "@/actions/qualityActions";
+import { buildCanonicalItemLookup, normalizeItemText, resolveCanonicalItem } from "@/lib/itemKey";
+import { parseOperationsList } from "@/lib/itemOperations";
 import {
   MachineShiftRow,
   MachineMaster,
+  ItemGroup,
   ItemMaster,
   MasterDataState,
   ShiftType,
@@ -103,12 +106,24 @@ export interface DbMachineRow {
   sort_order: number | null;
 }
 
+export interface DbItemGroupRow {
+  id: number;
+  name: string;
+  client_name: string | null;
+  order_qty: number | null;
+  order_start_date: string | null;
+  is_active: boolean | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 export interface DbItemRow {
   id: string;
   item_code: string;
   item_name: string;
   operation: string;
   std_output: number;
+  item_group_id?: number | null;
   created_at?: string | null;
 }
 
@@ -425,13 +440,36 @@ function mapDbMachineToUi(dbMachine: DbMachineRow): MachineMaster {
   };
 }
 
-function mapDbItemToUi(dbItem: DbItemRow): ItemMaster {
+function mapDbItemGroupToUi(dbGroup: DbItemGroupRow): ItemGroup {
+  return {
+    id: Number(dbGroup.id),
+    name: (dbGroup.name || "").trim(),
+    clientName: (dbGroup.client_name || "").trim(),
+    orderQty: Math.max(0, Math.round(Number(dbGroup.order_qty) || 0)),
+    orderStartDate: dbGroup.order_start_date || null,
+    isActive: dbGroup.is_active !== false,
+    createdAt: dbGroup.created_at || undefined,
+    updatedAt: dbGroup.updated_at || undefined,
+  };
+}
+
+function mapDbItemToUi(
+  dbItem: DbItemRow,
+  groupNameById?: Map<number, string>
+): ItemMaster {
+  const rawGroupId =
+    typeof dbItem.item_group_id === "number" && dbItem.item_group_id > 0
+      ? dbItem.item_group_id
+      : null;
   return {
     id: dbItem.id,
     itemCode: dbItem.item_code,
     itemName: dbItem.item_name,
     operation: dbItem.operation ?? "",
     stdOutput: Number(dbItem.std_output ?? 0),
+    itemGroupId: rawGroupId,
+    itemGroupName:
+      rawGroupId !== null ? groupNameById?.get(rawGroupId) ?? null : null,
   };
 }
 
@@ -989,6 +1027,7 @@ const getCachedMasterData = unstable_cache(
       shiftInchargesRes,
       usedShiftInchargesRes,
       itemsRes,
+      itemGroupsRes,
       linesRes,
       shiftsRes,
       cycleTimesRes,
@@ -1013,6 +1052,11 @@ const getCachedMasterData = unstable_cache(
         .order("updated_at", { ascending: false })
         .limit(250),
       supabase.from("items").select("*").order("item_code", { ascending: true }),
+      supabase
+        .from("item_groups")
+        .select("*")
+        .eq("is_active", true)
+        .order("name", { ascending: true }),
       supabase
         .from("production_lines")
         .select("*")
@@ -1041,6 +1085,9 @@ const getCachedMasterData = unstable_cache(
       );
     }
     if (itemsRes.error) throw new Error(itemsRes.error.message);
+    if (itemGroupsRes.error) {
+      console.warn("Failed to fetch item_groups:", itemGroupsRes.error.message);
+    }
     if (linesRes.error) throw new Error(linesRes.error.message);
     if (shiftsRes.error) throw new Error(shiftsRes.error.message);
     if (cycleTimesRes.error) throw new Error(cycleTimesRes.error.message);
@@ -1066,6 +1113,14 @@ const getCachedMasterData = unstable_cache(
       }
     }
 
+    const itemGroups: ItemGroup[] = (
+      (itemGroupsRes.data as DbItemGroupRow[]) ?? []
+    ).map(mapDbItemGroupToUi);
+    const groupNameById = new Map<number, string>();
+    for (const g of itemGroups) {
+      groupNameById.set(g.id, g.name);
+    }
+
     return {
       machines: (machinesRes.data as DbMachineRow[]).map(mapDbMachineToUi),
       operators: (operatorsRes.data as DbOperatorRow[]).map((op) => op.name),
@@ -1076,7 +1131,10 @@ const getCachedMasterData = unstable_cache(
         createdAt: row.created_at || undefined,
       })),
       usedShiftIncharges,
-      items: (itemsRes.data as DbItemRow[]).map(mapDbItemToUi),
+      items: (itemsRes.data as DbItemRow[]).map((row) =>
+        mapDbItemToUi(row, groupNameById)
+      ),
+      itemGroups,
       lines: linesRes.data
         ? (linesRes.data as DbProductionLineRow[]).map(mapDbLineToUi)
         : [],
@@ -1852,33 +1910,252 @@ export async function disableMachineMaster(machineId: string) {
   return { success: true };
 }
 
+export async function saveItemGroup(payload: {
+  id?: number;
+  name: string;
+  clientName?: string;
+  orderQty?: number;
+  orderStartDate?: string | null;
+}): Promise<ItemGroup> {
+  const cleanName = (payload.name || "").trim();
+  if (!cleanName) {
+    throw new Error("Item group name is required.");
+  }
+  const cleanClient = (payload.clientName || "").trim();
+  const cleanQty = Math.max(0, Math.round(Number(payload.orderQty) || 0));
+  const rawDate = (payload.orderStartDate || "").trim();
+  const cleanStartDate =
+    rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+
+  const supabase = createAdminClient();
+  const nowIso = new Date().toISOString();
+
+  const { data: existingRows, error: checkErr } = await supabase
+    .from("item_groups")
+    .select("*")
+    .ilike("name", cleanName);
+  if (checkErr) throw new Error(checkErr.message);
+
+  const normalizedTarget = normalizeItemText(cleanName);
+  const ciMatch = ((existingRows as DbItemGroupRow[]) || []).find(
+    (g) => normalizeItemText(g.name) === normalizedTarget
+  );
+
+  if (typeof payload.id === "number" && payload.id > 0) {
+    if (ciMatch && Number(ciMatch.id) !== payload.id) {
+      throw new Error(`An item group named "${ciMatch.name}" already exists.`);
+    }
+    const { data, error } = await supabase
+      .from("item_groups")
+      .update({
+        name: cleanName,
+        client_name: cleanClient,
+        order_qty: cleanQty,
+        order_start_date: cleanStartDate,
+        is_active: true,
+        updated_at: nowIso,
+      })
+      .eq("id", payload.id)
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    revalidateMasterDataCache();
+    return mapDbItemGroupToUi(data as DbItemGroupRow);
+  }
+
+  if (ciMatch) {
+    if (ciMatch.is_active !== false) {
+      throw new Error(`An item group named "${ciMatch.name}" already exists.`);
+    }
+    // Reactivate soft-deleted CI-matching group with updated metadata
+    const { data, error } = await supabase
+      .from("item_groups")
+      .update({
+        name: cleanName,
+        client_name: cleanClient,
+        order_qty: cleanQty,
+        order_start_date: cleanStartDate,
+        is_active: true,
+        updated_at: nowIso,
+      })
+      .eq("id", ciMatch.id)
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    revalidateMasterDataCache();
+    return mapDbItemGroupToUi(data as DbItemGroupRow);
+  }
+
+  const { data, error } = await supabase
+    .from("item_groups")
+    .insert({
+      name: cleanName,
+      client_name: cleanClient,
+      order_qty: cleanQty,
+      order_start_date: cleanStartDate,
+      is_active: true,
+      updated_at: nowIso,
+    })
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message);
+  revalidateMasterDataCache();
+  return mapDbItemGroupToUi(data as DbItemGroupRow);
+}
+
+export async function deleteItemGroup(id: number): Promise<{ success: boolean }> {
+  if (!id || id <= 0) {
+    throw new Error("Valid item group ID is required.");
+  }
+  const supabase = createAdminClient();
+  const { error: clearItemsErr } = await supabase
+    .from("items")
+    .update({ item_group_id: null })
+    .eq("item_group_id", id);
+  if (clearItemsErr) throw new Error(clearItemsErr.message);
+
+  const { error } = await supabase.from("item_groups").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+
+  revalidateMasterDataCache();
+  return { success: true };
+}
+
+export async function assignItemGroup(payload: {
+  canonicalItemName: string;
+  itemIds: string[];
+  itemGroupId: number | null;
+}): Promise<{ success: boolean; updatedIds: string[] }> {
+  const supabase = createAdminClient();
+  const targetGroupId =
+    typeof payload.itemGroupId === "number" && payload.itemGroupId > 0
+      ? payload.itemGroupId
+      : null;
+
+  const cleanInputIds = Array.from(
+    new Set((payload.itemIds || []).map((s) => String(s || "").trim()).filter(Boolean))
+  );
+  const normTargetName = normalizeItemText(payload.canonicalItemName);
+
+  const { data: allItems, error: fetchErr } = await supabase
+    .from("items")
+    .select("id, item_name, item_code");
+  if (fetchErr) throw new Error(fetchErr.message);
+
+  const targetIds = new Set<string>(cleanInputIds);
+  const matchedCodes = new Set<string>();
+  const matchedNames = new Set<string>();
+  if (normTargetName) matchedNames.add(normTargetName);
+
+  for (const row of (allItems as Array<{ id: string; item_name?: string; item_code?: string }>) || []) {
+    if (targetIds.has(row.id)) {
+      const nName = normalizeItemText(row.item_name);
+      const nCode = normalizeItemText(row.item_code);
+      if (nName) matchedNames.add(nName);
+      if (nCode) matchedCodes.add(nCode);
+    }
+  }
+
+  for (const row of (allItems as Array<{ id: string; item_name?: string; item_code?: string }>) || []) {
+    const nName = normalizeItemText(row.item_name);
+    const nCode = normalizeItemText(row.item_code);
+    if (
+      (nName && matchedNames.has(nName)) ||
+      (nCode && matchedCodes.has(nCode))
+    ) {
+      targetIds.add(row.id);
+    }
+  }
+
+  const finalIds = Array.from(targetIds);
+  if (finalIds.length === 0) {
+    return { success: true, updatedIds: [] };
+  }
+
+  const { error: updateErr } = await supabase
+    .from("items")
+    .update({ item_group_id: targetGroupId })
+    .in("id", finalIds);
+  if (updateErr) throw new Error(updateErr.message);
+
+  revalidateMasterDataCache();
+  return { success: true, updatedIds: finalIds };
+}
+
 export async function upsertItemMaster(
   item: Partial<ItemMaster> & {
     itemCode: string;
     itemName: string;
     operation: string;
+    itemGroupId?: number | null;
   }
 ) {
   const supabase = createAdminClient();
+  const cleanCode = item.itemCode.trim();
+  const cleanName = item.itemName.trim();
+  const cleanOp = item.operation.trim();
   const itemId =
     item.id ||
-    `item_${item.itemCode.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${Date.now()}`;
+    `item_${cleanCode.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${Date.now()}`;
+
+  // Sync group consistently across all sibling rows sharing the canonical item name/code
+  const { data: siblingRows } = await supabase
+    .from("items")
+    .select("id, item_name, item_code, item_group_id");
+  const normName = normalizeItemText(cleanName);
+  const normCode = normalizeItemText(cleanCode);
+  const matchedSiblings = ((siblingRows as DbItemRow[]) || []).filter((r) => {
+    if (r.id === itemId) return false;
+    return (
+      (normName && normalizeItemText(r.item_name) === normName) ||
+      (normCode && normalizeItemText(r.item_code) === normCode)
+    );
+  });
+
+  let resolvedGroupId: number | null | undefined =
+    item.itemGroupId === undefined
+      ? undefined
+      : typeof item.itemGroupId === "number" && item.itemGroupId > 0
+      ? item.itemGroupId
+      : null;
+
+  if (resolvedGroupId === undefined) {
+    const existingGroup = matchedSiblings.find(
+      (s) => typeof s.item_group_id === "number" && s.item_group_id > 0
+    );
+    if (existingGroup) {
+      resolvedGroupId = existingGroup.item_group_id ?? null;
+    }
+  }
+
+  const upsertPayload: Record<string, unknown> = {
+    id: itemId,
+    item_code: cleanCode,
+    item_name: cleanName,
+    operation: cleanOp,
+  };
+  if (resolvedGroupId !== undefined) {
+    upsertPayload.item_group_id = resolvedGroupId;
+  }
 
   const { data, error } = await supabase
     .from("items")
-    .upsert(
-      {
-        id: itemId,
-        item_code: item.itemCode.trim(),
-        item_name: item.itemName.trim(),
-        operation: item.operation.trim(),
-      },
-      { onConflict: "id" }
-    )
+    .upsert(upsertPayload, { onConflict: "id" })
     .select()
     .single();
 
   if (error) throw new Error(error.message);
+
+  if (resolvedGroupId !== undefined && matchedSiblings.length > 0) {
+    await supabase
+      .from("items")
+      .update({ item_group_id: resolvedGroupId })
+      .in(
+        "id",
+        matchedSiblings.map((s) => s.id)
+      );
+  }
 
   revalidateMasterDataCache();
   const itemUi = mapDbItemToUi(data as DbItemRow);
@@ -2018,6 +2295,7 @@ export async function updateItemMaster(input: {
   newCode: string;
   newOperation?: string;
   operationRenames?: Array<{ oldOp: string; newOp: string }>;
+  itemGroupId?: number | null;
 }) {
   const isAdmin = await isUnitHeadSession();
   if (!isAdmin) {
@@ -2102,27 +2380,43 @@ export async function updateItemMaster(input: {
   const idsToUpdate = Array.from(siblingIds);
 
   // 3. Update public.items:
-  // Update the edited row with item_name, item_code, and operation
+  // Update the edited row with item_name, item_code, operation, and item_group_id (when provided)
+  const resolvedGroupId =
+    input.itemGroupId === undefined
+      ? undefined
+      : typeof input.itemGroupId === "number" && input.itemGroupId > 0
+      ? input.itemGroupId
+      : null;
+
+  const mainUpdatePayload: Record<string, unknown> = {
+    item_name: trimmedNewName,
+    item_code: trimmedNewCode,
+    operation: normalizedNewOpString,
+  };
+  if (resolvedGroupId !== undefined) {
+    mainUpdatePayload.item_group_id = resolvedGroupId;
+  }
+
   const { error: updateMainErr } = await supabase
     .from("items")
-    .update({
-      item_name: trimmedNewName,
-      item_code: trimmedNewCode,
-      operation: normalizedNewOpString,
-    })
+    .update(mainUpdatePayload)
     .eq("id", input.id);
 
   if (updateMainErr) throw new Error(updateMainErr.message);
 
-  // If there are other sibling rows sharing item_name/code, update their item_name & code too
+  // If there are other sibling rows sharing item_name/code, update their item_name, code & group too
   const otherSiblingIds = idsToUpdate.filter((id) => id !== input.id);
   if (otherSiblingIds.length > 0) {
+    const siblingUpdatePayload: Record<string, unknown> = {
+      item_name: trimmedNewName,
+      item_code: trimmedNewCode,
+    };
+    if (resolvedGroupId !== undefined) {
+      siblingUpdatePayload.item_group_id = resolvedGroupId;
+    }
     const { error: updateSiblingsErr } = await supabase
       .from("items")
-      .update({
-        item_name: trimmedNewName,
-        item_code: trimmedNewCode,
-      })
+      .update(siblingUpdatePayload)
       .in("id", otherSiblingIds);
 
     if (updateSiblingsErr) {
@@ -2311,6 +2605,628 @@ export async function updateItemMaster(input: {
 
   revalidateMasterDataCache();
   return { success: true, renames };
+}
+
+function makeMasterItemId(codeOrName: string, index: number): string {
+  const slug = (codeOrName || "item")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 24) || "item";
+  return `item_${slug}_${Date.now()}_${index}`;
+}
+
+async function cascadeItemNameAndCodeChange(
+  supabase: ReturnType<typeof createAdminClient>,
+  ids: string[],
+  primaryId: string,
+  oldNames: string[],
+  oldCodes: string[],
+  newName: string,
+  newCode: string
+) {
+  if (ids.length > 0 && newName) {
+    await supabase
+      .from("shift_logs")
+      .update({ item_name: newName })
+      .in("item_id", ids);
+  }
+  for (const oldN of oldNames) {
+    if (oldN && oldN !== newName) {
+      await supabase
+        .from("shift_logs")
+        .update({ item_name: newName })
+        .eq("item_name", oldN);
+    }
+  }
+
+  const newItemKey = buildCanonicalItemKey(newCode, newName);
+  const oldKeys = new Set<string>();
+  for (const oldN of oldNames) {
+    for (const oldC of oldCodes.length > 0 ? oldCodes : [""]) {
+      const k = buildCanonicalItemKey(oldC, oldN);
+      if (k && k !== newItemKey) oldKeys.add(k);
+    }
+    const kNameOnly = buildCanonicalItemKey("", oldN);
+    if (kNameOnly && kNameOnly !== newItemKey) oldKeys.add(kNameOnly);
+  }
+
+  const nameOrCodeChanged =
+    oldNames.some((n) => n !== newName) || oldCodes.some((c) => c !== newCode);
+  if (!nameOrCodeChanged && oldKeys.size === 0) return;
+
+  try {
+    const prodConditions: string[] = [];
+    if (ids.length > 0) prodConditions.push(`item_id.in.(${ids.join(",")})`);
+    for (const k of oldKeys) prodConditions.push(`item_key.eq.${k}`);
+    for (const n of oldNames) {
+      if (n) prodConditions.push(`item_name.eq.${n}`);
+    }
+    if (prodConditions.length === 0) return;
+
+    const { data: prodRows } = await supabase
+      .from("shift_item_production")
+      .select("*")
+      .or(prodConditions.join(","));
+
+    if (prodRows && prodRows.length > 0) {
+      for (const row of prodRows) {
+        const { data: collision } = await supabase
+          .from("shift_item_production")
+          .select("id, total_production, remarks")
+          .eq("log_date", row.log_date)
+          .eq("shift", row.shift)
+          .eq("line", row.line)
+          .eq("item_key", newItemKey)
+          .neq("id", row.id)
+          .maybeSingle();
+
+        if (collision) {
+          const combinedTotal =
+            (Number(collision.total_production) || 0) +
+            (Number(row.total_production) || 0);
+          const combinedRemarks = [collision.remarks, row.remarks]
+            .filter(Boolean)
+            .join(" | ");
+          await supabase
+            .from("shift_item_production")
+            .update({
+              total_production: combinedTotal,
+              remarks: combinedRemarks,
+              item_name: newName,
+              item_code: newCode,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", collision.id);
+          await supabase.from("shift_item_production").delete().eq("id", row.id);
+        } else {
+          await supabase
+            .from("shift_item_production")
+            .update({
+              item_key: newItemKey,
+              item_name: newName,
+              item_code: newCode,
+              item_id: primaryId,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", row.id);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("Failed to cascade item rename to shift_item_production:", err);
+  }
+}
+
+async function cascadeSingleOperationRename(
+  supabase: ReturnType<typeof createAdminClient>,
+  itemIds: string[],
+  oldOp: string,
+  newOp: string
+) {
+  if (!oldOp || !newOp || oldOp.toLowerCase() === newOp.toLowerCase() || itemIds.length === 0) {
+    return;
+  }
+
+  await supabase
+    .from("shift_logs")
+    .update({ operation: newOp })
+    .in("item_id", itemIds)
+    .eq("operation", oldOp);
+
+  const { data: matchedCycleTimes } = await supabase
+    .from("machine_item_cycle_times")
+    .select("*")
+    .in("item_id", itemIds)
+    .eq("operation", oldOp);
+
+  if (matchedCycleTimes && matchedCycleTimes.length > 0) {
+    for (const ct of matchedCycleTimes) {
+      const { data: existingConflict } = await supabase
+        .from("machine_item_cycle_times")
+        .select("id")
+        .eq("machine_id", ct.machine_id)
+        .eq("item_id", ct.item_id)
+        .eq("operation", newOp)
+        .maybeSingle();
+
+      if (existingConflict) {
+        if (ct.id) {
+          await supabase.from("machine_item_cycle_times").delete().eq("id", ct.id);
+        } else {
+          await supabase
+            .from("machine_item_cycle_times")
+            .delete()
+            .eq("machine_id", ct.machine_id)
+            .eq("item_id", ct.item_id)
+            .eq("operation", oldOp);
+        }
+      } else if (ct.id) {
+        await supabase
+          .from("machine_item_cycle_times")
+          .update({ operation: newOp, updated_at: new Date().toISOString() })
+          .eq("id", ct.id);
+      } else {
+        await supabase
+          .from("machine_item_cycle_times")
+          .update({ operation: newOp, updated_at: new Date().toISOString() })
+          .eq("machine_id", ct.machine_id)
+          .eq("item_id", ct.item_id)
+          .eq("operation", oldOp);
+      }
+    }
+  }
+}
+
+/**
+ * Reconciles desired atomic operations against existing `public.items` rows while preserving
+ * existing `items.id`s wherever possible so shift_logs & cycle times stay intact.
+ */
+async function reconcileConsolidatedItemRows(
+  supabase: ReturnType<typeof createAdminClient>,
+  existingRows: DbItemRow[],
+  target: {
+    name: string;
+    code: string;
+    itemGroupId: number | null;
+    operations: string[];
+    preferredIdByOpLower?: Map<string, string>;
+  }
+): Promise<string[]> {
+  const { name, code, itemGroupId, operations, preferredIdByOpLower } = target;
+  const resolvedGroupId =
+    typeof itemGroupId === "number" && itemGroupId > 0 ? itemGroupId : null;
+
+  const finalOps = operations.length > 0 ? operations : [""];
+  const unclaimed = [...existingRows];
+  const assignments: Array<{ rowId: string | null; operation: string }> = finalOps.map(
+    () => ({ rowId: null, operation: "" })
+  );
+
+  // Pass 1: Honor preferred rowId mapping (e.g., during rename) or exact single-op match
+  finalOps.forEach((op, idx) => {
+    assignments[idx].operation = op;
+    const opLower = op.toLowerCase();
+    const preferredId = preferredIdByOpLower?.get(opLower);
+    if (preferredId) {
+      const foundIdx = unclaimed.findIndex((r) => r.id === preferredId);
+      if (foundIdx !== -1) {
+        assignments[idx].rowId = unclaimed[foundIdx].id;
+        unclaimed.splice(foundIdx, 1);
+        return;
+      }
+    }
+    if (!op) return;
+    const exactIdx = unclaimed.findIndex((r) => {
+      const parsed = parseOperationsList(r.operation);
+      return parsed.length === 1 && parsed[0].toLowerCase() === opLower;
+    });
+    if (exactIdx !== -1) {
+      assignments[idx].rowId = unclaimed[exactIdx].id;
+      unclaimed.splice(exactIdx, 1);
+    }
+  });
+
+  // Pass 2: Match legacy combined rows containing the operation
+  finalOps.forEach((op, idx) => {
+    if (assignments[idx].rowId || !op) return;
+    const opLower = op.toLowerCase();
+    const legacyIdx = unclaimed.findIndex((r) =>
+      parseOperationsList(r.operation).some((p) => p.toLowerCase() === opLower)
+    );
+    if (legacyIdx !== -1) {
+      assignments[idx].rowId = unclaimed[legacyIdx].id;
+      unclaimed.splice(legacyIdx, 1);
+    }
+  });
+
+  // Pass 3: Pair remaining operations (or empty placeholder) with any remaining existing rows
+  finalOps.forEach((_, idx) => {
+    if (assignments[idx].rowId) return;
+    if (unclaimed.length > 0) {
+      const next = unclaimed.shift()!;
+      assignments[idx].rowId = next.id;
+    }
+  });
+
+  const rowsToUpdate = assignments.filter((a) => Boolean(a.rowId));
+  const rowsToInsert = assignments.filter((a) => !a.rowId);
+
+  const finalIds: string[] = [];
+
+  for (const u of rowsToUpdate) {
+    const id = u.rowId!;
+    finalIds.push(id);
+    const { error } = await supabase
+      .from("items")
+      .update({
+        item_name: name,
+        item_code: code,
+        item_group_id: resolvedGroupId,
+        operation: u.operation,
+      })
+      .eq("id", id);
+    if (error) throw new Error(error.message);
+  }
+
+  if (rowsToInsert.length > 0) {
+    const insertPayloads = rowsToInsert.map((ins, i) => {
+      const newId = makeMasterItemId(code || name, i);
+      finalIds.push(newId);
+      return {
+        id: newId,
+        item_name: name,
+        item_code: code,
+        item_group_id: resolvedGroupId,
+        operation: ins.operation,
+      };
+    });
+    const { error } = await supabase.from("items").insert(insertPayloads);
+    if (error) throw new Error(error.message);
+  }
+
+  if (unclaimed.length > 0) {
+    const surplusIds = unclaimed.map((u) => u.id).filter(Boolean);
+    if (surplusIds.length > 0) {
+      const { error } = await supabase.from("items").delete().in("id", surplusIds);
+      if (error) throw new Error(error.message);
+    }
+  }
+
+  return finalIds;
+}
+
+export async function saveConsolidatedItem(payload: {
+  originalRowIds: string[];
+  name: string;
+  code: string;
+  itemGroupId: number | null;
+  operations: string[];
+}): Promise<{ success: true; itemIds: string[] }> {
+  const supabase = createAdminClient();
+  const cleanName = String(payload.name || "").trim().replace(/\s+/g, " ");
+  if (!cleanName) {
+    throw new Error("Item name cannot be empty.");
+  }
+  const cleanCode = String(payload.code || "").trim().toUpperCase();
+  const cleanOps = parseOperationsList((payload.operations || []).join("\n"));
+
+  const { data: allItemsRaw, error: fetchErr } = await supabase
+    .from("items")
+    .select("id, item_code, item_name, operation, item_group_id");
+  if (fetchErr) throw new Error(fetchErr.message);
+  const allItems = (allItemsRaw as DbItemRow[]) || [];
+
+  const originalSet = new Set(
+    (payload.originalRowIds || []).map((id) => id.trim()).filter(Boolean)
+  );
+  const existingRows = allItems.filter((r) => originalSet.has(r.id));
+
+  const normNewName = normalizeItemText(cleanName);
+  const normNewCode = normalizeItemText(cleanCode);
+
+  for (const r of allItems) {
+    if (originalSet.has(r.id)) continue;
+    if (normNewName && normalizeItemText(r.item_name) === normNewName) {
+      throw new Error(`An item named "${cleanName}" already exists.`);
+    }
+    if (normNewCode && normalizeItemText(r.item_code) === normNewCode) {
+      throw new Error(`An item with code "${cleanCode}" already exists.`);
+    }
+  }
+
+  const finalCode =
+    cleanCode ||
+    (originalSet.size === 0
+      ? `P-${allItems.length + 1}`
+      : "");
+
+  const oldNames = Array.from(
+    new Set(existingRows.map((r) => String(r.item_name || "").trim()).filter(Boolean))
+  );
+  const oldCodes = Array.from(
+    new Set(existingRows.map((r) => String(r.item_code || "").trim()).filter(Boolean))
+  );
+
+  const finalIds = await reconcileConsolidatedItemRows(supabase, existingRows, {
+    name: cleanName,
+    code: finalCode,
+    itemGroupId: payload.itemGroupId,
+    operations: cleanOps,
+  });
+
+  if (existingRows.length > 0 && finalIds.length > 0) {
+    await cascadeItemNameAndCodeChange(
+      supabase,
+      Array.from(new Set([...existingRows.map((r) => r.id), ...finalIds])),
+      finalIds[0],
+      oldNames,
+      oldCodes,
+      cleanName,
+      finalCode
+    );
+  }
+
+  revalidateMasterDataCache();
+  return { success: true, itemIds: finalIds };
+}
+
+export async function addOperationToItem(payload: {
+  rowIds: string[];
+  name: string;
+  code: string;
+  itemGroupId: number | null;
+  newOperation: string;
+}): Promise<{ success: true; addedOperations: string[]; alreadyExisted: boolean }> {
+  const supabase = createAdminClient();
+  const toAdd = parseOperationsList(payload.newOperation);
+  if (toAdd.length === 0) {
+    throw new Error("Please enter at least one operation name.");
+  }
+
+  const cleanName = String(payload.name || "").trim().replace(/\s+/g, " ");
+  const cleanCode = String(payload.code || "").trim().toUpperCase();
+
+  const { data: allItemsRaw, error: fetchErr } = await supabase
+    .from("items")
+    .select("id, item_code, item_name, operation, item_group_id");
+  if (fetchErr) throw new Error(fetchErr.message);
+  const allItems = (allItemsRaw as DbItemRow[]) || [];
+
+  const rowIdSet = new Set((payload.rowIds || []).map((id) => id.trim()).filter(Boolean));
+  const normTargetName = normalizeItemText(cleanName);
+  const existingRows = allItems.filter(
+    (r) =>
+      rowIdSet.has(r.id) ||
+      (normTargetName && normalizeItemText(r.item_name) === normTargetName)
+  );
+
+  const resolvedCode =
+    cleanCode ||
+    existingRows.map((r) => String(r.item_code || "").trim()).find(Boolean) ||
+    "";
+  const resolvedGroupId =
+    payload.itemGroupId ??
+    existingRows.find((r) => typeof r.item_group_id === "number" && r.item_group_id > 0)
+      ?.item_group_id ??
+    null;
+
+  const existingOps = parseOperationsList(
+    existingRows.map((r) => r.operation || "").join("\n")
+  );
+  const existingLower = new Set(existingOps.map((o) => o.toLowerCase()));
+  const trulyNew = toAdd.filter((o) => !existingLower.has(o.toLowerCase()));
+
+  if (trulyNew.length === 0) {
+    return { success: true, addedOperations: [], alreadyExisted: true };
+  }
+
+  await reconcileConsolidatedItemRows(supabase, existingRows, {
+    name: cleanName || existingRows[0]?.item_name || resolvedCode,
+    code: resolvedCode,
+    itemGroupId: resolvedGroupId,
+    operations: [...existingOps, ...trulyNew],
+  });
+
+  revalidateMasterDataCache();
+  return { success: true, addedOperations: trulyNew, alreadyExisted: false };
+}
+
+export async function renameItemOperation(payload: {
+  rowId: string;
+  allRowIds: string[];
+  itemName: string;
+  itemCode: string;
+  itemGroupId: number | null;
+  oldOperation: string;
+  newOperation: string;
+}): Promise<{ success: true }> {
+  const supabase = createAdminClient();
+  const oldOpClean = String(payload.oldOperation || "").trim().replace(/\s+/g, " ");
+  const newOpsParsed = parseOperationsList(payload.newOperation);
+  if (newOpsParsed.length === 0) {
+    throw new Error("Operation name cannot be empty.");
+  }
+
+  const cleanName = String(payload.itemName || "").trim().replace(/\s+/g, " ");
+  const cleanCode = String(payload.itemCode || "").trim().toUpperCase();
+
+  const { data: allItemsRaw, error: fetchErr } = await supabase
+    .from("items")
+    .select("id, item_code, item_name, operation, item_group_id");
+  if (fetchErr) throw new Error(fetchErr.message);
+  const allItems = (allItemsRaw as DbItemRow[]) || [];
+
+  const rowIdSet = new Set(
+    [payload.rowId, ...(payload.allRowIds || [])].map((id) => id.trim()).filter(Boolean)
+  );
+  const normTargetName = normalizeItemText(cleanName);
+  const existingRows = allItems.filter(
+    (r) =>
+      rowIdSet.has(r.id) ||
+      (normTargetName && normalizeItemText(r.item_name) === normTargetName)
+  );
+
+  const existingOps = parseOperationsList(
+    existingRows.map((r) => r.operation || "").join("\n")
+  );
+  const oldOpLower = oldOpClean.toLowerCase();
+
+  // Prevent colliding with another existing operation on the same item
+  for (const candidate of newOpsParsed) {
+    const cLower = candidate.toLowerCase();
+    if (
+      cLower !== oldOpLower &&
+      existingOps.some((existing) => existing.toLowerCase() === cLower)
+    ) {
+      throw new Error(`Operation "${candidate}" already exists on "${cleanName}".`);
+    }
+  }
+
+  const nextOps: string[] = [];
+  let replaced = false;
+  for (const op of existingOps) {
+    if (op.toLowerCase() === oldOpLower) {
+      nextOps.push(...newOpsParsed);
+      replaced = true;
+    } else {
+      nextOps.push(op);
+    }
+  }
+  if (!replaced) {
+    nextOps.push(...newOpsParsed);
+  }
+  const deduplicatedNextOps = parseOperationsList(nextOps.join("\n"));
+
+  const preferredIdByOpLower = new Map<string, string>();
+  if (payload.rowId && newOpsParsed[0]) {
+    preferredIdByOpLower.set(newOpsParsed[0].toLowerCase(), payload.rowId);
+  }
+
+  const resolvedCode =
+    cleanCode ||
+    existingRows.map((r) => String(r.item_code || "").trim()).find(Boolean) ||
+    "";
+  const resolvedGroupId =
+    payload.itemGroupId ??
+    existingRows.find((r) => typeof r.item_group_id === "number" && r.item_group_id > 0)
+      ?.item_group_id ??
+    null;
+
+  const finalIds = await reconcileConsolidatedItemRows(supabase, existingRows, {
+    name: cleanName || existingRows[0]?.item_name || resolvedCode,
+    code: resolvedCode,
+    itemGroupId: resolvedGroupId,
+    operations: deduplicatedNextOps,
+    preferredIdByOpLower,
+  });
+
+  if (oldOpClean && newOpsParsed[0] && oldOpClean.toLowerCase() !== newOpsParsed[0].toLowerCase()) {
+    await cascadeSingleOperationRename(
+      supabase,
+      Array.from(new Set([...existingRows.map((r) => r.id), ...finalIds])),
+      oldOpClean,
+      newOpsParsed[0]
+    );
+  }
+
+  revalidateMasterDataCache();
+  return { success: true };
+}
+
+export async function removeItemOperation(payload: {
+  rowId: string;
+  allRowIds: string[];
+  itemName: string;
+  itemCode: string;
+  itemGroupId: number | null;
+  operationToRemove: string;
+}): Promise<{ success: true }> {
+  const supabase = createAdminClient();
+  const removeTarget = String(payload.operationToRemove || "").trim().replace(/\s+/g, " ");
+  if (!removeTarget) return { success: true };
+  const removeLower = removeTarget.toLowerCase();
+
+  const cleanName = String(payload.itemName || "").trim().replace(/\s+/g, " ");
+  const cleanCode = String(payload.itemCode || "").trim().toUpperCase();
+
+  const { data: allItemsRaw, error: fetchErr } = await supabase
+    .from("items")
+    .select("id, item_code, item_name, operation, item_group_id");
+  if (fetchErr) throw new Error(fetchErr.message);
+  const allItems = (allItemsRaw as DbItemRow[]) || [];
+
+  const rowIdSet = new Set(
+    [payload.rowId, ...(payload.allRowIds || [])].map((id) => id.trim()).filter(Boolean)
+  );
+  const normTargetName = normalizeItemText(cleanName);
+  const existingRows = allItems.filter(
+    (r) =>
+      rowIdSet.has(r.id) ||
+      (normTargetName && normalizeItemText(r.item_name) === normTargetName)
+  );
+
+  const existingOps = parseOperationsList(
+    existingRows.map((r) => r.operation || "").join("\n")
+  );
+  const remainingOps = existingOps.filter((op) => op.toLowerCase() !== removeLower);
+
+  const resolvedCode =
+    cleanCode ||
+    existingRows.map((r) => String(r.item_code || "").trim()).find(Boolean) ||
+    "";
+  const resolvedGroupId =
+    payload.itemGroupId ??
+    existingRows.find((r) => typeof r.item_group_id === "number" && r.item_group_id > 0)
+      ?.item_group_id ??
+    null;
+
+  // Keeps 1 row with operation = "" when remainingOps is empty so the Item stays in Master Data
+  await reconcileConsolidatedItemRows(supabase, existingRows, {
+    name: cleanName || existingRows[0]?.item_name || resolvedCode,
+    code: resolvedCode,
+    itemGroupId: resolvedGroupId,
+    operations: remainingOps,
+  });
+
+  revalidateMasterDataCache();
+  return { success: true };
+}
+
+export async function deleteConsolidatedItem(
+  rowIds: string[]
+): Promise<{ success: true }> {
+  const cleanIds = Array.from(
+    new Set((rowIds || []).map((id) => id.trim()).filter(Boolean))
+  );
+  if (cleanIds.length === 0) {
+    throw new Error("No item rows selected to delete.");
+  }
+
+  const supabase = createAdminClient();
+  const { data: allItemsRaw, error: fetchErr } = await supabase
+    .from("items")
+    .select("id, item_name, item_code");
+  if (fetchErr) throw new Error(fetchErr.message);
+  const allItems = (allItemsRaw as DbItemRow[]) || [];
+
+  const deleteSet = new Set(cleanIds);
+  const remainingDistinct = new Set<string>();
+  for (const r of allItems) {
+    if (deleteSet.has(r.id)) continue;
+    const key = normalizeItemText(r.item_name) || normalizeItemText(r.item_code) || r.id;
+    if (key) remainingDistinct.add(key);
+  }
+  if (remainingDistinct.size === 0) {
+    throw new Error("At least one item must remain in the master directory.");
+  }
+
+  const { error } = await supabase.from("items").delete().in("id", cleanIds);
+  if (error) throw new Error(error.message);
+
+  revalidateMasterDataCache();
+  return { success: true };
 }
 
 export async function upsertMachineItemCycleTime(entry: MachineItemCycleTime) {
@@ -3417,6 +4333,7 @@ export async function getAnalyticsBundle(
   logs: MachineShiftRow[];
   itemProduction: ShiftItemProductionRow[];
   mtdItemProduction: ShiftItemProductionRow[];
+  orderProgressByItemKey: Record<string, number>;
   shiftLineIncharges: ShiftLineInchargeRecord[];
   qcInspections: QcBatchInspection[];
   qcAttributions: QcDefectAttribution[];
@@ -3426,6 +4343,7 @@ export async function getAnalyticsBundle(
       logs: [],
       itemProduction: [],
       mtdItemProduction: [],
+      orderProgressByItemKey: {},
       shiftLineIncharges: [],
       qcInspections: [],
       qcAttributions: [],
@@ -3433,7 +4351,19 @@ export async function getAnalyticsBundle(
   }
 
   const monthStartIso = `${toDate.slice(0, 7)}-01`;
-  const prodQueryStart = fromDate < monthStartIso ? fromDate : monthStartIso;
+  let prodQueryStart = fromDate < monthStartIso ? fromDate : monthStartIso;
+
+  const master = await getCachedMasterData();
+  const orderGroupsById = new Map<number, ItemGroup>();
+  for (const g of master.itemGroups || []) {
+    if (g.orderQty > 0) {
+      orderGroupsById.set(g.id, g);
+      const grpStart = g.orderStartDate || "2000-01-01";
+      if (grpStart < prodQueryStart) {
+        prodQueryStart = grpStart;
+      }
+    }
+  }
 
   const [logs, allProdRows, shiftLineIncharges, qcData] = await Promise.all([
     getAnalyticsLogs(fromDate, toDate),
@@ -3449,10 +4379,40 @@ export async function getAnalyticsBundle(
     (r) => r.date >= monthStartIso && r.date <= toDate
   );
 
+  const orderProgressByItemKey: Record<string, number> = {};
+  if (orderGroupsById.size > 0) {
+    const canonicalLookup = buildCanonicalItemLookup(
+      master.items,
+      allProdRows,
+      master.itemGroups
+    );
+    for (const r of allProdRows) {
+      if (!r.date || r.date > toDate) continue;
+      const qty = Number(r.totalProduction) || 0;
+      if (qty <= 0) continue;
+      const resolved = resolveCanonicalItem(
+        {
+          itemId: r.itemId,
+          itemKey: r.itemKey,
+          itemCode: r.itemCode,
+          itemName: r.itemName,
+        },
+        canonicalLookup
+      );
+      if (!resolved || !resolved.itemGroupId) continue;
+      const group = orderGroupsById.get(resolved.itemGroupId);
+      if (!group) continue;
+      if (group.orderStartDate && r.date < group.orderStartDate) continue;
+      orderProgressByItemKey[resolved.canonicalKey] =
+        (orderProgressByItemKey[resolved.canonicalKey] || 0) + qty;
+    }
+  }
+
   return {
     logs,
     itemProduction,
     mtdItemProduction,
+    orderProgressByItemKey,
     shiftLineIncharges,
     qcInspections: qcData.inspections,
     qcAttributions: qcData.attributions,

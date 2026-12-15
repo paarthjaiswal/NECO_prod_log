@@ -13,11 +13,15 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { ItemGroup } from "@/types";
+import { ItemGroupChecklist } from "@/components/ItemGroupFilterControl";
+import { matchesSelectedItemGroups } from "@/lib/itemKey";
 
 export interface AnalyticsFilterOptionItem {
   itemKey: string;
   itemName: string;
   itemCode?: string;
+  itemGroupId?: number | null;
   hasData?: boolean;
   runsCount?: number;
 }
@@ -34,15 +38,19 @@ interface AnalyticsFilterModalProps {
   onClose: () => void;
   availableLines: string[];
   availableShifts: string[];
+  itemGroups?: ItemGroup[];
+  itemCountByGroupKey?: Record<string, number>;
   availableItems: AnalyticsFilterOptionItem[];
   availableMachines: AnalyticsFilterOptionMachine[];
   selectedLines: string[];
   selectedShifts: string[];
+  selectedGroupKeys?: string[];
   selectedItemKeys: string[];
   selectedMachineIds: string[];
   onApply: (filters: {
     lines: string[];
     shifts: string[];
+    groupKeys: string[];
     itemKeys: string[];
     machineIds: string[];
   }) => void;
@@ -62,16 +70,21 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
   onClose,
   availableLines,
   availableShifts,
+  itemGroups = [],
+  itemCountByGroupKey,
   availableItems,
   availableMachines,
   selectedLines,
   selectedShifts,
+  selectedGroupKeys = [],
   selectedItemKeys,
   selectedMachineIds,
   onApply,
 }) => {
   const [draftLines, setDraftLines] = useState<string[]>(selectedLines);
   const [draftShifts, setDraftShifts] = useState<string[]>(selectedShifts);
+  const [draftGroupKeys, setDraftGroupKeys] =
+    useState<string[]>(selectedGroupKeys);
   const [draftItemKeys, setDraftItemKeys] =
     useState<string[]>(selectedItemKeys);
   const [draftMachineIds, setDraftMachineIds] =
@@ -86,6 +99,7 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
     if (!isOpen) return;
     setDraftLines(selectedLines);
     setDraftShifts(selectedShifts);
+    setDraftGroupKeys(selectedGroupKeys);
     setDraftItemKeys(selectedItemKeys);
     setDraftMachineIds(selectedMachineIds);
     setItemSearch("");
@@ -94,6 +108,7 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
     isOpen,
     selectedLines,
     selectedShifts,
+    selectedGroupKeys,
     selectedItemKeys,
     selectedMachineIds,
   ]);
@@ -119,7 +134,13 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
 
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    const sorted = [...availableItems].sort((a, b) => {
+    const scoped =
+      draftGroupKeys.length > 0
+        ? availableItems.filter((it) =>
+            matchesSelectedItemGroups(it.itemGroupId, draftGroupKeys)
+          )
+        : availableItems;
+    const sorted = [...scoped].sort((a, b) => {
       if (Boolean(a.hasData) !== Boolean(b.hasData)) {
         return a.hasData ? -1 : 1;
       }
@@ -132,19 +153,21 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
         (it.itemCode || "").toLowerCase().includes(q) ||
         it.itemKey.toLowerCase().includes(q)
     );
-  }, [availableItems, itemSearch]);
+  }, [availableItems, itemSearch, draftGroupKeys]);
 
   if (!isOpen) return null;
 
   const draftCount =
     draftLines.length +
     draftShifts.length +
+    draftGroupKeys.length +
     draftItemKeys.length +
     draftMachineIds.length;
 
   const handleResetAll = () => {
     setDraftLines([]);
     setDraftShifts([]);
+    setDraftGroupKeys([]);
     setDraftItemKeys([]);
     setDraftMachineIds([]);
   };
@@ -153,6 +176,7 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
     onApply({
       lines: draftLines,
       shifts: draftShifts,
+      groupKeys: draftGroupKeys,
       itemKeys: draftItemKeys,
       machineIds: draftMachineIds,
     });
@@ -291,6 +315,16 @@ export const AnalyticsFilterModal: React.FC<AnalyticsFilterModalProps> = ({
                 );
               })}
             </div>
+          </section>
+
+          {/* Section 2b: Item Groups (Checkboxes + 1-click Only + Ungrouped) */}
+          <section className="pt-2 border-t border-slate-100">
+            <ItemGroupChecklist
+              itemGroups={itemGroups}
+              selectedKeys={draftGroupKeys}
+              onChange={setDraftGroupKeys}
+              itemCountByGroupKey={itemCountByGroupKey}
+            />
           </section>
 
           {/* Section 3: Items (Multi-Select with Search Inside Modal) */}

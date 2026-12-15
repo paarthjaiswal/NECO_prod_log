@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   History,
   Layers,
+  X,
 } from "lucide-react";
 import {
   MachineShiftRow,
@@ -26,6 +27,15 @@ import { ExecutiveKpiStrip } from "@/components/ExecutiveKpiStrip";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { DtBreakdownPills } from "@/components/DtBreakdownPills";
 import { Spinner, triggerRouteProgressStart } from "@/components/LoadingIndicators";
+import {
+  buildCanonicalItemLookup,
+  getItemGroupDisplayLabel,
+  getItemGroupKey,
+  matchesSelectedItemGroups,
+  resolveCanonicalItem,
+  UNGROUPED_GROUP_KEY,
+} from "@/lib/itemKey";
+import { ItemGroupFilterPopover } from "@/components/ItemGroupFilterControl";
 import { formatDisplayDate } from "@/lib/dateFormat";
 import { OEE_METRIC_COLORS } from "@/lib/metricColors";
 import { TOTAL_DOWNTIME_THEME } from "@/services/downtimePalette";
@@ -96,6 +106,7 @@ export const YesterdayReportView: React.FC = () => {
 
   // Filters & Grouping
   const [selectedLineFilter, setSelectedLineFilter] = useState<string>("ALL");
+  const [selectedGroupKeys, setSelectedGroupKeys] = useState<string[]>([]);
   const [groupByShift, setGroupByShift] = useState<boolean>(false);
   const [groupBySecondary, setGroupBySecondary] =
     useState<YesterdaySecondaryGroup>("line");
@@ -233,29 +244,132 @@ export const YesterdayReportView: React.FC = () => {
     });
   }, [enrichedRows, itemProduction]);
 
+  const canonicalLookup = useMemo(
+    () =>
+      buildCanonicalItemLookup(
+        masterData?.items,
+        itemProduction,
+        masterData?.itemGroups
+      ),
+    [masterData?.items, itemProduction, masterData?.itemGroups]
+  );
+
+  const itemCountByGroupKey = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const seenKeys = new Set<string>();
+    for (const it of masterData?.items || []) {
+      const resolved = resolveCanonicalItem(
+        { itemId: it.id, itemCode: it.itemCode, itemName: it.itemName },
+        canonicalLookup
+      );
+      if (!resolved || seenKeys.has(resolved.canonicalKey)) continue;
+      seenKeys.add(resolved.canonicalKey);
+      const gk = getItemGroupKey(resolved.itemGroupId);
+      counts[gk] = (counts[gk] ?? 0) + 1;
+    }
+    return counts;
+  }, [masterData?.items, canonicalLookup]);
+
   const filteredRows = useMemo(() => {
-    if (selectedLineFilter === "ALL") return enrichedRows;
-    return enrichedRows.filter(
-      (r) => (r.line || "").trim() === selectedLineFilter
-    );
-  }, [enrichedRows, selectedLineFilter]);
+    const hasGroupFilter = selectedGroupKeys.length > 0;
+    const includeUngrouped = selectedGroupKeys.includes(UNGROUPED_GROUP_KEY);
+
+    return enrichedRows.filter((r) => {
+      if (
+        selectedLineFilter !== "ALL" &&
+        (r.line || "").trim() !== selectedLineFilter
+      ) {
+        return false;
+      }
+      if (hasGroupFilter) {
+        const hasItemIdentity = Boolean(
+          (r.itemName || "").trim() || (r.itemId || "").trim()
+        );
+        if (!hasItemIdentity) {
+          if (!includeUngrouped) return false;
+        } else {
+          const resolved = resolveCanonicalItem(
+            { itemId: r.itemId, itemName: r.itemName },
+            canonicalLookup
+          );
+          if (
+            !matchesSelectedItemGroups(
+              resolved?.itemGroupId ?? null,
+              selectedGroupKeys
+            )
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+  }, [enrichedRows, selectedLineFilter, selectedGroupKeys, canonicalLookup]);
 
   const filteredItemProduction = useMemo(() => {
-    if (selectedLineFilter === "ALL") return itemProduction;
-    return itemProduction.filter(
-      (p) => (p.line || "").trim() === selectedLineFilter
-    );
-  }, [itemProduction, selectedLineFilter]);
+    const hasGroupFilter = selectedGroupKeys.length > 0;
+    return itemProduction.filter((p) => {
+      if (
+        selectedLineFilter !== "ALL" &&
+        (p.line || "").trim() !== selectedLineFilter
+      ) {
+        return false;
+      }
+      if (hasGroupFilter) {
+        const resolved = resolveCanonicalItem(
+          {
+            itemId: p.itemId,
+            itemKey: p.itemKey,
+            itemCode: p.itemCode,
+            itemName: p.itemName,
+          },
+          canonicalLookup
+        );
+        if (
+          !matchesSelectedItemGroups(
+            resolved?.itemGroupId ?? null,
+            selectedGroupKeys
+          )
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [itemProduction, selectedLineFilter, selectedGroupKeys, canonicalLookup]);
 
   const filteredQcInspections = useMemo(() => {
-    const completed = qcInspections.filter(
-      (q) => (q.status || "").trim().toLowerCase() === "completed"
-    );
-    if (selectedLineFilter === "ALL") return completed;
-    return completed.filter(
-      (q) => (q.line || "").trim() === selectedLineFilter
-    );
-  }, [qcInspections, selectedLineFilter]);
+    const hasGroupFilter = selectedGroupKeys.length > 0;
+    return qcInspections.filter((q) => {
+      if ((q.status || "").trim().toLowerCase() !== "completed") return false;
+      if (
+        selectedLineFilter !== "ALL" &&
+        (q.line || "").trim() !== selectedLineFilter
+      ) {
+        return false;
+      }
+      if (hasGroupFilter) {
+        const resolved = resolveCanonicalItem(
+          {
+            itemId: q.itemId,
+            itemKey: q.itemKey,
+            itemCode: q.itemCode,
+            itemName: q.itemName,
+          },
+          canonicalLookup
+        );
+        if (
+          !matchesSelectedItemGroups(
+            resolved?.itemGroupId ?? null,
+            selectedGroupKeys
+          )
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [qcInspections, selectedLineFilter, selectedGroupKeys, canonicalLookup]);
 
   const overallMetrics = useMemo(
     () => calculateOeeMetrics(filteredRows),
@@ -263,8 +377,13 @@ export const YesterdayReportView: React.FC = () => {
   );
 
   const resolveItem = useMemo(
-    () => createItemMetaResolver(masterData?.items, filteredItemProduction),
-    [masterData?.items, filteredItemProduction]
+    () =>
+      createItemMetaResolver(
+        masterData?.items,
+        filteredItemProduction,
+        masterData?.itemGroups
+      ),
+    [masterData?.items, filteredItemProduction, masterData?.itemGroups]
   );
 
   const treeGroups = useMemo(
@@ -274,6 +393,7 @@ export const YesterdayReportView: React.FC = () => {
         itemProduction: filteredItemProduction,
         qcInspections: filteredQcInspections,
         masterItems: masterData?.items,
+        itemGroups: masterData?.itemGroups,
         groupByShift,
         groupBySecondary,
         resolveItem,
@@ -285,6 +405,7 @@ export const YesterdayReportView: React.FC = () => {
       filteredItemProduction,
       filteredQcInspections,
       masterData?.items,
+      masterData?.itemGroups,
       groupByShift,
       groupBySecondary,
       resolveItem,
@@ -339,7 +460,9 @@ export const YesterdayReportView: React.FC = () => {
     setGroupByShift((prev) => !prev);
   };
 
-  const handleToggleSecondaryCheckbox = (target: "line" | "item") => {
+  const handleToggleSecondaryCheckbox = (
+    target: "line" | "item" | "itemGroup"
+  ) => {
     setGroupBySecondary((prev) => (prev === target ? null : target));
   };
 
@@ -390,12 +513,19 @@ export const YesterdayReportView: React.FC = () => {
       const { exportYesterdayReportExcel } = await import(
         "@/services/excelExport"
       );
+      const activeGroupFilterLabel =
+        selectedGroupKeys.length > 0
+          ? selectedGroupKeys
+              .map((gk) => getItemGroupDisplayLabel(gk, masterData?.itemGroups))
+              .join(", ")
+          : undefined;
       await exportYesterdayReportExcel({
         date: lastWorkingDate,
         groups: treeGroups,
         overallMetrics,
         groupByLabel: groupByButtonLabel,
         activeLineFilter: selectedLineFilter,
+        activeGroupFilter: activeGroupFilterLabel,
         uniqueMachinesCount,
       });
       notifySuccess(
@@ -415,10 +545,11 @@ export const YesterdayReportView: React.FC = () => {
 
   const renderGroupProductionStrip = (
     production: YesterdayGroupProductionSummary | undefined,
-    groupType: "shift" | "line" | "item" | "flat",
-    options?: { compact?: boolean }
+    groupType: "shift" | "line" | "item" | "itemGroup" | "flat",
+    options?: { compact?: boolean; orderQty?: number }
   ) => {
     const compact = Boolean(options?.compact);
+    const orderQty = options?.orderQty ?? 0;
     const totalQty = production?.totalPreQcProd ?? 0;
 
     const fullLabel =
@@ -426,6 +557,8 @@ export const YesterdayReportView: React.FC = () => {
         ? "Line Production (Pre-QC)"
         : groupType === "shift"
         ? "Shift Production (Pre-QC)"
+        : groupType === "itemGroup"
+        ? "Group Production (Pre-QC)"
         : groupType === "item"
         ? "Item Prod (Pre-QC)"
         : "Total Production (Pre-QC)";
@@ -435,6 +568,8 @@ export const YesterdayReportView: React.FC = () => {
         ? "Line Prod (Pre-QC)"
         : groupType === "shift"
         ? "Shift Prod (Pre-QC)"
+        : groupType === "itemGroup"
+        ? "Group Prod (Pre-QC)"
         : groupType === "item"
         ? "Prod (Pre-QC)"
         : "Total Prod (Pre-QC)";
@@ -446,6 +581,11 @@ export const YesterdayReportView: React.FC = () => {
             <span>{compact ? shortLabel : fullLabel}:</span>
             <strong className="font-mono">0 pcs</strong>
           </span>
+          {groupType === "itemGroup" && orderQty > 0 && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-mono font-bold text-indigo-800">
+              Order Target: {orderQty.toLocaleString()} pcs
+            </span>
+          )}
         </div>
       );
     }
@@ -458,6 +598,11 @@ export const YesterdayReportView: React.FC = () => {
             {totalQty.toLocaleString()} pcs
           </span>
         </span>
+        {groupType === "itemGroup" && orderQty > 0 && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-mono font-bold text-indigo-800 whitespace-nowrap">
+            Order Target: {orderQty.toLocaleString()} pcs
+          </span>
+        )}
 
         {groupType !== "item" &&
           production.items.map((it) => {
@@ -1051,6 +1196,15 @@ export const YesterdayReportView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {/* Item Groups Checkbox Popover */}
+            <ItemGroupFilterPopover
+              itemGroups={masterData?.itemGroups || []}
+              selectedKeys={selectedGroupKeys}
+              onChange={setSelectedGroupKeys}
+              itemCountByGroupKey={itemCountByGroupKey}
+              align="right"
+            />
+
             {/* Group By Checkbox Popover Dropdown */}
             <div className="relative" ref={groupByDropdownRef}>
               <button
@@ -1131,9 +1285,26 @@ export const YesterdayReportView: React.FC = () => {
                     </div>
                   </label>
 
+                  <label className="min-h-[40px] px-2.5 py-1.5 rounded-lg hover:bg-slate-50 flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={groupBySecondary === "itemGroup"}
+                      onChange={() => handleToggleSecondaryCheckbox("itemGroup")}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">
+                        Item Group
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-tight">
+                        Group by client / item group
+                      </div>
+                    </div>
+                  </label>
+
                   <div className="px-2.5 pt-2 pb-1 border-t border-slate-100 flex items-center justify-between gap-2">
                     <span className="text-[10px] text-slate-400 leading-tight">
-                      Line and Items cannot be combined — pair either with Shifts.
+                      Line, Items &amp; Item Group cannot be combined — pair one with Shifts.
                     </span>
                     <button
                       type="button"
@@ -1203,6 +1374,34 @@ export const YesterdayReportView: React.FC = () => {
             ))}
           </div>
         )}
+
+        {/* Active Item Group Chips */}
+        {selectedGroupKeys.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            {selectedGroupKeys.map((gKey) => (
+              <button
+                key={`y_chip_grp_${gKey}`}
+                type="button"
+                onClick={() =>
+                  setSelectedGroupKeys((prev) => prev.filter((k) => k !== gKey))
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-300 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer transition-colors"
+              >
+                <span className="max-w-[180px] truncate">
+                  Group: {getItemGroupDisplayLabel(gKey, masterData?.itemGroups)}
+                </span>
+                <X className="w-3 h-3 text-indigo-400 shrink-0" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setSelectedGroupKeys([])}
+              className="px-2 py-1 text-xs font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ==================================================================== */}
@@ -1250,6 +1449,8 @@ export const YesterdayReportView: React.FC = () => {
                             ? `${grp.subGroups.length} ${
                                 grp.subGroups[0].groupType === "line"
                                   ? "Lines"
+                                  : grp.subGroups[0].groupType === "itemGroup"
+                                  ? "Item Groups"
                                   : "Items"
                               }`
                             : `${grp.machines.length} ${
@@ -1271,6 +1472,7 @@ export const YesterdayReportView: React.FC = () => {
                       <div className="pt-1 border-t border-slate-200/80">
                         {renderGroupProductionStrip(grp.production, grp.groupType, {
                           compact: true,
+                          orderQty: grp.orderQty,
                         })}
                       </div>
                     )}
@@ -1324,7 +1526,7 @@ export const YesterdayReportView: React.FC = () => {
                               {renderGroupProductionStrip(
                                 sub.production,
                                 sub.groupType,
-                                { compact: true }
+                                { compact: true, orderQty: sub.orderQty }
                               )}
                             </div>
                           )}
@@ -1579,7 +1781,8 @@ export const YesterdayReportView: React.FC = () => {
                               <td colSpan={13} className="px-3 py-1.5 font-sans">
                                 {renderGroupProductionStrip(
                                   grp.production,
-                                  grp.groupType
+                                  grp.groupType,
+                                  { orderQty: grp.orderQty }
                                 )}
                               </td>
                             </tr>
@@ -1682,7 +1885,7 @@ export const YesterdayReportView: React.FC = () => {
                                     {renderGroupProductionStrip(
                                       sub.production,
                                       sub.groupType,
-                                      { compact: true }
+                                      { compact: true, orderQty: sub.orderQty }
                                     )}
                                   </td>
                                 </tr>

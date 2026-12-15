@@ -2,7 +2,10 @@
 
 import { createAdminClient } from "@/utils/supabase/server";
 import { buildCanonicalItemKey } from "@/services/storageService";
+import { getMasterData } from "@/actions/shiftActions";
+import { buildCanonicalItemLookup, resolveCanonicalItem } from "@/lib/itemKey";
 import {
+  ItemGroup,
   RunSheetRawMonthPayload,
   RunSheetShiftLineBreakdown,
 } from "@/types";
@@ -107,6 +110,16 @@ export async function getMonthlyRunSheet(
   const { validMonthKey, daysInMonth, dates, firstDate, lastDate } =
     parseMonthKey(monthKey);
   const supabase = createAdminClient();
+  const masterData = await getMasterData();
+  const activeGroups = (masterData.itemGroups || []).filter(
+    (g) => g.isActive !== false && (g.orderQty || 0) > 0
+  );
+  let prodQueryStart = firstDate;
+  for (const g of activeGroups) {
+    if (g.orderStartDate && g.orderStartDate < prodQueryStart) {
+      prodQueryStart = g.orderStartDate;
+    }
+  }
 
   const [
     itemProdRows,
@@ -121,7 +134,7 @@ export async function getMonthlyRunSheet(
         .select(
           "log_date, shift, line, item_key, item_code, item_name, total_production"
         )
-        .gte("log_date", firstDate)
+        .gte("log_date", prodQueryStart)
         .lte("log_date", lastDate)
         .order("log_date", { ascending: true })
         .range(from, to)
@@ -193,6 +206,17 @@ export async function getMonthlyRunSheet(
     }
   };
 
+  const groupById = new Map<number, ItemGroup>();
+  for (const g of activeGroups) {
+    groupById.set(g.id, g);
+  }
+  const canonicalLookup = buildCanonicalItemLookup(
+    masterData.items || [],
+    [],
+    masterData.itemGroups || []
+  );
+  const orderProgressByItemKey: Record<string, number> = {};
+
   for (const row of itemProdRows) {
     const logDate = (row.log_date || "").trim();
     if (!logDate) continue;
@@ -203,9 +227,34 @@ export async function getMonthlyRunSheet(
       .toLowerCase();
     if (!itemKey) continue;
 
+    const qty = Math.max(0, Math.round(Number(row.total_production) || 0));
+
+    // Accumulate blanket-order progress from order_start_date..lastDate
+    if (qty > 0 && activeGroups.length > 0) {
+      const resolved = resolveCanonicalItem(
+        {
+          itemKey: row.item_key,
+          itemCode: row.item_code,
+          itemName: row.item_name,
+        },
+        canonicalLookup
+      );
+      const gid = resolved?.itemGroupId ?? null;
+      const grp = gid != null ? groupById.get(gid) : undefined;
+      if (grp) {
+        const effStart = grp.orderStartDate || firstDate;
+        if (logDate >= effStart && logDate <= lastDate) {
+          orderProgressByItemKey[itemKey] =
+            (orderProgressByItemKey[itemKey] || 0) + qty;
+        }
+      }
+    }
+
+    // Only include viewed month rows in Run Sheet daily cells & extraItems
+    if (logDate < firstDate || logDate > lastDate) continue;
+
     upsertMeta(itemKey, row.item_code, row.item_name);
 
-    const qty = Math.max(0, Math.round(Number(row.total_production) || 0));
     const cellKey = `${itemKey}__${logDate}`;
     prodByItemDate[cellKey] = (prodByItemDate[cellKey] || 0) + qty;
 
@@ -276,6 +325,7 @@ export async function getMonthlyRunSheet(
     openingStockByItem,
     dispatchByItemDate,
     extraItems: Array.from(itemMetaMap.values()),
+    orderProgressByItemKey,
     schemaError,
   };
 }

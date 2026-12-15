@@ -2,8 +2,10 @@ import { DT_CATEGORY_COLORS } from "@/lib/metricColors";
 import {
   buildCanonicalItemLookup,
   CanonicalItemLookup,
+  getItemGroupKey,
   resolveCanonicalItem,
   sanitizeDisplayItemCode,
+  UNGROUPED_GROUP_KEY,
 } from "@/lib/itemKey";
 import {
   BreakdownTotals,
@@ -11,7 +13,7 @@ import {
   OeeMetrics,
   calculateOeeMetrics,
 } from "@/services/analyticsEngine";
-import { ItemMaster, QcBatchInspection, ShiftItemProductionRow } from "@/types";
+import { ItemGroup, ItemMaster, QcBatchInspection, ShiftItemProductionRow } from "@/types";
 
 export type YesterdaySortKey =
   | "machine"
@@ -25,7 +27,7 @@ export type YesterdaySortKey =
   | "quality"
   | "oee";
 
-export type YesterdaySecondaryGroup = "line" | "item" | null;
+export type YesterdaySecondaryGroup = "line" | "item" | "itemGroup" | null;
 
 export interface DtPillItem {
   key: keyof Omit<BreakdownTotals, "total">;
@@ -89,9 +91,10 @@ export interface YesterdayGroupProductionSummary {
 
 export interface YesterdayLevel2Group {
   groupKey: string;
-  groupType: "line" | "item";
+  groupType: "line" | "item" | "itemGroup";
   label: string;
   subLabel?: string;
+  orderQty?: number;
   runsCount: number;
   metrics: OeeMetrics;
   dtPills: DtPillItem[];
@@ -101,9 +104,10 @@ export interface YesterdayLevel2Group {
 
 export interface YesterdayLevel1Group {
   groupKey: string;
-  groupType: "shift" | "line" | "item" | "flat";
+  groupType: "shift" | "line" | "item" | "itemGroup" | "flat";
   label: string;
   subLabel?: string;
+  orderQty?: number;
   runsCount: number;
   metrics: OeeMetrics;
   dtPills: DtPillItem[];
@@ -263,6 +267,8 @@ export interface ResolvedItemMeta {
   key: string;
   label: string;
   code?: string;
+  itemGroupId?: number | null;
+  itemGroupName?: string | null;
 }
 
 export type ItemMetaResolver = (row: EnrichedAnalyticsRow) => ResolvedItemMeta;
@@ -303,9 +309,10 @@ function resolveCanonicalKeyFromProdOrQc(
 
 export function createItemMetaResolver(
   masterItems?: ItemMaster[],
-  itemProdRows?: ShiftItemProductionRow[]
+  itemProdRows?: ShiftItemProductionRow[],
+  itemGroups?: ItemGroup[]
 ): ItemMetaResolver {
-  const lookup = buildCanonicalItemLookup(masterItems, itemProdRows);
+  const lookup = buildCanonicalItemLookup(masterItems, itemProdRows, itemGroups);
 
   return (row: EnrichedAnalyticsRow): ResolvedItemMeta => {
     const resolved = resolveCanonicalItem(
@@ -313,12 +320,19 @@ export function createItemMetaResolver(
       lookup
     );
     if (!resolved) {
-      return { key: NO_ITEM_GROUP_KEY, label: NO_ITEM_GROUP_LABEL };
+      return {
+        key: NO_ITEM_GROUP_KEY,
+        label: NO_ITEM_GROUP_LABEL,
+        itemGroupId: null,
+        itemGroupName: null,
+      };
     }
     return {
       key: resolved.canonicalKey,
       label: resolved.displayName,
       code: resolved.displayCode || undefined,
+      itemGroupId: resolved.itemGroupId,
+      itemGroupName: resolved.itemGroupName,
     };
   };
 }
@@ -607,6 +621,7 @@ function groupSliceBySecondary(
   sliceProdRows: ShiftItemProductionRow[],
   sliceQcRows: QcBatchInspection[],
   lookup: CanonicalItemLookup,
+  itemGroupById: Map<number, ItemGroup>,
   secondary: Exclude<YesterdaySecondaryGroup, null>,
   parentPath: string,
   includeShiftChildren: boolean,
@@ -619,40 +634,82 @@ function groupSliceBySecondary(
     {
       label: string;
       subLabel?: string;
+      orderQty?: number;
       rows: EnrichedAnalyticsRow[];
       prodRows: ShiftItemProductionRow[];
       qcRows: QcBatchInspection[];
     }
   >();
 
-  const getOrCreateBucket = (key: string, label: string, subLabel?: string) => {
+  const getOrCreateBucket = (
+    key: string,
+    label: string,
+    subLabel?: string,
+    orderQty?: number
+  ) => {
     let b = buckets.get(key);
     if (!b) {
-      b = { label, subLabel, rows: [], prodRows: [], qcRows: [] };
+      b = { label, subLabel, orderQty, rows: [], prodRows: [], qcRows: [] };
       buckets.set(key, b);
-    } else if (!b.subLabel && subLabel) {
-      b.subLabel = subLabel;
+    } else {
+      if (!b.subLabel && subLabel) b.subLabel = subLabel;
+      if (b.orderQty === undefined && orderQty !== undefined) b.orderQty = orderQty;
     }
     return b;
+  };
+
+  const resolveItemGroupBucketArgs = (
+    itemGroupId: number | null | undefined,
+    itemGroupName?: string | null
+  ): { key: string; label: string; subLabel?: string; orderQty?: number } => {
+    const gKey = getItemGroupKey(itemGroupId);
+    if (gKey === UNGROUPED_GROUP_KEY) {
+      return { key: UNGROUPED_GROUP_KEY, label: "Ungrouped" };
+    }
+    const gMeta =
+      typeof itemGroupId === "number" ? itemGroupById.get(itemGroupId) : undefined;
+    return {
+      key: gKey,
+      label: gMeta?.name || itemGroupName || `Group #${gKey}`,
+      subLabel: gMeta?.clientName || undefined,
+      orderQty: gMeta?.orderQty && gMeta.orderQty > 0 ? gMeta.orderQty : undefined,
+    };
   };
 
   for (const r of sliceRows) {
     if (secondary === "line") {
       const line = (r.line || "Unassigned").trim() || "Unassigned";
       getOrCreateBucket(line, line).rows.push(r);
+    } else if (secondary === "itemGroup") {
+      const itemMeta = resolveItem(r);
+      const args = resolveItemGroupBucketArgs(
+        itemMeta.itemGroupId,
+        itemMeta.itemGroupName
+      );
+      getOrCreateBucket(args.key, args.label, args.subLabel, args.orderQty).rows.push(r);
     } else {
       const itemMeta = resolveItem(r);
       getOrCreateBucket(itemMeta.key, itemMeta.label, itemMeta.code).rows.push(r);
     }
   }
 
-  // Merge Pre-QC production rows into matching secondary bucket (preserving carryover-only lines/items)
+  // Merge Pre-QC production rows into matching secondary bucket (preserving carryover-only lines/items/groups)
   for (const p of sliceProdRows) {
     const qty = Math.max(0, Number(p.totalProduction) || 0);
     if (qty <= 0) continue;
     if (secondary === "line") {
       const line = (p.line || "Unassigned").trim() || "Unassigned";
       getOrCreateBucket(line, line).prodRows.push(p);
+    } else if (secondary === "itemGroup") {
+      const resolved = resolveCanonicalItem(
+        { itemId: p.itemId, itemKey: p.itemKey, itemCode: p.itemCode, itemName: p.itemName },
+        lookup
+      );
+      const args = resolveItemGroupBucketArgs(
+        resolved?.itemGroupId,
+        resolved?.itemGroupName
+      );
+      getOrCreateBucket(args.key, args.label, args.subLabel, args.orderQty).prodRows.push(p);
     } else {
       const meta = resolveCanonicalKeyFromProdOrQc(p, lookup);
       if (!meta) continue;
@@ -667,6 +724,17 @@ function groupSliceBySecondary(
       const line = (q.line || "Unassigned").trim() || "Unassigned";
       const existing = buckets.get(line);
       if (existing) existing.qcRows.push(q);
+    } else if (secondary === "itemGroup") {
+      const resolved = resolveCanonicalItem(
+        { itemId: q.itemId, itemKey: q.itemKey, itemCode: q.itemCode, itemName: q.itemName },
+        lookup
+      );
+      const args = resolveItemGroupBucketArgs(
+        resolved?.itemGroupId,
+        resolved?.itemGroupName
+      );
+      const existing = buckets.get(args.key);
+      if (existing) existing.qcRows.push(q);
     } else {
       const meta = resolveCanonicalKeyFromProdOrQc(q, lookup);
       if (!meta) continue;
@@ -678,6 +746,11 @@ function groupSliceBySecondary(
   const entries = Array.from(buckets.entries()).sort(([kA, vA], [kB, vB]) => {
     if (secondary === "line") {
       return compareLineNames(vA.label, vB.label);
+    }
+    if (secondary === "itemGroup") {
+      if (kA === UNGROUPED_GROUP_KEY && kB !== UNGROUPED_GROUP_KEY) return 1;
+      if (kB === UNGROUPED_GROUP_KEY && kA !== UNGROUPED_GROUP_KEY) return -1;
+      return vA.label.localeCompare(vB.label);
     }
     if (kA === NO_ITEM_GROUP_KEY && kB !== NO_ITEM_GROUP_KEY) return 1;
     if (kB === NO_ITEM_GROUP_KEY && kA !== NO_ITEM_GROUP_KEY) return -1;
@@ -708,6 +781,7 @@ function groupSliceBySecondary(
       groupType: secondary,
       label: entry.label,
       subLabel: entry.subLabel,
+      orderQty: entry.orderQty,
       runsCount: entry.rows.length,
       metrics,
       dtPills,
@@ -722,6 +796,7 @@ export function buildYesterdayTree(params: {
   itemProduction?: ShiftItemProductionRow[];
   qcInspections?: QcBatchInspection[];
   masterItems?: ItemMaster[];
+  itemGroups?: ItemGroup[];
   groupByShift: boolean;
   groupBySecondary: YesterdaySecondaryGroup;
   resolveItem?: ItemMetaResolver;
@@ -733,6 +808,7 @@ export function buildYesterdayTree(params: {
     itemProduction = [],
     qcInspections = [],
     masterItems = [],
+    itemGroups = [],
     groupByShift,
     groupBySecondary,
     resolveItem: passedResolveItem,
@@ -745,9 +821,15 @@ export function buildYesterdayTree(params: {
   );
   if (enrichedRows.length === 0 && !hasProdRows) return [];
 
-  const lookup = buildCanonicalItemLookup(masterItems, itemProduction);
+  const itemGroupById = new Map<number, ItemGroup>();
+  for (const g of itemGroups) {
+    if (g && typeof g.id === "number") itemGroupById.set(g.id, g);
+  }
+
+  const lookup = buildCanonicalItemLookup(masterItems, itemProduction, itemGroups);
   const resolveItem =
-    passedResolveItem || createItemMetaResolver(masterItems, itemProduction);
+    passedResolveItem ||
+    createItemMetaResolver(masterItems, itemProduction, itemGroups);
   const completedQc = qcInspections.filter(
     (q) =>
       (q.status || "").trim().toLowerCase() === "completed" &&
@@ -846,6 +928,7 @@ export function buildYesterdayTree(params: {
           bucket.prodRows,
           bucket.qcRows,
           lookup,
+          itemGroupById,
           groupBySecondary,
           groupKey,
           false,
@@ -887,13 +970,14 @@ export function buildYesterdayTree(params: {
     });
   }
 
-  // Case 3: Single Secondary Level (Line only OR Item only)
+  // Case 3: Single Secondary Level (Line only OR Item only OR Item Group only)
   const secondary = groupBySecondary!;
   const groups = groupSliceBySecondary(
     enrichedRows,
     itemProduction,
     completedQc,
     lookup,
+    itemGroupById,
     secondary,
     "root",
     includeShiftChildren,
@@ -907,6 +991,7 @@ export function buildYesterdayTree(params: {
     groupType: g.groupType,
     label: g.label,
     subLabel: g.subLabel,
+    orderQty: g.orderQty,
     runsCount: g.runsCount,
     metrics: g.metrics,
     dtPills: g.dtPills,
@@ -922,8 +1007,12 @@ export function getYesterdayGroupByButtonLabel(
 ): string {
   if (groupByShift && groupBySecondary === "line") return "Group by: Shift → Line";
   if (groupByShift && groupBySecondary === "item") return "Group by: Shift → Item";
+  if (groupByShift && groupBySecondary === "itemGroup")
+    return "Group by: Shift → Item Group";
   if (groupByShift && groupBySecondary === null) return "Group by: Shift";
   if (!groupByShift && groupBySecondary === "line") return "Group by: Line";
   if (!groupByShift && groupBySecondary === "item") return "Group by: Item";
+  if (!groupByShift && groupBySecondary === "itemGroup")
+    return "Group by: Item Group";
   return "Group by: None";
 }

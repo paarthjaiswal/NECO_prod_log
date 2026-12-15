@@ -35,6 +35,7 @@ export interface AnalyticsFilterSelection {
   shifts: string[];
   itemKeys: string[];
   machineIds: string[];
+  groupKeys: string[];
 }
 
 export type MachineSortKey =
@@ -112,6 +113,7 @@ export interface AnalyticsStateContextValue {
   historicalLogs: MachineShiftRow[];
   historicalItemProduction: ShiftItemProductionRow[];
   mtdItemProduction: ShiftItemProductionRow[];
+  orderProgressByItemKey: Record<string, number>;
   historicalIncharges: ShiftLineInchargeRecord[];
   qcInspections: QcBatchInspection[];
   qcAttributions: QcDefectAttribution[];
@@ -134,14 +136,17 @@ export interface AnalyticsStateContextValue {
   selectedShifts: string[];
   selectedItemKeys: string[];
   selectedMachineIds: string[];
+  selectedGroupKeys: string[];
   activeFilterCount: number;
   applyFilters: (next: AnalyticsFilterSelection) => void;
   clearAllFilters: () => void;
   removeFilterChip: (
-    type: "line" | "shift" | "item" | "machine",
+    type: "line" | "shift" | "item" | "machine" | "group",
     value: string
   ) => void;
   handleResetFilters: () => void;
+  productGroupByItemGroup: boolean;
+  setProductGroupByItemGroup: React.Dispatch<React.SetStateAction<boolean>>;
   periodGranularity: PeriodGranularity;
   setPeriodGranularity: React.Dispatch<React.SetStateAction<PeriodGranularity>>;
   productMatrixView: ProductMatrixView;
@@ -209,6 +214,9 @@ export function AnalyticsStateProvider({
   const [mtdItemProduction, setMtdItemProduction] = useState<
     ShiftItemProductionRow[]
   >([]);
+  const [orderProgressByItemKey, setOrderProgressByItemKey] = useState<
+    Record<string, number>
+  >({});
   const [historicalIncharges, setHistoricalIncharges] = useState<
     ShiftLineInchargeRecord[]
   >([]);
@@ -224,6 +232,9 @@ export function AnalyticsStateProvider({
   const [selectedShifts, setSelectedShifts] = useState<string[]>([]);
   const [selectedItemKeys, setSelectedItemKeys] = useState<string[]>([]);
   const [selectedMachineIds, setSelectedMachineIds] = useState<string[]>([]);
+  const [selectedGroupKeys, setSelectedGroupKeys] = useState<string[]>([]);
+  const [productGroupByItemGroup, setProductGroupByItemGroup] =
+    useState<boolean>(false);
 
   const [periodGranularity, setPeriodGranularity] =
     useState<PeriodGranularity>("day");
@@ -330,6 +341,16 @@ export function AnalyticsStateProvider({
         ) {
           setMachineGroupBy(qGroupBy);
         }
+        const qGroups = sp.get("groups");
+        if (qGroups) {
+          const parsedKeys = qGroups
+            .split(",")
+            .map((v) => v.trim())
+            .filter(Boolean);
+          if (parsedKeys.length > 0) {
+            setSelectedGroupKeys(Array.from(new Set(parsedKeys)));
+          }
+        }
       }
     } catch {
       // Ignore URL parsing errors
@@ -353,6 +374,11 @@ export function AnalyticsStateProvider({
       sp.set("productView", productMatrixView);
       sp.set("machineView", machineMatrixView);
       sp.set("groupBy", machineGroupBy);
+      if (selectedGroupKeys.length > 0) {
+        sp.set("groups", selectedGroupKeys.join(","));
+      } else {
+        sp.delete("groups");
+      }
       const qs = sp.toString();
       const nextUrl = qs
         ? `${window.location.pathname}?${qs}`
@@ -373,6 +399,7 @@ export function AnalyticsStateProvider({
     productMatrixView,
     machineMatrixView,
     machineGroupBy,
+    selectedGroupKeys,
   ]);
 
   const lastFetchedRangeRef = useRef<string>("");
@@ -426,6 +453,7 @@ export function AnalyticsStateProvider({
               setHistoricalLogs(bundle.logs || []);
               setHistoricalItemProduction(bundle.itemProduction || []);
               setMtdItemProduction(bundle.mtdItemProduction || []);
+              setOrderProgressByItemKey(bundle.orderProgressByItemKey || {});
               setHistoricalIncharges(bundle.shiftLineIncharges || []);
               setQcInspections(bundle.qcInspections || []);
               setQcAttributions(bundle.qcAttributions || []);
@@ -639,6 +667,7 @@ export function AnalyticsStateProvider({
     setSelectedShifts(next.shifts);
     setSelectedItemKeys(next.itemKeys);
     setSelectedMachineIds(next.machineIds);
+    setSelectedGroupKeys(next.groupKeys);
   }, []);
 
   const clearAllFilters = useCallback(() => {
@@ -646,10 +675,11 @@ export function AnalyticsStateProvider({
     setSelectedShifts([]);
     setSelectedItemKeys([]);
     setSelectedMachineIds([]);
+    setSelectedGroupKeys([]);
   }, []);
 
   const removeFilterChip = useCallback(
-    (type: "line" | "shift" | "item" | "machine", value: string) => {
+    (type: "line" | "shift" | "item" | "machine" | "group", value: string) => {
       if (type === "line") {
         setSelectedLines((prev) => prev.filter((v) => v !== value));
       } else if (type === "shift") {
@@ -658,6 +688,8 @@ export function AnalyticsStateProvider({
         setSelectedItemKeys((prev) => prev.filter((v) => v !== value));
       } else if (type === "machine") {
         setSelectedMachineIds((prev) => prev.filter((v) => v !== value));
+      } else if (type === "group") {
+        setSelectedGroupKeys((prev) => prev.filter((v) => v !== value));
       }
     },
     []
@@ -667,7 +699,8 @@ export function AnalyticsStateProvider({
     selectedLines.length +
     selectedShifts.length +
     selectedItemKeys.length +
-    selectedMachineIds.length;
+    selectedMachineIds.length +
+    selectedGroupKeys.length;
 
   const handleResetFilters = clearAllFilters;
 
@@ -727,6 +760,7 @@ export function AnalyticsStateProvider({
     historicalLogs,
     historicalItemProduction,
     mtdItemProduction,
+    orderProgressByItemKey,
     historicalIncharges,
     qcInspections,
     qcAttributions,
@@ -749,11 +783,14 @@ export function AnalyticsStateProvider({
     selectedShifts,
     selectedItemKeys,
     selectedMachineIds,
+    selectedGroupKeys,
     activeFilterCount,
     applyFilters,
     clearAllFilters,
     removeFilterChip,
     handleResetFilters,
+    productGroupByItemGroup,
+    setProductGroupByItemGroup,
     periodGranularity,
     setPeriodGranularity,
     productMatrixView,

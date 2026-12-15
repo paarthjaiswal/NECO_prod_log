@@ -38,12 +38,25 @@ export interface MachineItemCycleTime {
   isActive?: boolean;
 }
 
+export interface ItemGroup {
+  id: number;
+  name: string;
+  clientName: string;
+  orderQty: number;
+  orderStartDate: string | null; // YYYY-MM-DD or null
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface ItemMaster {
   id: string;
   itemCode: string;
   itemName: string;
   operation: string;
   stdOutput?: number;
+  itemGroupId?: number | null;
+  itemGroupName?: string | null;
 }
 
 export interface ShiftItemProductionRow {
@@ -162,6 +175,7 @@ export interface MasterDataState {
   shiftIncharges?: ShiftIncharge[];
   usedShiftIncharges?: string[];
   items: ItemMaster[];
+  itemGroups?: ItemGroup[];
   lines?: ProductionLineMaster[];           // NEW: Dynamic lines from DB
   shifts?: ShiftMaster[];                   // NEW: Dynamic shifts from DB
   cycleTimes?: MachineItemCycleTime[];      // NEW: M:N cycle time lookup array
@@ -303,10 +317,13 @@ export interface RunSheetItemRow {
   itemKey: string;
   itemCode: string;
   itemName: string;
+  itemGroupId?: number | null;
+  itemGroupName?: string | null;
   openingStock: number;
   totalProd: number;
   totalDispatch: number;
   currentStock: number;
+  orderProgressQty?: number;
   days: RunSheetDayCell[];
 }
 
@@ -337,5 +354,6 @@ export interface RunSheetRawMonthPayload {
     itemCode: string;
     itemName: string;
   }>;
+  orderProgressByItemKey?: Record<string, number>;
   schemaError?: string | null;
 }

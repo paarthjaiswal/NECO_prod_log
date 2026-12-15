@@ -16,11 +16,12 @@ import {
   Check,
   X,
   UserCheck,
+  Search,
 } from "lucide-react";
 import {
   MasterDataState,
   MachineMaster,
-  ItemMaster,
+  ItemGroup,
   ProductionLineMaster,
   ShiftMaster,
   MachineItemCycleTime,
@@ -32,9 +33,14 @@ import {
   upsertMachineMaster,
   updateMachine,
   disableMachineMaster,
-  upsertItemMaster,
-  updateItemMaster,
-  deleteItemMaster,
+  saveConsolidatedItem,
+  addOperationToItem,
+  renameItemOperation,
+  removeItemOperation,
+  deleteConsolidatedItem,
+  saveItemGroup,
+  deleteItemGroup,
+  assignItemGroup,
   addOperatorMaster,
   updateOperatorMaster,
   removeOperatorMaster,
@@ -55,6 +61,13 @@ import {
   getSiblingItemIds,
 } from "@/services/storageService";
 import { useFeedback } from "@/context/FeedbackContext";
+import { DatePickerInput } from "@/components/DatePickerInput";
+import { formatDisplayDate } from "@/lib/dateFormat";
+import {
+  GroupedMasterItem,
+  groupMasterItems,
+  parseOperationsList,
+} from "@/lib/itemOperations";
 
 interface MasterDataSettingsProps {
   masterData: MasterDataState;
@@ -83,12 +96,17 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
   onRefreshMasterData,
   onResetAllDemoData,
   isAdmin = false,
+  isReadOnly = false,
   onOpenMachine,
   onRenameOperator,
   onRenameItem,
 }) => {
   const machines = masterData.machines.filter((m) => m.status !== "idle");
   const { operators, items } = masterData;
+  const itemGroups = useMemo(
+    () => masterData.itemGroups ?? [],
+    [masterData.itemGroups]
+  );
   const shiftIncharges = useMemo(
     () => masterData.shiftIncharges ?? [],
     [masterData.shiftIncharges]
@@ -237,22 +255,204 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     }
   };
 
-  const [newItemName, setNewItemName] = useState("");
-  const [newItemCode, setNewItemCode] = useState("");
-  const [newOperation, setNewOperation] = useState("");
-
-  // Inline edit state for Operators & Items
+  // Inline edit state for Operators
   const [editingOperator, setEditingOperator] = useState<string | null>(null);
   const [editOperatorName, setEditOperatorName] = useState<string>("");
 
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
-  const [editItemName, setEditItemName] = useState<string>("");
-  const [editItemCode, setEditItemCode] = useState<string>("");
-  const [editSingleOp, setEditSingleOp] = useState<string>("");
-  const [isMultiOpEdit, setIsMultiOpEdit] = useState<boolean>(false);
-  const [editOpEntries, setEditOpEntries] = useState<
-    Array<{ id: string; original: string; current: string }>
-  >([]);
+  // Consolidated Items & Operations state
+  const [itemSearch, setItemSearch] = useState<string>("");
+  const [itemGroupFilter, setItemGroupFilter] = useState<string>("all");
+  const [inlineNewOpByKey, setInlineNewOpByKey] = useState<Record<string, string>>({});
+  const [editingOpState, setEditingOpState] = useState<{
+    opId: string;
+    rowId: string;
+    allRowIds: string[];
+    itemName: string;
+    itemCode: string;
+    itemGroupId: number | null;
+    oldOperation: string;
+    draftValue: string;
+  } | null>(null);
+
+  // Add / Edit Consolidated Item Modal state
+  const [isItemModalOpen, setIsItemModalOpen] = useState<boolean>(false);
+  const [editingConsolidatedItem, setEditingConsolidatedItem] =
+    useState<GroupedMasterItem | null>(null);
+  const [itemModalName, setItemModalName] = useState<string>("");
+  const [itemModalCode, setItemModalCode] = useState<string>("");
+  const [itemModalGroupId, setItemModalGroupId] = useState<number | null>(null);
+  const [itemModalOps, setItemModalOps] = useState<string[]>([""]);
+  const [isSavingItemModal, setIsSavingItemModal] = useState<boolean>(false);
+
+  // Item Group Management Modal state
+  const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<ItemGroup | null>(null);
+  const [groupFormName, setGroupFormName] = useState("");
+  const [groupFormClient, setGroupFormClient] = useState("");
+  const [groupFormOrderQty, setGroupFormOrderQty] = useState("");
+  const [groupFormStartDate, setGroupFormStartDate] = useState("");
+  const [isSavingGroup, setIsSavingGroup] = useState(false);
+  const [assignNewGroupTarget, setAssignNewGroupTarget] = useState<
+    "itemModal" | { itemIds: string[]; canonicalItemName: string } | null
+  >(null);
+
+  const groupedItems = useMemo(
+    () => groupMasterItems(items, itemGroups),
+    [items, itemGroups]
+  );
+
+  const filteredGroupedItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    return groupedItems.filter((item) => {
+      if (itemGroupFilter === "ungrouped") {
+        if (item.itemGroupId != null) return false;
+      } else if (itemGroupFilter !== "all") {
+        if (String(item.itemGroupId ?? "") !== itemGroupFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.code || "").toLowerCase().includes(q) ||
+        (item.itemGroupName || "").toLowerCase().includes(q) ||
+        item.operations.some((op) => op.name.toLowerCase().includes(q))
+      );
+    });
+  }, [groupedItems, itemGroupFilter, itemSearch]);
+
+  const itemCountByGroupId = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const item of groupedItems) {
+      if (item.itemGroupId != null) {
+        counts.set(item.itemGroupId, (counts.get(item.itemGroupId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [groupedItems]);
+
+  const openCreateGroupModal = (
+    target: "itemModal" | { itemIds: string[]; canonicalItemName: string } | null = null
+  ) => {
+    setEditingGroup(null);
+    setGroupFormName("");
+    setGroupFormClient("");
+    setGroupFormOrderQty("");
+    setGroupFormStartDate("");
+    setAssignNewGroupTarget(target);
+    setIsGroupModalOpen(true);
+  };
+
+  const openEditGroupModal = (group: ItemGroup) => {
+    setEditingGroup(group);
+    setGroupFormName(group.name);
+    setGroupFormClient(group.clientName || "");
+    setGroupFormOrderQty(group.orderQty > 0 ? String(group.orderQty) : "");
+    setGroupFormStartDate(group.orderStartDate || "");
+    setAssignNewGroupTarget(null);
+    setIsGroupModalOpen(true);
+  };
+
+  const handleSaveGroupModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = groupFormName.trim();
+    if (!cleanName) {
+      alert("Item group name is required.");
+      return;
+    }
+    const parsedQty = Math.max(0, Math.floor(Number(groupFormOrderQty) || 0));
+    setIsSavingGroup(true);
+    try {
+      await runWithFeedback(
+        async () => {
+          const saved = await saveItemGroup({
+            id: editingGroup?.id,
+            name: cleanName,
+            clientName: groupFormClient.trim(),
+            orderQty: parsedQty,
+            orderStartDate: groupFormStartDate.trim() || null,
+          });
+          if (assignNewGroupTarget === "itemModal") {
+            setItemModalGroupId(saved.id);
+          } else if (assignNewGroupTarget) {
+            await assignItemGroup({
+              canonicalItemName: assignNewGroupTarget.canonicalItemName,
+              itemIds: assignNewGroupTarget.itemIds,
+              itemGroupId: saved.id,
+            });
+          }
+          await onRefreshMasterData();
+          setIsGroupModalOpen(false);
+          setEditingGroup(null);
+          setAssignNewGroupTarget(null);
+        },
+        {
+          loadingMessage: editingGroup ? "Updating item group..." : "Creating item group...",
+          successTitle: editingGroup ? "Item Group Updated" : "Item Group Created",
+          successDetail: `${cleanName}${parsedQty > 0 ? ` · Order ${parsedQty.toLocaleString()} pcs` : ""}`,
+          errorTitle: "Failed to Save Item Group",
+        }
+      );
+    } finally {
+      setIsSavingGroup(false);
+    }
+  };
+
+  const handleDeleteGroup = async (group: ItemGroup) => {
+    if (
+      !window.confirm(
+        `Delete item group "${group.name}"? Items in this group will become Ungrouped.`
+      )
+    ) {
+      return;
+    }
+    await runWithFeedback(
+      async () => {
+        await deleteItemGroup(group.id);
+        if (itemModalGroupId === group.id) setItemModalGroupId(null);
+        if (itemGroupFilter === String(group.id)) setItemGroupFilter("all");
+        await onRefreshMasterData();
+      },
+      {
+        loadingMessage: "Deleting item group...",
+        successTitle: "Item Group Deleted",
+        successDetail: `Removed "${group.name}"`,
+        errorTitle: "Failed to Delete Item Group",
+      }
+    );
+  };
+
+  const handleInlineAssignGroupedItemGroup = async (
+    item: GroupedMasterItem,
+    rawValue: string
+  ) => {
+    const ids = item.rowIds;
+    if (rawValue === "__NEW__") {
+      openCreateGroupModal({ itemIds: ids, canonicalItemName: item.name });
+      return;
+    }
+    const nextGroupId = rawValue ? Number(rawValue) : null;
+    const validGroupId =
+      nextGroupId != null && Number.isFinite(nextGroupId) ? nextGroupId : null;
+    const nextGroupName =
+      validGroupId != null
+        ? itemGroups.find((g) => g.id === validGroupId)?.name || "Selected Group"
+        : "Ungrouped";
+    await runWithFeedback(
+      async () => {
+        await assignItemGroup({
+          canonicalItemName: item.name,
+          itemIds: ids,
+          itemGroupId: validGroupId,
+        });
+        await onRefreshMasterData();
+      },
+      {
+        loadingMessage: `Assigning ${item.name}...`,
+        successTitle: "Item Group Updated",
+        successDetail: `${item.name} → ${nextGroupName}${ids.length > 1 ? ` (${ids.length} rows synced)` : ""}`,
+        errorTitle: "Failed to Assign Item Group",
+      }
+    );
+  };
 
   const handleAddMachine = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -489,144 +689,221 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     }
   };
 
-  const handleAddItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newItemName.trim() || !newOperation.trim()) return;
+  const openCreateItemModal = () => {
+    setEditingConsolidatedItem(null);
+    setItemModalName("");
+    setItemModalCode("");
+    setItemModalGroupId(
+      itemGroupFilter !== "all" && itemGroupFilter !== "ungrouped"
+        ? Number(itemGroupFilter) || null
+        : null
+    );
+    setItemModalOps([""]);
+    setIsItemModalOpen(true);
+  };
 
-    const newItem: ItemMaster = {
-      id: `it_${Date.now()}`,
-      itemCode: newItemCode.trim().toUpperCase() || `P-${items.length + 1}`,
-      itemName: newItemName.trim(),
-      operation: newOperation.trim(),
-    };
+  const openEditItemModal = (item: GroupedMasterItem) => {
+    setEditingConsolidatedItem(item);
+    setItemModalName(item.name);
+    setItemModalCode(item.code || "");
+    setItemModalGroupId(item.itemGroupId ?? null);
+    setItemModalOps(
+      item.operations.length > 0 ? item.operations.map((o) => o.name) : [""]
+    );
+    setIsItemModalOpen(true);
+  };
+
+  const handleSaveConsolidatedItemModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = itemModalName.trim().replace(/\s+/g, " ");
+    const cleanCode = itemModalCode.trim().toUpperCase();
+    if (!cleanName) {
+      alert("Item / Part Name is required.");
+      return;
+    }
+    const cleanOps = parseOperationsList(itemModalOps.join("\n"));
+
+    setIsSavingItemModal(true);
+    try {
+      await runWithFeedback(
+        async () => {
+          const isEditing = Boolean(editingConsolidatedItem);
+          const originalRowIds = editingConsolidatedItem?.rowIds ?? [];
+          await saveConsolidatedItem({
+            originalRowIds,
+            name: cleanName,
+            code: cleanCode,
+            itemGroupId: itemModalGroupId,
+            operations: cleanOps,
+          });
+          if (
+            isEditing &&
+            editingConsolidatedItem &&
+            onRenameItem &&
+            (cleanName !== editingConsolidatedItem.name ||
+              cleanCode !== (editingConsolidatedItem.code || ""))
+          ) {
+            onRenameItem({
+              id: originalRowIds[0] || "",
+              oldName: editingConsolidatedItem.name,
+              oldCode: editingConsolidatedItem.code,
+              oldOperation: editingConsolidatedItem.operations
+                .map((o) => o.name)
+                .join(", "),
+              newName: cleanName,
+              newCode: cleanCode,
+              newOperation: cleanOps.join(", "),
+              operationRenames: [],
+            });
+          }
+          await onRefreshMasterData();
+          setIsItemModalOpen(false);
+          setEditingConsolidatedItem(null);
+        },
+        {
+          loadingMessage: editingConsolidatedItem
+            ? "Saving item changes..."
+            : "Creating item & operations...",
+          successTitle: editingConsolidatedItem ? "Item Updated" : "Item Created",
+          successDetail: `${cleanName}${cleanOps.length > 0 ? ` · ${cleanOps.length} operation(s)` : ""}`,
+          errorTitle: "Failed to Save Item",
+        }
+      );
+    } finally {
+      setIsSavingItemModal(false);
+    }
+  };
+
+  const handleDeleteConsolidatedItemClick = async (item: GroupedMasterItem) => {
+    if (groupedItems.length <= 1) {
+      alert("At least one item must remain in the master directory.");
+      return;
+    }
+    const confirmMsg =
+      item.operations.length > 0
+        ? `Delete "${item.name}" and all ${item.operations.length} of its operation(s)?`
+        : `Delete item "${item.name}"?`;
+    if (!window.confirm(confirmMsg)) return;
 
     await runWithFeedback(
       async () => {
-        await upsertItemMaster(newItem);
+        await deleteConsolidatedItem(item.rowIds);
         await onRefreshMasterData();
-        setNewItemName("");
-        setNewItemCode("");
-        setNewOperation("");
       },
       {
-        loadingMessage: "Registering component...",
-        successTitle: "Component Added",
-        successDetail: `Component "${newItem.itemName}" registered`,
-        errorTitle: "Failed to Add Component",
+        loadingMessage: `Deleting ${item.name}...`,
+        successTitle: "Item Deleted",
+        successDetail: `Removed "${item.name}"`,
+        errorTitle: "Failed to Delete Item",
       }
     );
   };
 
-  const handleDeleteItem = async (id: string, name: string) => {
-    if (items.length <= 1) {
-      alert("At least one item must remain in master directory.");
-      return;
-    }
-    if (window.confirm(`Delete part item "${name}"?`)) {
-      await runWithFeedback(
-        async () => {
-          await deleteItemMaster(id);
-          await onRefreshMasterData();
-        },
-        {
-          loadingMessage: "Deleting component item...",
-          successTitle: "Item Deleted",
-          successDetail: `Component "${name}" removed`,
-          errorTitle: "Failed to Delete Item",
-        }
-      );
-    }
+  const handleInlineAddOperation = async (item: GroupedMasterItem) => {
+    const draftOp = (inlineNewOpByKey[item.canonicalKey] || "").trim();
+    if (!draftOp) return;
+
+    await runWithFeedback(
+      async () => {
+        const res = await addOperationToItem({
+          rowIds: item.rowIds,
+          name: item.name,
+          code: item.code,
+          itemGroupId: item.itemGroupId,
+          newOperation: draftOp,
+        });
+        await onRefreshMasterData();
+        setInlineNewOpByKey((prev) => ({ ...prev, [item.canonicalKey]: "" }));
+        return res;
+      },
+      {
+        loadingMessage: `Adding operation to ${item.name}...`,
+        successTitle: "Operation Added",
+        successDetail: `Updated "${item.name}"`,
+        errorTitle: "Failed to Add Operation",
+      }
+    );
   };
 
-  const handleSaveItemEdit = async (it: ItemMaster) => {
-    const cleanName = editItemName.trim();
-    const cleanCode = editItemCode.trim().toUpperCase();
-    if (!cleanName) {
-      alert("Item name cannot be empty.");
+  const handleSaveInlineRenameOperation = async () => {
+    if (!editingOpState) return;
+    const cleanNew = editingOpState.draftValue.trim();
+    if (!cleanNew) {
+      alert("Operation name cannot be empty.");
       return;
     }
-    if (!cleanCode) {
-      alert("Item code cannot be empty.");
-      return;
-    }
-
-    let newOperation = "";
-    const operationRenames: Array<{ oldOp: string; newOp: string }> = [];
-
-    if (isMultiOpEdit) {
-      const opList: string[] = [];
-      const seen = new Set<string>();
-      for (const entry of editOpEntries) {
-        const cur = entry.current.trim();
-        if (cur && !seen.has(cur.toLowerCase())) {
-          seen.add(cur.toLowerCase());
-          opList.push(cur);
-        }
-        const orig = entry.original.trim();
-        if (orig && cur && orig.toLowerCase() !== cur.toLowerCase()) {
-          operationRenames.push({ oldOp: orig, newOp: cur });
-        }
-      }
-      if (opList.length === 0) {
-        alert("At least one operation is required.");
-        return;
-      }
-      newOperation = opList.join(", ");
-    } else {
-      newOperation = editSingleOp.trim();
-      if (!newOperation) {
-        alert("Operation cannot be empty.");
-        return;
-      }
-      const oldOp = (it.operation || "").trim();
-      if (oldOp && oldOp.toLowerCase() !== newOperation.toLowerCase()) {
-        operationRenames.push({ oldOp, newOp: newOperation });
-      }
-    }
-
-    const isSameName = cleanName === it.itemName;
-    const isSameCode = cleanCode === (it.itemCode || "");
-    const isSameOp = newOperation === (it.operation || "").trim();
-    const hasRenames = operationRenames.length > 0;
-
-    if (isSameName && isSameCode && isSameOp && !hasRenames) {
-      setEditingItemId(null);
+    if (cleanNew === editingOpState.oldOperation) {
+      setEditingOpState(null);
       return;
     }
 
     await runWithFeedback(
       async () => {
-        const res = await updateItemMaster({
-          id: it.id,
-          oldName: it.itemName,
-          oldCode: it.itemCode,
-          oldOperation: it.operation || "",
-          newName: cleanName,
-          newCode: cleanCode,
-          newOperation: newOperation,
-          operationRenames,
+        await renameItemOperation({
+          rowId: editingOpState.rowId,
+          allRowIds: editingOpState.allRowIds,
+          itemName: editingOpState.itemName,
+          itemCode: editingOpState.itemCode,
+          itemGroupId: editingOpState.itemGroupId,
+          oldOperation: editingOpState.oldOperation,
+          newOperation: cleanNew,
         });
-
         if (onRenameItem) {
           onRenameItem({
-            id: it.id,
-            oldName: it.itemName,
-            oldCode: it.itemCode,
-            oldOperation: it.operation || "",
-            newName: cleanName,
-            newCode: cleanCode,
-            newOperation: newOperation,
-            operationRenames: res?.renames ?? operationRenames,
+            id: editingOpState.rowId,
+            oldName: editingOpState.itemName,
+            oldCode: editingOpState.itemCode,
+            oldOperation: editingOpState.oldOperation,
+            newName: editingOpState.itemName,
+            newCode: editingOpState.itemCode,
+            newOperation: cleanNew,
+            operationRenames: [
+              { oldOp: editingOpState.oldOperation, newOp: cleanNew },
+            ],
           });
         }
         await onRefreshMasterData();
-        setEditingItemId(null);
+        setEditingOpState(null);
       },
       {
-        loadingMessage: "Updating item & operations...",
-        successTitle: "Item & Operations Updated",
-        successDetail: `Updated ${cleanName} (${cleanCode})`,
-        errorTitle: "Could Not Update Item",
+        loadingMessage: "Renaming operation...",
+        successTitle: "Operation Renamed",
+        successDetail: `${editingOpState.oldOperation} → ${cleanNew}`,
+        errorTitle: "Failed to Rename Operation",
+      }
+    );
+  };
+
+  const handleRemoveOperationClick = async (
+    item: GroupedMasterItem,
+    op: { id: string; rowId: string; name: string }
+  ) => {
+    const isLast = item.operations.length <= 1;
+    const msg = isLast
+      ? `Remove "${op.name}" from "${item.name}"? The item itself will remain in Master Data with 0 operations.`
+      : `Remove operation "${op.name}" from "${item.name}"?`;
+    if (!window.confirm(msg)) return;
+
+    await runWithFeedback(
+      async () => {
+        await removeItemOperation({
+          rowId: op.rowId,
+          allRowIds: item.rowIds,
+          itemName: item.name,
+          itemCode: item.code,
+          itemGroupId: item.itemGroupId,
+          operationToRemove: op.name,
+        });
+        if (editingOpState?.opId === op.id) {
+          setEditingOpState(null);
+        }
+        await onRefreshMasterData();
+      },
+      {
+        loadingMessage: `Removing "${op.name}"...`,
+        successTitle: "Operation Removed",
+        successDetail: `Removed "${op.name}" from "${item.name}"`,
+        errorTitle: "Failed to Remove Operation",
       }
     );
   };
@@ -658,10 +935,10 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
 
     const opsByLower = new Map<string, string>();
     const addOp = (raw?: string | null) => {
-      const clean = (raw || "").trim().replace(/\s+/g, " ");
-      if (!clean) return;
-      const key = clean.toLowerCase();
-      if (!opsByLower.has(key)) opsByLower.set(key, clean);
+      for (const clean of parseOperationsList(raw)) {
+        const key = clean.toLowerCase();
+        if (!opsByLower.has(key)) opsByLower.set(key, clean);
+      }
     };
 
     matchingItems.forEach((item) => {
@@ -705,10 +982,10 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     );
     const opsByLower = new Map<string, string>();
     const pushOp = (raw?: string | null) => {
-      const clean = (raw || "").trim().replace(/\s+/g, " ");
-      if (!clean) return;
-      const key = clean.toLowerCase();
-      if (!opsByLower.has(key)) opsByLower.set(key, clean);
+      for (const clean of parseOperationsList(raw)) {
+        const key = clean.toLowerCase();
+        if (!opsByLower.has(key)) opsByLower.set(key, clean);
+      }
     };
     matchingItems.forEach((item) => pushOp(item.operation));
     (masterData.cycleTimes ?? [])
@@ -1642,329 +1919,391 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
       {/* SUB-TAB 3: ITEMS & OPERATIONS (Std Output Removed) */}
       {subTab === "items" && (
         <div className="space-y-5">
-          <form
-            onSubmit={handleAddItem}
-            className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs space-y-3"
-          >
-            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-              <Plus className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Define New Machining Part & Operations</span>
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Compact Item Groups & Blanket Orders Strip */}
+          <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Item / Part Name <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  inputMode="text"
-                  enterKeyHint="next"
-                  placeholder="e.g. Pinion Gear PG-90"
-                  value={newItemName}
-                  onChange={(e) => setNewItemName(e.target.value)}
-                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
-                  required
-                />
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Item Groups & Blanket Orders</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Group related items under one parent blanket order to track combined production and Run Sheet progress.
+                </p>
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Part Code
-                </label>
-                <input
-                  type="text"
-                  inputMode="text"
-                  enterKeyHint="next"
-                  placeholder="e.g. PG-90"
-                  value={newItemCode}
-                  onChange={(e) => setNewItemCode(e.target.value)}
-                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Operation(s) <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  inputMode="text"
-                  enterKeyHint="done"
-                  placeholder="e.g. OP-10 Turning (or OP-10, OP-20)"
-                  value={newOperation}
-                  onChange={(e) => setNewOperation(e.target.value)}
-                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none"
-                  required
-                />
-              </div>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => openCreateGroupModal(null)}
+                  className="min-h-[44px] md:min-h-0 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Item Group</span>
+                </button>
+              )}
             </div>
 
-            <div className="flex justify-end pt-1">
-              <button
-                type="submit"
-                className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-bold flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Register Part</span>
-              </button>
-            </div>
-          </form>
-
-          <div className="bg-white rounded-lg border border-slate-200 overflow-hidden shadow-2xs">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900 text-slate-100 uppercase text-[11px] font-semibold">
-                <tr>
-                  <th className="px-3 py-2.5">Part Code</th>
-                  <th className="px-3 py-2.5">Component / Item Name</th>
-                  <th className="px-3 py-2.5">Operations</th>
-                  <th className="px-3 py-2.5 text-right w-24">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {items.map((it) => {
-                  const isEditing = editingItemId === it.id;
+            {itemGroups.length === 0 ? (
+              <div className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-md px-3 py-2.5">
+                No item groups created yet. Click <strong>Add Item Group</strong> to set a client blanket order target.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {itemGroups.map((group) => {
+                  const linkedCount = itemCountByGroupId.get(group.id) ?? 0;
                   return (
-                    <tr key={it.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-3 py-2 font-mono font-bold text-slate-700">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            inputMode="text"
-                            enterKeyHint="next"
-                            value={editItemCode}
-                            onChange={(e) => setEditItemCode(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleSaveItemEdit(it);
-                              } else if (e.key === "Escape") {
-                                setEditingItemId(null);
-                              }
-                            }}
-                            className="w-full max-w-[140px] min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs font-mono font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
-                            placeholder="Part Code"
-                          />
-                        ) : (
-                          it.itemCode
+                    <div
+                      key={group.id}
+                      className="flex items-start justify-between gap-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white transition-colors"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {group.name}
+                          </span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                            {linkedCount} {linkedCount === 1 ? "item" : "items"}
+                          </span>
+                        </div>
+                        {group.clientName && (
+                          <div className="text-[11px] text-slate-600 truncate">
+                            Client: <span className="font-medium text-slate-800">{group.clientName}</span>
+                          </div>
                         )}
-                      </td>
-                      <td className="px-3 py-2 font-bold text-slate-900">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            inputMode="text"
-                            enterKeyHint="next"
-                            value={editItemName}
-                            onChange={(e) => setEditItemName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleSaveItemEdit(it);
-                              } else if (e.key === "Escape") {
-                                setEditingItemId(null);
-                              }
-                            }}
-                            autoFocus
-                            className="w-full min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs font-bold border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
-                            placeholder="Component / Item Name"
-                          />
-                        ) : (
-                          it.itemName
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 tabular-nums">
+                          <span>
+                            Order:{" "}
+                            <strong className="text-slate-900">
+                              {group.orderQty > 0 ? `${group.orderQty.toLocaleString()} pcs` : "No target"}
+                            </strong>
+                          </span>
+                          {group.orderStartDate && (
+                            <span className="text-slate-500">
+                              · Since {formatDisplayDate(group.orderStartDate)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {!isReadOnly && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditGroupModal(group)}
+                            className="p-1.5 text-slate-400 hover:text-indigo-600 rounded hover:bg-indigo-50 cursor-pointer transition-colors"
+                            title="Edit item group"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteGroup(group)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 cursor-pointer transition-colors"
+                            title="Delete item group"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Consolidated Items & Operations Toolbar */}
+          <div className="bg-white p-3.5 rounded-lg border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-1 flex-wrap items-center gap-2 min-w-0">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  inputMode="search"
+                  value={itemSearch}
+                  onChange={(e) => setItemSearch(e.target.value)}
+                  placeholder="Search item name, code, group, or operation..."
+                  className="w-full min-h-[44px] md:min-h-0 pl-9 pr-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
+                />
+              </div>
+
+              <select
+                value={itemGroupFilter}
+                onChange={(e) => setItemGroupFilter(e.target.value)}
+                aria-label="Filter items by Item Group"
+                className="min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm font-semibold border border-slate-300 rounded-lg bg-white text-slate-800 focus:border-indigo-600 focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Groups ({groupedItems.length})</option>
+                {itemGroups.map((g) => (
+                  <option key={g.id} value={String(g.id)}>
+                    {g.name} ({itemCountByGroupId.get(g.id) ?? 0})
+                  </option>
+                ))}
+                <option value="ungrouped">
+                  Ungrouped ({groupedItems.filter((i) => i.itemGroupId == null).length})
+                </option>
+              </select>
+            </div>
+
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={openCreateItemModal}
+                className="min-h-[44px] md:min-h-0 px-4 py-2 md:py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm md:text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors shrink-0"
+              >
+                <Plus className="w-4 h-4 text-emerald-400" />
+                <span>+ Add Item</span>
+              </button>
+            )}
+          </div>
+
+          {/* Consolidated Item Cards (Strictly 1 Card Per Physical Item) */}
+          {filteredGroupedItems.length === 0 ? (
+            <div className="bg-white rounded-xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+              {groupedItems.length === 0
+                ? 'No items defined yet. Click "+ Add Item" to register your first machining part.'
+                : "No items match your current search or group filter."}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredGroupedItems.map((item) => {
+                const searchLower = itemSearch.trim().toLowerCase();
+                const inlineNewOpVal = inlineNewOpByKey[item.canonicalKey] ?? "";
+
+                return (
+                  <div
+                    key={item.canonicalKey}
+                    className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden"
+                  >
+                    {/* Item Header Row */}
+                    <div className="px-4 py-3 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <Package className="w-4 h-4 text-slate-500 shrink-0" />
+                        <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                          {item.name}
+                        </h4>
+                        {item.code && (
+                          <span className="px-2 py-0.5 rounded bg-slate-200/80 text-slate-800 font-mono text-[11px] font-bold">
+                            {item.code}
+                          </span>
                         )}
-                      </td>
-                      <td className="px-3 py-2 text-slate-600">
-                        {isEditing ? (
-                          isMultiOpEdit ? (
-                            <div className="space-y-1.5 py-1">
-                              <div className="flex flex-wrap gap-1.5 items-center">
-                                {editOpEntries.map((entry, idx) => (
-                                  <div
-                                    key={entry.id}
-                                    className="inline-flex items-center gap-1 bg-slate-100 border border-slate-300 rounded px-1.5 py-0.5 text-xs"
-                                  >
+                        <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-semibold text-slate-600">
+                          {item.operations.length}{" "}
+                          {item.operations.length === 1 ? "operation" : "operations"}
+                        </span>
+                        {item.itemGroupName ? (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[11px] font-bold text-indigo-800">
+                            Group: {item.itemGroupName}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-500">
+                            Ungrouped
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={item.itemGroupId ?? ""}
+                          disabled={isReadOnly}
+                          onChange={(e) =>
+                            handleInlineAssignGroupedItemGroup(item, e.target.value)
+                          }
+                          aria-label={`Item group for ${item.name}`}
+                          className="min-h-[38px] md:min-h-0 px-2 py-1 text-sm md:text-xs border border-slate-300 rounded-lg bg-white hover:border-indigo-400 focus:border-indigo-600 focus:outline-none disabled:opacity-60 cursor-pointer"
+                        >
+                          <option value="">Ungrouped</option>
+                          {itemGroups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name}
+                            </option>
+                          ))}
+                          {!isReadOnly && (
+                            <option value="__NEW__">+ New Group...</option>
+                          )}
+                        </select>
+
+                        {!isReadOnly && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditItemModal(item)}
+                              className="min-h-[38px] md:min-h-0 px-2.5 py-1 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              title="Edit item name, code, group & operations"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-blue-600" />
+                              <span>Edit Item</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteConsolidatedItemClick(item)}
+                              className="min-h-[38px] md:min-h-0 px-2 py-1 text-xs font-bold text-rose-600 bg-white hover:bg-rose-50 border border-slate-300 hover:border-rose-300 rounded-lg inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              title="Delete item"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Delete</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Nested Operations List */}
+                    <div className="p-3 sm:p-4 space-y-2.5">
+                      {item.operations.length === 0 ? (
+                        <div className="text-xs text-slate-500 italic bg-slate-50 border border-dashed border-slate-200 rounded-lg px-3 py-2">
+                          0 operations configured yet. Add the first operation below.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                          {item.operations.map((op, opIdx) => {
+                            const isEditingThisOp = editingOpState?.opId === op.id;
+                            const isHighlighted =
+                              Boolean(searchLower) &&
+                              op.name.toLowerCase().includes(searchLower);
+
+                            return (
+                              <div
+                                key={op.id}
+                                className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                                  isHighlighted ? "bg-amber-50/80" : "bg-white hover:bg-slate-50/70"
+                                }`}
+                              >
+                                {isEditingThisOp ? (
+                                  <div className="flex flex-1 flex-wrap items-center gap-2 min-w-0">
+                                    <span className="text-xs font-mono font-bold text-slate-400 w-5 shrink-0">
+                                      {opIdx + 1}.
+                                    </span>
                                     <input
                                       type="text"
                                       inputMode="text"
                                       enterKeyHint="done"
-                                      value={entry.current}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        setEditOpEntries((prev) =>
-                                          prev.map((op) =>
-                                            op.id === entry.id ? { ...op, current: val } : op
-                                          )
-                                        );
-                                      }}
+                                      value={editingOpState.draftValue}
+                                      onChange={(e) =>
+                                        setEditingOpState((prev) =>
+                                          prev ? { ...prev, draftValue: e.target.value } : prev
+                                        )
+                                      }
                                       onKeyDown={(e) => {
                                         if (e.key === "Enter") {
                                           e.preventDefault();
-                                          handleSaveItemEdit(it);
+                                          handleSaveInlineRenameOperation();
                                         } else if (e.key === "Escape") {
-                                          setEditingItemId(null);
+                                          setEditingOpState(null);
                                         }
                                       }}
-                                      className="w-24 px-1 py-0.5 bg-white border border-slate-200 rounded text-xs text-slate-800 font-medium focus:outline-none focus:border-slate-800"
-                                      placeholder={`Op #${idx + 1}`}
+                                      autoFocus
+                                      className="flex-1 min-w-[160px] min-h-[40px] md:min-h-0 px-2.5 py-1 text-base md:text-sm border border-blue-400 rounded-lg bg-white text-slate-900 font-medium focus:outline-none focus:ring-1 focus:ring-blue-500"
                                     />
-                                    {editOpEntries.length > 1 && (
+                                    <div className="flex items-center gap-1 shrink-0">
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          setEditOpEntries((prev) =>
-                                            prev.filter((op) => op.id !== entry.id)
-                                          );
-                                        }}
-                                        className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
-                                        title="Remove operation"
+                                        onClick={handleSaveInlineRenameOperation}
+                                        className="min-h-[38px] md:min-h-0 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        title="Save operation rename"
                                       >
-                                        <X className="w-3 h-3" />
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Save</span>
                                       </button>
-                                    )}
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingOpState(null)}
+                                        className="min-h-[38px] md:min-h-0 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                        title="Cancel"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
                                   </div>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditOpEntries((prev) => [
-                                      ...prev,
-                                      {
-                                        id: `op_${Date.now()}_${Math.random()}`,
-                                        original: "",
-                                        current: "",
-                                      },
-                                    ]);
-                                  }}
-                                  className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded cursor-pointer"
-                                  title="Add another operation"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                  <span>Add Op</span>
-                                </button>
+                                ) : (
+                                  <>
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="text-xs font-mono font-bold text-slate-400 w-5 shrink-0">
+                                        {opIdx + 1}.
+                                      </span>
+                                      <span className="text-sm md:text-xs font-semibold text-slate-800 break-words">
+                                        {op.name}
+                                      </span>
+                                    </div>
+                                    {!isReadOnly && (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditingOpState({
+                                              opId: op.id,
+                                              rowId: op.rowId,
+                                              allRowIds: item.rowIds,
+                                              itemName: item.name,
+                                              itemCode: item.code,
+                                              itemGroupId: item.itemGroupId,
+                                              oldOperation: op.name,
+                                              draftValue: op.name,
+                                            })
+                                          }
+                                          className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md cursor-pointer transition-colors"
+                                          title={`Rename "${op.name}"`}
+                                          aria-label={`Rename ${op.name}`}
+                                        >
+                                          <Edit2 className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveOperationClick(item, op)}
+                                          className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer transition-colors"
+                                          title={`Remove "${op.name}"`}
+                                          aria-label={`Remove ${op.name}`}
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
                               </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                inputMode="text"
-                                enterKeyHint="done"
-                                value={editSingleOp}
-                                onChange={(e) => setEditSingleOp(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    handleSaveItemEdit(it);
-                                  } else if (e.key === "Escape") {
-                                    setEditingItemId(null);
-                                  }
-                                }}
-                                className="w-full min-h-[44px] md:min-h-0 px-2 py-1 text-base md:text-xs border border-slate-300 rounded focus:border-slate-800 focus:outline-none bg-slate-50 focus:bg-white"
-                                placeholder="Operation (e.g. OP-10 Turning)"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const parts = editSingleOp
-                                    .split(",")
-                                    .map((p) => p.trim())
-                                    .filter(Boolean);
-                                  const initial =
-                                    parts.length > 0 ? parts : [editSingleOp.trim() || ""];
-                                  setEditOpEntries(
-                                    initial.map((p, idx) => ({
-                                      id: `op_${idx}_${Date.now()}`,
-                                      original: p,
-                                      current: p,
-                                    }))
-                                  );
-                                  setIsMultiOpEdit(true);
-                                }}
-                                className="shrink-0 px-1.5 py-1 text-[10px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded cursor-pointer"
-                                title="Split into multiple operations"
-                              >
-                                + Multi-Op
-                              </button>
-                            </div>
-                          )
-                        ) : (
-                          it.operation
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        {isEditing ? (
-                          <div className="flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleSaveItemEdit(it)}
-                              className="p-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded cursor-pointer transition-colors shadow-2xs"
-                              title="Save (Enter)"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingItemId(null)}
-                              className="p-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded cursor-pointer transition-colors"
-                              title="Cancel (Esc)"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          isAdmin && (
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingItemId(it.id);
-                                  setEditItemName(it.itemName);
-                                  setEditItemCode(it.itemCode || "");
-                                  const rawOp = (it.operation || "").trim();
-                                  const isMulti = rawOp.includes(",");
-                                  if (isMulti) {
-                                    const parts = rawOp
-                                      .split(",")
-                                      .map((p) => p.trim())
-                                      .filter(Boolean);
-                                    setEditOpEntries(
-                                      parts.map((p, idx) => ({
-                                        id: `op_${idx}_${Date.now()}`,
-                                        original: p,
-                                        current: p,
-                                      }))
-                                    );
-                                    setIsMultiOpEdit(true);
-                                    setEditSingleOp("");
-                                  } else {
-                                    setEditSingleOp(rawOp);
-                                    setIsMultiOpEdit(false);
-                                    setEditOpEntries([]);
-                                  }
-                                }}
-                                className="p-1 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
-                                title="Edit item name, code & operation"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteItem(it.id, it.itemName)}
-                                className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                                title="Delete component"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Inline + Add Operation Footer Bar */}
+                      {!isReadOnly && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleInlineAddOperation(item);
+                          }}
+                          className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1"
+                        >
+                          <input
+                            type="text"
+                            inputMode="text"
+                            enterKeyHint="done"
+                            value={inlineNewOpVal}
+                            onChange={(e) =>
+                              setInlineNewOpByKey((prev) => ({
+                                ...prev,
+                                [item.canonicalKey]: e.target.value,
+                              }))
+                            }
+                            placeholder={`Add operation to ${item.name}...`}
+                            className="flex-1 min-w-[180px] min-h-[40px] md:min-h-0 px-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!inlineNewOpVal.trim()}
+                            className="min-h-[40px] md:min-h-0 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed transition-colors shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>+ Add</span>
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -2756,6 +3095,352 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                 >
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
                   <span>{isSavingMachine ? "Saving..." : "Save Changes"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADD / EDIT CONSOLIDATED ITEM & OPERATIONS MODAL */}
+      {isItemModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-2xs p-4"
+          onClick={() => {
+            if (!isSavingItemModal) {
+              setIsItemModalOpen(false);
+              setEditingConsolidatedItem(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Package className="w-4 h-4 text-emerald-400" />
+                <h4 className="text-sm font-bold tracking-tight">
+                  {editingConsolidatedItem
+                    ? `Edit Item — ${editingConsolidatedItem.name}`
+                    : "Add New Item & Operations"}
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingItemModal}
+                onClick={() => {
+                  setIsItemModalOpen(false);
+                  setEditingConsolidatedItem(null);
+                }}
+                className="text-slate-400 hover:text-white transition-colors cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveConsolidatedItemModal}
+              className="p-4 space-y-3.5 overflow-y-auto"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Item / Part Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="text"
+                    value={itemModalName}
+                    onChange={(e) => setItemModalName(e.target.value)}
+                    placeholder="e.g. NEF-4-P-TYPE"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none"
+                    required
+                    autoFocus
+                    disabled={isSavingItemModal}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Part Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="text"
+                    value={itemModalCode}
+                    onChange={(e) => setItemModalCode(e.target.value)}
+                    placeholder="e.g. NEF-4"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm font-mono uppercase border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none"
+                    disabled={isSavingItemModal}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Item Group
+                  </label>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => openCreateGroupModal("itemModal")}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                    >
+                      + New Group
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={itemModalGroupId ?? ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "__NEW__") {
+                      openCreateGroupModal("itemModal");
+                      return;
+                    }
+                    setItemModalGroupId(val ? Number(val) : null);
+                  }}
+                  disabled={isSavingItemModal}
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg bg-white focus:border-indigo-600 focus:outline-none"
+                >
+                  <option value="">No Group (Ungrouped)</option>
+                  {itemGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                      {g.orderQty > 0 ? ` (${g.orderQty.toLocaleString()} pcs)` : ""}
+                    </option>
+                  ))}
+                  {!isReadOnly && <option value="__NEW__">+ Create New Group...</option>}
+                </select>
+              </div>
+
+              <div className="space-y-2 pt-1 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Operations
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Add one operation per line (commas also split automatically).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingItemModal}
+                    onClick={() => setItemModalOps((prev) => [...prev, ""])}
+                    className="min-h-[36px] md:min-h-0 px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Add Operation</span>
+                  </button>
+                </div>
+
+                {itemModalOps.length === 0 ? (
+                  <div className="text-xs text-slate-500 italic bg-slate-50 border border-dashed border-slate-200 rounded-lg px-3 py-2">
+                    0 operations (Item will still be saved). Click <strong>+ Add Operation</strong> above to add one.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {itemModalOps.map((opVal, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <span className="text-xs font-mono font-bold text-slate-400 w-5 text-right shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="text"
+                          value={opVal}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setItemModalOps((prev) =>
+                              prev.map((v, i) => (i === idx ? nextVal : v))
+                            );
+                          }}
+                          placeholder={`Operation #${idx + 1} (e.g. OP-10 Turning)`}
+                          disabled={isSavingItemModal}
+                          className="flex-1 min-h-[42px] md:min-h-0 px-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:border-slate-800 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSavingItemModal}
+                          onClick={() =>
+                            setItemModalOps((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                          title="Remove operation"
+                          aria-label={`Remove operation #${idx + 1}`}
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={isSavingItemModal}
+                  onClick={() => {
+                    setIsItemModalOpen(false);
+                    setEditingConsolidatedItem(null);
+                  }}
+                  className="px-3.5 py-2 md:py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingItemModal || !itemModalName.trim()}
+                  className="px-4 py-2 md:py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    {isSavingItemModal
+                      ? "Saving..."
+                      : editingConsolidatedItem
+                        ? "Save Changes"
+                        : "Create Item"}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADD / EDIT ITEM GROUP MODAL */}
+      {isGroupModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-2xs p-4"
+          onClick={() => {
+            if (!isSavingGroup) {
+              setIsGroupModalOpen(false);
+              setAssignNewGroupTarget(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-indigo-400" />
+                <h4 className="text-sm font-bold tracking-tight">
+                  {editingGroup ? "Edit Item Group" : "Add Item Group"}
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingGroup}
+                onClick={() => {
+                  setIsGroupModalOpen(false);
+                  setAssignNewGroupTarget(null);
+                }}
+                className="text-slate-400 hover:text-white transition-colors cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveGroupModal} className="p-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Group Name <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="text"
+                  value={groupFormName}
+                  onChange={(e) => setGroupFormName(e.target.value)}
+                  placeholder="e.g. Mahindra Hub Order"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-indigo-600 focus:outline-none"
+                  required
+                  autoFocus
+                  disabled={isSavingGroup}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Client / Customer Name
+                </label>
+                <input
+                  type="text"
+                  inputMode="text"
+                  value={groupFormClient}
+                  onChange={(e) => setGroupFormClient(e.target.value)}
+                  placeholder="e.g. Mahindra Auto"
+                  className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-indigo-600 focus:outline-none"
+                  disabled={isSavingGroup}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Blanket Order Qty (pcs)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={groupFormOrderQty}
+                    onChange={(e) => setGroupFormOrderQty(e.target.value)}
+                    placeholder="e.g. 2500"
+                    className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-xs border border-slate-300 rounded focus:border-indigo-600 focus:outline-none font-mono"
+                    disabled={isSavingGroup}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Order Start Date
+                  </label>
+                  <DatePickerInput
+                    value={groupFormStartDate}
+                    onChange={(nextIso) => setGroupFormStartDate(nextIso)}
+                    disabled={isSavingGroup}
+                    aria-label="Order start date"
+                  />
+                  {groupFormStartDate && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupFormStartDate("")}
+                      className="mt-1 text-[10px] text-slate-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      Clear start date
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={isSavingGroup}
+                  onClick={() => {
+                    setIsGroupModalOpen(false);
+                    setAssignNewGroupTarget(null);
+                  }}
+                  className="px-3.5 py-2 md:py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingGroup || !groupFormName.trim()}
+                  className="px-4 py-2 md:py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 rounded transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isSavingGroup ? "Saving..." : editingGroup ? "Save Group" : "Create Group"}</span>
                 </button>
               </div>
             </form>
