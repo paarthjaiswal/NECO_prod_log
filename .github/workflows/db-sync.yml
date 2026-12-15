@@ -1,0 +1,31 @@
+name: Sync DB Migrations
+
+on:
+  push:
+    branches: [testing, main]
+    paths:
+      - "supabase/migrations/**"
+  workflow_dispatch:
+
+jobs:
+  migrate-testing:
+    if: github.ref == 'refs/heads/testing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: supabase/setup-cli@v3
+      - name: Push migrations to Testing DB
+        run: supabase db push --yes --remote="${{ secrets.TESTING_DB_URL }}"
+
+  migrate-prod-and-personal:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: supabase/setup-cli@v3
+      - name: Push migrations to Production DB
+        run: supabase db push --yes --remote="${{ secrets.PROD_DB_URL }}"
+      - name: Push migrations to Personal DB
+        run: supabase db push --yes --remote="${{ secrets.PERSONAL_DB_URL }}"
