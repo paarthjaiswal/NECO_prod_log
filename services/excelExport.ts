@@ -1921,7 +1921,12 @@ export async function exportShiftToExcel(
       const XLSX = await loadXlsx();
       const wb = XLSX.utils.book_new();
       const sampleRow = rows[0];
-      const date = dateArg || sampleRow?.date || new Date().toISOString().split("T")[0];
+      const date =
+        dateArg ||
+        sampleRow?.date ||
+        new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(
+          new Date()
+        );
       const shift = shiftArg || sampleRow?.shift || "Shift A (7AM-3:30PM)";
       const line = lineArg || sampleRow?.line || "All_Lines";
 
@@ -2010,7 +2015,12 @@ export async function exportShiftToExcel(
   }
 
   const sampleRow = rows?.[0];
-  const date = dateArg || sampleRow?.date || new Date().toISOString().split("T")[0];
+  const date =
+    dateArg ||
+    sampleRow?.date ||
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(
+      new Date()
+    );
   const shift = shiftArg || sampleRow?.shift || "Shift A (7AM-3:30PM)";
   const line = lineArg || sampleRow?.line || "Line 1";
 
@@ -2050,7 +2060,9 @@ export function exportHistoricalToCSV(
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      const today = new Date().toISOString().split("T")[0];
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+      }).format(new Date());
       const defaultFilename =
         dateFrom && dateTo
           ? `neco_production_logs_${dateFrom}_to_${dateTo}.csv`

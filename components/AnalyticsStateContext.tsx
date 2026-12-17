@@ -62,11 +62,10 @@ export type ProductMatrixView = "summary" | "machineOp";
 export type MachineMatrixView = "oee" | "dt";
 export type PeriodGranularity = "day" | "week";
 
-function getLocalDateString(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function getIstTodayString(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+  }).format(new Date());
 }
 
 function shiftIsoDateLocal(iso: string, deltaDays: number): string {
@@ -81,7 +80,7 @@ export function computeAnalyticsPresetDates(refDate?: string): {
   last7: { from: string; to: string };
   today: { from: string; to: string };
 } {
-  const fallbackToday = getLocalDateString(new Date());
+  const fallbackToday = getIstTodayString();
   const todayStr =
     refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate) ? refDate : fallbackToday;
   const last7From = shiftIsoDateLocal(todayStr, -6);

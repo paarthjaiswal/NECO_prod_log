@@ -10,7 +10,7 @@ import React, {
   useEffect,
   ReactNode,
 } from "react";
-import { CheckCircle2, AlertTriangle, X } from "lucide-react";
+import { CheckCircle2, AlertTriangle, RefreshCw, X } from "lucide-react";
 import { TopRouteProgressBar } from "@/components/LoadingIndicators";
 
 export interface FeedbackNotification {
@@ -18,6 +18,57 @@ export interface FeedbackNotification {
   type: "success" | "error";
   title: string;
   detail?: string;
+  canRefresh?: boolean;
+}
+
+export function classifyActionError(
+  err: unknown,
+  defaultTitle = "Action Failed"
+): { title: string; detail: string; canRefresh: boolean; durationMs: number } {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const message = raw.trim() || "An unexpected error occurred.";
+  const lower = message.toLowerCase();
+
+  const isDeploySkew =
+    lower.includes("failed to find server action") ||
+    lower.includes("chunkloaderror") ||
+    lower.includes("loading chunk") ||
+    lower.includes("unexpected response was received from the server") ||
+    (lower.includes("server action") && lower.includes("not found"));
+
+  if (isDeploySkew) {
+    return {
+      title: "App Updated — Refresh Needed",
+      detail: "App updated — tap Refresh to continue.",
+      canRefresh: true,
+      durationMs: 20000,
+    };
+  }
+
+  const isOfflineOrNetwork =
+    (typeof navigator !== "undefined" && navigator.onLine === false) ||
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("load failed") ||
+    lower.includes("fetch failed") ||
+    lower.includes("network request failed") ||
+    lower.includes("econnreset");
+
+  if (isOfflineOrNetwork) {
+    return {
+      title: "Connection Lost / Offline",
+      detail: "Offline — your entries are kept on screen, retry when connected.",
+      canRefresh: false,
+      durationMs: 12000,
+    };
+  }
+
+  return {
+    title: defaultTitle,
+    detail: message,
+    canRefresh: false,
+    durationMs: 7000,
+  };
 }
 
 export interface RunWithFeedbackOptions {
@@ -73,6 +124,12 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
       timerRef.current = null;
     }
   }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTimer();
+    };
+  }, [clearTimer]);
 
   const startLoading = useCallback((message?: string, taskKey?: string): string => {
     const taskId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -182,11 +239,23 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
       clearTimer();
       notificationIdRef.current += 1;
       const id = notificationIdRef.current;
-      setNotification({ id, type: "error", title, detail });
+      const classified = classifyActionError(detail || title, title);
+      const isSpecial =
+        classified.canRefresh ||
+        classified.detail.startsWith("Offline —");
+      const finalTitle = isSpecial ? classified.title : title;
+      const finalDetail = isSpecial ? classified.detail : detail;
+      setNotification({
+        id,
+        type: "error",
+        title: finalTitle,
+        detail: finalDetail,
+        canRefresh: classified.canRefresh,
+      });
 
       timerRef.current = setTimeout(() => {
         setNotification((curr) => (curr?.id === id ? null : curr));
-      }, 7000);
+      }, isSpecial ? classified.durationMs : 7000);
     },
     [clearTimer]
   );
@@ -204,8 +273,11 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
         }
         return result;
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        notifyError(options?.errorTitle || "Action Failed", message);
+        const classified = classifyActionError(
+          err,
+          options?.errorTitle || "Action Failed"
+        );
+        notifyError(classified.title, classified.detail);
         if (options?.rethrow) {
           throw err;
         }
@@ -291,6 +363,16 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
               >
                 {notification.detail}
               </div>
+            )}
+            {notification.canRefresh && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white text-rose-950 font-bold text-[11px] hover:bg-rose-100 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Refresh Now
+              </button>
             )}
           </div>
           <button

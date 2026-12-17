@@ -1017,6 +1017,31 @@ function revalidateMasterDataCache() {
   revalidatePath("/");
 }
 
+async function fetchPaginatedShiftRows<T>(
+  buildQuery: (
+    from: number,
+    to: number
+  ) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>
+): Promise<T[]> {
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 50;
+  let offset = 0;
+  const rows: T[] = [];
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { data, error } = await buildQuery(offset, offset + PAGE_SIZE - 1);
+    if (error) {
+      throw new Error(error.message);
+    }
+    const chunk = (data as T[]) || [];
+    rows.push(...chunk);
+    if (chunk.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+
+  return rows;
+}
+
 const getCachedMasterData = unstable_cache(
   async (): Promise<MasterDataState> => {
     const supabase = createAdminClient();
@@ -1051,7 +1076,20 @@ const getCachedMasterData = unstable_cache(
         .select("incharge_name, updated_at")
         .order("updated_at", { ascending: false })
         .limit(250),
-      supabase.from("items").select("*").order("item_code", { ascending: true }),
+      fetchPaginatedShiftRows<DbItemRow>((from, to) =>
+        supabase
+          .from("items")
+          .select("*")
+          .order("item_code", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ).then(
+        (data) => ({ data, error: null as { message: string } | null }),
+        (err: unknown) => ({
+          data: null as DbItemRow[] | null,
+          error: { message: err instanceof Error ? err.message : String(err) },
+        })
+      ),
       supabase
         .from("item_groups")
         .select("*")
@@ -1067,10 +1105,20 @@ const getCachedMasterData = unstable_cache(
         .select("*")
         .eq("is_active", true)
         .order("sort_order", { ascending: true }),
-      supabase
-        .from("machine_item_cycle_times")
-        .select("*")
-        .eq("is_active", true),
+      fetchPaginatedShiftRows<DbCycleTimeRow>((from, to) =>
+        supabase
+          .from("machine_item_cycle_times")
+          .select("*")
+          .eq("is_active", true)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ).then(
+        (data) => ({ data, error: null as { message: string } | null }),
+        (err: unknown) => ({
+          data: null as DbCycleTimeRow[] | null,
+          error: { message: err instanceof Error ? err.message : String(err) },
+        })
+      ),
     ]);
 
     if (machinesRes.error) throw new Error(machinesRes.error.message);
@@ -3392,9 +3440,9 @@ export async function getAnalyticsLogs(
     endDate = daysBackOrFilter.endDate;
   } else {
     const daysBack = typeof daysBackOrFilter === "number" ? daysBackOrFilter : 30;
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - daysBack);
-    startDate = cutoffDate.toISOString().split("T")[0];
+    const [y, m, d] = getTodayIstDateString().split("-").map(Number);
+    const cutoffUtc = new Date(Date.UTC(y, m - 1, d - daysBack));
+    startDate = cutoffUtc.toISOString().split("T")[0];
   }
 
   const PAGE_SIZE = 1000;
@@ -3411,6 +3459,7 @@ export async function getAnalyticsLogs(
       .order("log_date", { ascending: false })
       .order("sr_no", { ascending: true })
       .order("run_no", { ascending: true })
+      .order("id", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
 
     if (startDate) {
@@ -3578,7 +3627,7 @@ export async function saveShiftItemProduction(
   if (toInsert.length > 0) {
     const { error: insertErr } = await supabase
       .from("shift_item_production")
-      .insert(toInsert);
+      .upsert(toInsert, { onConflict: "log_date,shift,line,item_key" });
     if (insertErr) {
       console.error("Failed to insert shift_item_production:", insertErr);
       throw new Error(`Failed to save finished production: ${insertErr.message}`);
@@ -3609,6 +3658,7 @@ export async function getAnalyticsItemProduction(
       .gte("log_date", fromDate)
       .lte("log_date", toDate)
       .order("log_date", { ascending: true })
+      .order("id", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
 
     const { data, error } = await query;
@@ -3657,7 +3707,7 @@ export async function getItemProductionRollups(
 
   const refDate =
     (todayDateIst && todayDateIst.trim()) ||
-    new Date().toISOString().slice(0, 10);
+    getTodayIstDateString();
   const parts = refDate.split("-");
   const mtdStart =
     parts.length >= 2
@@ -3667,36 +3717,53 @@ export async function getItemProductionRollups(
   // 1. Build Item Master map for item code & canonical names
   const itemCodeMap = new Map<string, { id?: string; itemCode: string; itemName: string }>();
   try {
-    const { data: dbItems } = await supabase
-      .from("items")
-      .select("id, item_code, item_name");
-    if (dbItems) {
-      for (const it of dbItems) {
-        const info = {
-          id: it.id || "",
-          itemCode: it.item_code || "",
-          itemName: it.item_name || "",
-        };
-        const idKey = (it.id || "").trim().toLowerCase();
-        const codeKey = (it.item_code || "").trim().toLowerCase();
-        const nameKey = (it.item_name || "").trim().toLowerCase();
-        if (idKey.length > 0) itemCodeMap.set(idKey, info);
-        if (codeKey.length > 0) itemCodeMap.set(codeKey, info);
-        if (nameKey.length > 0) itemCodeMap.set(nameKey, info);
-      }
+    const dbItems = await fetchPaginatedShiftRows<{
+      id: string | null;
+      item_code: string | null;
+      item_name: string | null;
+    }>((from, to) =>
+      supabase
+        .from("items")
+        .select("id, item_code, item_name")
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    for (const it of dbItems) {
+      const info = {
+        id: it.id || "",
+        itemCode: it.item_code || "",
+        itemName: it.item_name || "",
+      };
+      const idKey = (it.id || "").trim().toLowerCase();
+      const codeKey = (it.item_code || "").trim().toLowerCase();
+      const nameKey = (it.item_name || "").trim().toLowerCase();
+      if (idKey.length > 0) itemCodeMap.set(idKey, info);
+      if (codeKey.length > 0) itemCodeMap.set(codeKey, info);
+      if (nameKey.length > 0) itemCodeMap.set(nameKey, info);
     }
   } catch {
     // Ignore master items query failure
   }
 
-  // 2. Query shift logs with non-zero production or target
-  const { data, error } = await supabase
-    .from("shift_logs")
-    .select("item_id, item_name, log_date, actual_output, std_output, rework")
-    .or("actual_output.gt.0,std_output.gt.0")
-    .limit(25000);
-
-  if (error) {
+  // 2. Query shift logs with non-zero production or target (paginated beyond 1,000 rows)
+  let data: Array<{
+    item_id: string | null;
+    item_name: string | null;
+    log_date: string | null;
+    actual_output: number | null;
+    std_output: number | null;
+    rework: number | null;
+  }> = [];
+  try {
+    data = await fetchPaginatedShiftRows((from, to) =>
+      supabase
+        .from("shift_logs")
+        .select("item_id, item_name, log_date, actual_output, std_output, rework")
+        .or("actual_output.gt.0,std_output.gt.0")
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+  } catch (error) {
     console.error("Failed to fetch item rollups from shift_logs:", error);
     return [];
   }
@@ -3755,17 +3822,24 @@ export async function getItemProductionRollups(
     }
   }
 
-  // 3. Query public.shift_item_production for finished goods rollups
+  // 3. Query public.shift_item_production for finished goods rollups (paginated beyond 1,000 rows)
   try {
-    const { data: finishedRows, error: finishedErr } = await supabase
-      .from("shift_item_production")
-      .select("item_key, item_code, item_name, item_id, log_date, total_production")
-      .gt("total_production", 0)
-      .limit(25000);
-
-    if (finishedErr) {
-      console.error("Failed to fetch shift_item_production rollups:", finishedErr);
-    } else if (finishedRows) {
+    const finishedRows = await fetchPaginatedShiftRows<{
+      item_key: string | null;
+      item_code: string | null;
+      item_name: string | null;
+      item_id: string | null;
+      log_date: string | null;
+      total_production: number | null;
+    }>((from, to) =>
+      supabase
+        .from("shift_item_production")
+        .select("item_key, item_code, item_name, item_id, log_date, total_production")
+        .gt("total_production", 0)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    if (finishedRows.length > 0) {
       for (const row of finishedRows) {
         const qty = Number(row.total_production) || 0;
         if (qty <= 0) continue;
@@ -4163,19 +4237,27 @@ export async function getAnalyticsShiftLineIncharges(
 ): Promise<ShiftLineInchargeRecord[]> {
   if (!fromDate || !toDate) return [];
   const supabase = createAdminClient();
-  const { data, error } = await supabase
-    .from("shift_line_incharges")
-    .select("*")
-    .gte("log_date", fromDate)
-    .lte("log_date", toDate)
-    .order("log_date", { ascending: true });
-
-  if (error) {
-    console.warn("Failed to fetch analytics shift_line_incharges:", error.message);
+  let rows: DbShiftLineInchargeRow[] = [];
+  try {
+    rows = await fetchPaginatedShiftRows<DbShiftLineInchargeRow>((from, to) =>
+      supabase
+        .from("shift_line_incharges")
+        .select("*")
+        .gte("log_date", fromDate)
+        .lte("log_date", toDate)
+        .order("log_date", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+  } catch (error) {
+    console.warn(
+      "Failed to fetch analytics shift_line_incharges:",
+      error instanceof Error ? error.message : String(error)
+    );
     return [];
   }
 
-  return ((data as DbShiftLineInchargeRow[]) || []).map((row) => ({
+  return rows.map((row) => ({
     id: row.id,
     logDate: row.log_date,
     shift: row.shift,

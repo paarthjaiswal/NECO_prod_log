@@ -949,6 +949,30 @@ export function DashboardShellProvider({
               updatedAt: new Date().toISOString(),
             })
           );
+          // Prune oldest shift drafts beyond 15 entries so 1GB Win7/PWA storage stays bounded
+          const draftEntries: Array<{ key: string; updatedAt: string }> = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || !k.startsWith("neco_shift_draft_")) continue;
+            let updatedAt = "";
+            try {
+              const raw = localStorage.getItem(k);
+              if (raw) {
+                const parsed = JSON.parse(raw) as { updatedAt?: string };
+                updatedAt = parsed.updatedAt || "";
+              }
+            } catch {
+              // treat malformed entries as oldest
+            }
+            draftEntries.push({ key: k, updatedAt });
+          }
+          if (draftEntries.length > 15) {
+            draftEntries
+              .filter((e) => e.key !== draftKey)
+              .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+              .slice(0, draftEntries.length - 15)
+              .forEach((e) => localStorage.removeItem(e.key));
+          }
         } catch {
           // Ignore storage errors
         }

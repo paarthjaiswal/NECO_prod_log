@@ -348,6 +348,7 @@ export async function getQualityBatchesForRange(
           .lte("log_date", toDate)
           .gt("total_production", 0)
           .order("log_date", { ascending: false })
+          .order("id", { ascending: true })
           .range(from, to)
       ).catch((err) => {
         console.error("Failed fetching shift_item_production:", err);
@@ -360,6 +361,7 @@ export async function getQualityBatchesForRange(
           .select("*")
           .gte("log_date", fromDate)
           .lte("log_date", toDate)
+          .order("id", { ascending: true })
           .range(from, to)
       ).catch((err) => {
         console.error("Failed fetching qc_batch_inspections:", err);
@@ -373,6 +375,7 @@ export async function getQualityBatchesForRange(
           .gte("log_date", fromDate)
           .lte("log_date", toDate)
           .order("group_order", { ascending: true })
+          .order("id", { ascending: true })
           .range(from, to)
       ).catch((err) => {
         console.error("Failed fetching qc_defect_attributions:", err);
@@ -387,6 +390,7 @@ export async function getQualityBatchesForRange(
           )
           .gte("log_date", fromDate)
           .lte("log_date", toDate)
+          .order("id", { ascending: true })
           .range(from, to)
       ).catch((err) => {
         console.error("Failed fetching shift_logs for QC traceability:", err);
@@ -735,6 +739,23 @@ export async function saveQcBatchInspection(
     }
   }
 
+const qcBatchSaveLocks = new Map<string, Promise<unknown>>();
+
+async function withBatchSaveLock<T>(
+  batchId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = qcBatchSaveLocks.get(batchId) ?? Promise.resolve();
+  const run = prev.catch(() => undefined).then(fn);
+  const tracked = run.finally(() => {
+    if (qcBatchSaveLocks.get(batchId) === tracked) {
+      qcBatchSaveLocks.delete(batchId);
+    }
+  });
+  qcBatchSaveLocks.set(batchId, tracked);
+  return run;
+}
+
   const nowIso = new Date().toISOString();
   const upsertRow = {
     batch_id: payload.batchId,
@@ -757,74 +778,84 @@ export async function saveQcBatchInspection(
     updated_at: nowIso,
   };
 
-  const { data: savedInspData, error: inspErr } = await supabase
-    .from("qc_batch_inspections")
-    .upsert(upsertRow, { onConflict: "batch_id" })
-    .select("*")
-    .single();
+  const { savedInspection, savedAttributions } = await withBatchSaveLock(
+    payload.batchId,
+    async () => {
+      const { data: savedInspData, error: inspErr } = await supabase
+        .from("qc_batch_inspections")
+        .upsert(upsertRow, { onConflict: "batch_id" })
+        .select("*")
+        .single();
 
-  if (inspErr || !savedInspData) {
-    throw new Error(
-      inspErr?.message || "Failed to save qc_batch_inspections record."
-    );
-  }
+      if (inspErr || !savedInspData) {
+        throw new Error(
+          inspErr?.message || "Failed to save qc_batch_inspections record."
+        );
+      }
 
-  const savedInspection = mapInspectionRow(
-    savedInspData as DbQcBatchInspectionRow
-  );
-
-  // Replace child defect attributions for this inspection_id
-  const { error: delErr } = await supabase
-    .from("qc_defect_attributions")
-    .delete()
-    .eq("inspection_id", savedInspection.id);
-
-  if (delErr) {
-    throw new Error(
-      `Inspection saved, but failed clearing old defect attributions: ${delErr.message}`
-    );
-  }
-
-  const validAttributions = attributions.filter((a) => a.defectQty > 0);
-  let savedAttributions: QcDefectAttribution[] = [];
-
-  if (validAttributions.length > 0) {
-    const insertRows = validAttributions.map((a) => ({
-      inspection_id: savedInspection.id,
-      batch_id: savedInspection.batchId,
-      log_date: savedInspection.logDate,
-      shift: savedInspection.shift,
-      line: savedInspection.line,
-      item_key: savedInspection.itemKey,
-      item_name: savedInspection.itemName,
-      shift_log_id: a.shiftLogId,
-      machine_id: a.machineId,
-      machine_name: a.machineName,
-      operation: a.operation,
-      operator_name: a.operatorName,
-      defect_type: a.defectType,
-      defect_qty: a.defectQty,
-      defect_reason: a.defectReason,
-      is_cross_shift: a.isCrossShift,
-      defect_group_id: a.defectGroupId,
-      group_order: a.groupOrder,
-    }));
-
-    const { data: attrData, error: attrErr } = await supabase
-      .from("qc_defect_attributions")
-      .insert(insertRows)
-      .select("*");
-
-    if (attrErr) {
-      throw new Error(
-        `Inspection saved, but failed inserting defect attributions: ${attrErr.message}`
+      const nextInspection = mapInspectionRow(
+        savedInspData as DbQcBatchInspectionRow
       );
-    }
 
-    savedAttributions = ((attrData as DbQcDefectAttributionRow[]) || [])
-      .map(mapAttributionRow)
-      .sort((a, b) => (a.groupOrder ?? 1) - (b.groupOrder ?? 1));
-  }
+      // Replace child defect attributions for this inspection_id
+      const { error: delErr } = await supabase
+        .from("qc_defect_attributions")
+        .delete()
+        .eq("inspection_id", nextInspection.id);
+
+      if (delErr) {
+        throw new Error(
+          `Inspection saved, but failed clearing old defect attributions: ${delErr.message}`
+        );
+      }
+
+      const validAttributions = attributions.filter((a) => a.defectQty > 0);
+      let nextAttributions: QcDefectAttribution[] = [];
+
+      if (validAttributions.length > 0) {
+        const insertRows = validAttributions.map((a) => ({
+          inspection_id: nextInspection.id,
+          batch_id: nextInspection.batchId,
+          log_date: nextInspection.logDate,
+          shift: nextInspection.shift,
+          line: nextInspection.line,
+          item_key: nextInspection.itemKey,
+          item_name: nextInspection.itemName,
+          shift_log_id: a.shiftLogId,
+          machine_id: a.machineId,
+          machine_name: a.machineName,
+          operation: a.operation,
+          operator_name: a.operatorName,
+          defect_type: a.defectType,
+          defect_qty: a.defectQty,
+          defect_reason: a.defectReason,
+          is_cross_shift: a.isCrossShift,
+          defect_group_id: a.defectGroupId,
+          group_order: a.groupOrder,
+        }));
+
+        const { data: attrData, error: attrErr } = await supabase
+          .from("qc_defect_attributions")
+          .insert(insertRows)
+          .select("*");
+
+        if (attrErr) {
+          throw new Error(
+            `Inspection saved, but failed inserting defect attributions: ${attrErr.message}`
+          );
+        }
+
+        nextAttributions = ((attrData as DbQcDefectAttributionRow[]) || [])
+          .map(mapAttributionRow)
+          .sort((a, b) => (a.groupOrder ?? 1) - (b.groupOrder ?? 1));
+      }
+
+      return {
+        savedInspection: nextInspection,
+        savedAttributions: nextAttributions,
+      };
+    }
+  );
 
   revalidatePath("/quality");
 
@@ -855,6 +886,7 @@ export async function getAnalyticsQcData(
       .eq("status", "completed")
       .gte("log_date", fromDate)
       .lte("log_date", toDate)
+      .order("id", { ascending: true })
       .range(from, to)
   ).catch((err) => {
     console.warn("getAnalyticsQcData inspections warning:", err);
@@ -877,6 +909,7 @@ export async function getAnalyticsQcData(
       .gte("log_date", fromDate)
       .lte("log_date", toDate)
       .order("group_order", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to)
   ).catch((err) => {
     console.warn("getAnalyticsQcData attributions warning:", err);

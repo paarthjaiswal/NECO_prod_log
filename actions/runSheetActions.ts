@@ -137,22 +137,25 @@ export async function getMonthlyRunSheet(
         .gte("log_date", prodQueryStart)
         .lte("log_date", lastDate)
         .order("log_date", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to)
     ),
-    supabase
-      .from("run_sheet_opening_stock")
-      .select("*")
-      .eq("month_key", validMonthKey)
-      .then((res) => {
-        if (res.error) throw new Error(res.error.message);
-        return (res.data as DbOpeningStockRow[]) || [];
-      }),
+    fetchPaginated<DbOpeningStockRow>((from, to) =>
+      supabase
+        .from("run_sheet_opening_stock")
+        .select("*")
+        .eq("month_key", validMonthKey)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     fetchPaginated<DbDailyDispatchRow>((from, to) =>
       supabase
         .from("run_sheet_daily_dispatches")
         .select("*")
         .gte("dispatch_date", firstDate)
         .lte("dispatch_date", lastDate)
+        .order("dispatch_date", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to)
     ),
     supabase.from("run_sheet_opening_stock").select("item_key").limit(0),
@@ -352,28 +355,52 @@ export async function saveRunSheetUpdates(payload: {
   const supabase = createAdminClient();
   const nowIso = new Date().toISOString();
 
-  const openingRowsToUpsert = (payload.openingStocks || [])
-    .map((item) => ({
+  const openingDedupMap = new Map<
+    string,
+    {
+      month_key: string;
+      item_key: string;
+      item_name: string;
+      opening_stock: number;
+      updated_at: string;
+    }
+  >();
+  for (const item of payload.openingStocks || []) {
+    const itemKey = (item.itemKey || "").trim().toLowerCase();
+    if (!itemKey) continue;
+    openingDedupMap.set(itemKey, {
       month_key: validMonthKey,
-      item_key: (item.itemKey || "").trim().toLowerCase(),
+      item_key: itemKey,
       item_name: (item.itemName || item.itemKey || "").trim(),
       opening_stock: Math.max(0, Math.round(Number(item.openingStock) || 0)),
       updated_at: nowIso,
-    }))
-    .filter((r) => Boolean(r.item_key));
+    });
+  }
+  const openingRowsToUpsert = Array.from(openingDedupMap.values());
 
-  const dispatchRowsToUpsert = (payload.dispatches || [])
-    .map((item) => ({
-      dispatch_date: (item.dispatchDate || "").trim(),
-      item_key: (item.itemKey || "").trim().toLowerCase(),
+  const dispatchDedupMap = new Map<
+    string,
+    {
+      dispatch_date: string;
+      item_key: string;
+      item_name: string;
+      dispatch_qty: number;
+      updated_at: string;
+    }
+  >();
+  for (const item of payload.dispatches || []) {
+    const dispatchDate = (item.dispatchDate || "").trim();
+    const itemKey = (item.itemKey || "").trim().toLowerCase();
+    if (!itemKey || !/^\d{4}-\d{2}-\d{2}$/.test(dispatchDate)) continue;
+    dispatchDedupMap.set(`${dispatchDate}__${itemKey}`, {
+      dispatch_date: dispatchDate,
+      item_key: itemKey,
       item_name: (item.itemName || item.itemKey || "").trim(),
       dispatch_qty: Math.max(0, Math.round(Number(item.dispatchQty) || 0)),
       updated_at: nowIso,
-    }))
-    .filter(
-      (r) =>
-        Boolean(r.item_key) && /^\d{4}-\d{2}-\d{2}$/.test(r.dispatch_date)
-    );
+    });
+  }
+  const dispatchRowsToUpsert = Array.from(dispatchDedupMap.values());
 
   const tasks: Array<PromiseLike<void>> = [];
 
