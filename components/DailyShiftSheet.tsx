@@ -1436,13 +1436,16 @@ export const DailyShiftSheet: React.FC<DailyShiftSheetProps> = ({
             currentRow.itemId &&
             (currentRow.cycleTime || 0) > 0
           ) {
-            await upsertMachineItemCycleTime({
+            const ctRes = await upsertMachineItemCycleTime({
               machineId: currentRow.machineId,
               itemId: currentRow.itemId,
               operation: opName,
               cycleTime: currentRow.cycleTime || 0,
               stdOutput: currentRow.stdOutput || 0,
             });
+            if (ctRes && ctRes.success === false) {
+              throw new Error(ctRes.error || "Failed to save cycle time.");
+            }
           }
 
           await onRefreshMasterData();

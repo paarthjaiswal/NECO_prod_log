@@ -564,9 +564,12 @@ async function syncDefaultShiftTimings(
   }
 }
 
+const isNumericDbId = (val: unknown): val is number | string =>
+  /^\d+$/.test(String(val ?? "").trim());
+
 function mapDbCycleTimeToUi(dbCt: DbCycleTimeRow): MachineItemCycleTime {
   return {
-    id: dbCt.id,
+    id: isNumericDbId(dbCt.id) ? Number(dbCt.id) : undefined,
     machineId: dbCt.machine_id,
     itemId: dbCt.item_id,
     operation: dbCt.operation,
@@ -1300,9 +1303,10 @@ async function syncMachineItemCycleTimes(
     if (isShiftRowEmpty(row)) continue;
     const ct = Number(row.cycleTime);
     const op = row.operation?.trim();
+    const machineId = row.machineId?.trim();
     const itemId = row.itemId?.trim();
-    if (row.machineId && itemId && op && ct > 0) {
-      const key = `${row.machineId}::${itemId}::${op}`;
+    if (machineId && itemId && op && ct > 0) {
+      const key = `${machineId}::${itemId}::${op}`;
       comboCounts.set(key, (comboCounts.get(key) || 0) + 1);
     }
   }
@@ -1310,36 +1314,36 @@ async function syncMachineItemCycleTimes(
   const validPairs = new Map<
     string,
     {
-      id?: string;
       machine_id: string;
       item_id: string;
       operation: string;
       cycle_time: number;
-      is_active?: boolean;
+      is_active: boolean;
       updated_at: string;
     }
   >();
 
+  const nowIso = new Date().toISOString();
   for (const row of rows) {
     if (row.isTempMachine || row.machineId?.startsWith("temp_")) continue;
     if (isShiftRowEmpty(row)) continue;
     const ct = Number(row.cycleTime);
     const op = row.operation?.trim();
+    const machineId = row.machineId?.trim();
     const itemId = row.itemId?.trim();
-    if (row.machineId && itemId && op && ct > 0) {
-      const key = `${row.machineId}::${itemId}::${op}`;
+    if (machineId && itemId && op && ct > 0) {
+      const key = `${machineId}::${itemId}::${op}`;
       const count = comboCounts.get(key) || 0;
       // Only auto-upsert if combination appears once across that machine, or if runNo === 1
       if (count === 1 || (row.runNo || 1) === 1) {
         if (!validPairs.has(key)) {
           validPairs.set(key, {
-            id: `ct_${row.machineId}_${itemId}_${op.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
-            machine_id: row.machineId,
+            machine_id: machineId,
             item_id: itemId,
             operation: op,
             cycle_time: ct,
             is_active: true,
-            updated_at: new Date().toISOString(),
+            updated_at: nowIso,
           });
         }
       }
@@ -1371,27 +1375,12 @@ async function syncMachineItemCycleTimes(
     .from("machine_item_cycle_times")
     .upsert(safePairs, {
       onConflict: "machine_id,item_id,operation",
-    });
+    })
+    .select();
 
   if (error) {
-    // If the database id column has an integer/serial constraint, retry omitting the string id
-    const withoutId = safePairs.map((p) => ({
-      machine_id: p.machine_id,
-      item_id: p.item_id,
-      operation: p.operation,
-      cycle_time: p.cycle_time,
-      is_active: p.is_active,
-      updated_at: p.updated_at,
-    }));
-    const retry = await supabase
-      .from("machine_item_cycle_times")
-      .upsert(withoutId, {
-        onConflict: "machine_id,item_id,operation",
-      });
-    if (retry.error) {
-      console.warn("Failed to auto-sync machine_item_cycle_times:", retry.error.message);
-      return;
-    }
+    console.warn("Failed to auto-sync machine_item_cycle_times:", error.message);
+    return;
   }
   revalidateTag(MASTER_DATA_CACHE_TAG);
 }
@@ -2528,64 +2517,7 @@ export async function updateItemMaster(input: {
 
   // 6. Cascade Renamed Operations to public.machine_item_cycle_times (Collision-Safe)
   for (const { oldOp, newOp } of renames) {
-    const { data: matchedCycleTimes, error: fetchCtErr } = await supabase
-      .from("machine_item_cycle_times")
-      .select("*")
-      .in("item_id", idsToUpdate)
-      .eq("operation", oldOp);
-
-    if (fetchCtErr) {
-      console.error(`Failed to fetch cycle times for operation "${oldOp}":`, fetchCtErr);
-      continue;
-    }
-
-    if (matchedCycleTimes && matchedCycleTimes.length > 0) {
-      for (const ct of matchedCycleTimes) {
-        // Check if a row already exists for (machine_id, item_id, newOp)
-        const { data: existingConflict } = await supabase
-          .from("machine_item_cycle_times")
-          .select("id")
-          .eq("machine_id", ct.machine_id)
-          .eq("item_id", ct.item_id)
-          .eq("operation", newOp)
-          .maybeSingle();
-
-        if (existingConflict) {
-          // Conflict found: delete the duplicate old row
-          if (ct.id) {
-            await supabase.from("machine_item_cycle_times").delete().eq("id", ct.id);
-          } else {
-            await supabase
-              .from("machine_item_cycle_times")
-              .delete()
-              .eq("machine_id", ct.machine_id)
-              .eq("item_id", ct.item_id)
-              .eq("operation", oldOp);
-          }
-        } else {
-          // No conflict: safe to update operation
-          if (ct.id) {
-            await supabase
-              .from("machine_item_cycle_times")
-              .update({
-                operation: newOp,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", ct.id);
-          } else {
-            await supabase
-              .from("machine_item_cycle_times")
-              .update({
-                operation: newOp,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("machine_id", ct.machine_id)
-              .eq("item_id", ct.item_id)
-              .eq("operation", oldOp);
-          }
-        }
-      }
-    }
+    await cascadeOperationRenameInCycleTimes(supabase, idsToUpdate, oldOp, newOp);
   }
 
   // 7. Cascade to public.shift_item_production
@@ -2767,6 +2699,64 @@ async function cascadeItemNameAndCodeChange(
   }
 }
 
+async function cascadeOperationRenameInCycleTimes(
+  supabase: ReturnType<typeof createAdminClient>,
+  itemIds: string[],
+  oldOp: string,
+  newOp: string
+) {
+  const { data: matchedCycleTimes, error: fetchCtErr } = await supabase
+    .from("machine_item_cycle_times")
+    .select("*")
+    .in("item_id", itemIds)
+    .eq("operation", oldOp);
+
+  if (fetchCtErr) {
+    console.error(`Failed to fetch cycle times for operation "${oldOp}":`, fetchCtErr);
+    return;
+  }
+
+  if (!matchedCycleTimes || matchedCycleTimes.length === 0) return;
+
+  for (const ct of matchedCycleTimes) {
+    const { data: existingConflict } = await supabase
+      .from("machine_item_cycle_times")
+      .select("id")
+      .eq("machine_id", ct.machine_id)
+      .eq("item_id", ct.item_id)
+      .eq("operation", newOp)
+      .maybeSingle();
+
+    if (existingConflict) {
+      if (isNumericDbId(ct.id)) {
+        await supabase
+          .from("machine_item_cycle_times")
+          .delete()
+          .eq("id", Number(ct.id));
+      } else {
+        await supabase
+          .from("machine_item_cycle_times")
+          .delete()
+          .eq("machine_id", ct.machine_id)
+          .eq("item_id", ct.item_id)
+          .eq("operation", ct.operation || oldOp);
+      }
+    } else if (isNumericDbId(ct.id)) {
+      await supabase
+        .from("machine_item_cycle_times")
+        .update({ operation: newOp, updated_at: new Date().toISOString() })
+        .eq("id", Number(ct.id));
+    } else {
+      await supabase
+        .from("machine_item_cycle_times")
+        .update({ operation: newOp, updated_at: new Date().toISOString() })
+        .eq("machine_id", ct.machine_id)
+        .eq("item_id", ct.item_id)
+        .eq("operation", ct.operation || oldOp);
+    }
+  }
+}
+
 async function cascadeSingleOperationRename(
   supabase: ReturnType<typeof createAdminClient>,
   itemIds: string[],
@@ -2783,48 +2773,7 @@ async function cascadeSingleOperationRename(
     .in("item_id", itemIds)
     .eq("operation", oldOp);
 
-  const { data: matchedCycleTimes } = await supabase
-    .from("machine_item_cycle_times")
-    .select("*")
-    .in("item_id", itemIds)
-    .eq("operation", oldOp);
-
-  if (matchedCycleTimes && matchedCycleTimes.length > 0) {
-    for (const ct of matchedCycleTimes) {
-      const { data: existingConflict } = await supabase
-        .from("machine_item_cycle_times")
-        .select("id")
-        .eq("machine_id", ct.machine_id)
-        .eq("item_id", ct.item_id)
-        .eq("operation", newOp)
-        .maybeSingle();
-
-      if (existingConflict) {
-        if (ct.id) {
-          await supabase.from("machine_item_cycle_times").delete().eq("id", ct.id);
-        } else {
-          await supabase
-            .from("machine_item_cycle_times")
-            .delete()
-            .eq("machine_id", ct.machine_id)
-            .eq("item_id", ct.item_id)
-            .eq("operation", oldOp);
-        }
-      } else if (ct.id) {
-        await supabase
-          .from("machine_item_cycle_times")
-          .update({ operation: newOp, updated_at: new Date().toISOString() })
-          .eq("id", ct.id);
-      } else {
-        await supabase
-          .from("machine_item_cycle_times")
-          .update({ operation: newOp, updated_at: new Date().toISOString() })
-          .eq("machine_id", ct.machine_id)
-          .eq("item_id", ct.item_id)
-          .eq("operation", oldOp);
-      }
-    }
-  }
+  await cascadeOperationRenameInCycleTimes(supabase, itemIds, oldOp, newOp);
 }
 
 /**
@@ -3278,12 +3227,11 @@ export async function deleteConsolidatedItem(
 }
 
 export async function upsertMachineItemCycleTime(entry: MachineItemCycleTime) {
-  if (
-    !entry.machineId ||
-    entry.machineId.startsWith("temp_") ||
-    !entry.itemId ||
-    !entry.operation?.trim()
-  ) {
+  const machineId = entry.machineId?.trim();
+  const itemId = entry.itemId?.trim();
+  const operation = entry.operation?.trim();
+
+  if (!machineId || machineId.startsWith("temp_") || !itemId || !operation) {
     return { success: true, skipped: true };
   }
 
@@ -3293,12 +3241,12 @@ export async function upsertMachineItemCycleTime(entry: MachineItemCycleTime) {
   const { data: macData, error: macErr } = await supabase
     .from("machines")
     .select("id")
-    .eq("id", entry.machineId)
+    .eq("id", machineId)
     .maybeSingle();
 
   if (macErr || !macData) {
     console.warn(
-      `[upsertMachineItemCycleTime] Machine ID "${entry.machineId}" does not exist in public.machines. Skipping to prevent FK violation.`
+      `[upsertMachineItemCycleTime] Machine ID "${machineId}" does not exist in public.machines. Skipping to prevent FK violation.`
     );
     return { success: true, skipped: true, reason: "machine_not_found" };
   }
@@ -3307,43 +3255,80 @@ export async function upsertMachineItemCycleTime(entry: MachineItemCycleTime) {
   const { data: itmData, error: itmErr } = await supabase
     .from("items")
     .select("id")
-    .eq("id", entry.itemId)
+    .eq("id", itemId)
     .maybeSingle();
 
   if (itmErr || !itmData) {
     console.warn(
-      `[upsertMachineItemCycleTime] Item ID "${entry.itemId}" does not exist in public.items. Skipping to prevent FK violation.`
+      `[upsertMachineItemCycleTime] Item ID "${itemId}" does not exist in public.items. Skipping to prevent FK violation.`
     );
     return { success: true, skipped: true, reason: "item_not_found" };
   }
 
-  const { error } = await supabase.from("machine_item_cycle_times").upsert(
-    {
-      machine_id: entry.machineId,
-      item_id: entry.itemId,
-      operation: entry.operation.trim(),
-      cycle_time: Number(entry.cycleTime) || 0,
-      is_active: true,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "machine_id,item_id,operation" }
-  );
+  const { data, error } = await supabase
+    .from("machine_item_cycle_times")
+    .upsert(
+      {
+        machine_id: machineId,
+        item_id: itemId,
+        operation,
+        cycle_time: Number(entry.cycleTime) || 0,
+        is_active: true,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "machine_id,item_id,operation" }
+    )
+    .select();
 
   if (error) {
     console.warn("Failed to upsert machine_item_cycle_times:", error.message);
     return { success: false, error: error.message };
   }
   revalidateMasterDataCache();
-  return { success: true };
+  const savedRow = Array.isArray(data)
+    ? (data[0] as DbCycleTimeRow | undefined)
+    : undefined;
+  return {
+    success: true,
+    cycleTime: savedRow ? mapDbCycleTimeToUi(savedRow) : undefined,
+  };
 }
 
-export async function deleteMachineItemCycleTime(id: number) {
+export async function deleteMachineItemCycleTime(
+  target:
+    | number
+    | string
+    | {
+        id?: number | string | null;
+        machineId?: string;
+        itemId?: string;
+        operation?: string;
+      }
+) {
   await assertUnitHead("delete cycle times");
   const supabase = createAdminClient();
-  const { error } = await supabase
-    .from("machine_item_cycle_times")
-    .delete()
-    .eq("id", id);
+
+  const targetObj =
+    typeof target === "object" && target !== null ? target : { id: target };
+
+  let query = supabase.from("machine_item_cycle_times").delete();
+
+  if (isNumericDbId(targetObj.id)) {
+    query = query.eq("id", Number(targetObj.id));
+  } else if (
+    targetObj.machineId?.trim() &&
+    targetObj.itemId?.trim() &&
+    targetObj.operation?.trim()
+  ) {
+    query = query
+      .eq("machine_id", targetObj.machineId.trim())
+      .eq("item_id", targetObj.itemId.trim())
+      .eq("operation", targetObj.operation.trim());
+  } else {
+    throw new Error("Cannot delete cycle time: missing valid numeric id or natural key.");
+  }
+
+  const { error } = await query;
 
   if (error) throw new Error(error.message);
   revalidateMasterDataCache();

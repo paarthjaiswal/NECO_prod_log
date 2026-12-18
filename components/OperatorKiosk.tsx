@@ -2337,13 +2337,16 @@ export function OperatorKiosk({
             targetRow.itemId &&
             ctToSave > 0
           ) {
-            await upsertMachineItemCycleTime({
+            const ctRes = await upsertMachineItemCycleTime({
               machineId: targetRow.machineId,
               itemId: targetRow.itemId,
               operation: cleanOp,
               cycleTime: ctToSave,
               stdOutput: stdToSave,
             });
+            if (ctRes && ctRes.success === false) {
+              throw new Error(ctRes.error || "Failed to save cycle time.");
+            }
           }
 
           if (onRefreshMasterData) await onRefreshMasterData();

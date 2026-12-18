@@ -1022,12 +1022,15 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     try {
       await runWithFeedback(
         async () => {
-          await upsertMachineItemCycleTime({
+          const res = await upsertMachineItemCycleTime({
             machineId: ctMachineId,
             itemId: ctItemId,
             operation: ctOperation.trim(),
             cycleTime: numericCycleTime,
           });
+          if (res && res.success === false) {
+            throw new Error(res.error || "Failed to save cycle time.");
+          }
           await onRefreshMasterData();
         },
         {
@@ -1042,15 +1045,19 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     }
   };
 
-  const handleDeleteCycleTime = async (id?: number) => {
-    if (typeof id !== "number") return;
+  const handleDeleteCycleTime = async (ct: MachineItemCycleTime) => {
     if (!window.confirm("Remove this cycle time entry?")) return;
 
     setIsSubmitting(true);
     try {
       await runWithFeedback(
         async () => {
-          await deleteMachineItemCycleTime(id);
+          await deleteMachineItemCycleTime({
+            id: ct.id,
+            machineId: ct.machineId,
+            itemId: ct.itemId,
+            operation: ct.operation,
+          });
           await onRefreshMasterData();
         },
         {
@@ -2550,7 +2557,7 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                             <button
                               type="button"
                               disabled={isSubmitting}
-                              onClick={() => handleDeleteCycleTime(ct.id)}
+                              onClick={() => handleDeleteCycleTime(ct)}
                               className="text-red-600 hover:underline font-medium disabled:opacity-50"
                             >
                               Delete
