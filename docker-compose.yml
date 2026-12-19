@@ -1,7 +1,52 @@
 services:
+  local-db:
+    container_name: neco-local-db
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: local_postgres_password
+      POSTGRES_DB: postgres
+      TZ: Asia/Kolkata
+    ports:
+      - "54322:5432"
+    volumes:
+      - neco_pg_data:/var/lib/postgresql/data
+      - ./local-db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  local-postgrest:
+    container_name: neco-local-postgrest
+    image: postgrest/postgrest:latest
+    depends_on:
+      local-db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:local_auth_pass@local-db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+    restart: unless-stopped
+
+  local-api:
+    container_name: neco-local-api
+    image: nginx:alpine
+    depends_on:
+      - local-postgrest
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./local-db/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped
+
   app:
     container_name: neco-prod-log
-    image: neco-prod-log:v0.2.0
+    image: neco-prod-log:latest
+    depends_on:
+      - local-api
     build:
       context: .
       dockerfile: Dockerfile
@@ -11,5 +56,8 @@ services:
     ports:
       - "3000:3000"
     env_file:
-      - .env.production
+      - .env.localdb
     restart: unless-stopped
+
+volumes:
+  neco_pg_data:
