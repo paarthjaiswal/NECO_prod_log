@@ -1,10 +1,8 @@
-name: Sync DB Migrations
+name: Sync DB & Build Docker Stack
 
 on:
   push:
     branches: [testing, main]
-    paths:
-      - "supabase/migrations/**"
   workflow_dispatch:
 
 jobs:
@@ -16,7 +14,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: supabase/setup-cli@v3
       - name: Push migrations to Testing DB
-        run: supabase db push --yes --remote="${{ secrets.TESTING_DB_URL }}"
+        env:
+          TESTING_DB_URL: ${{ secrets.TESTING_DB_URL }}
+        run: supabase db push --yes --remote="$TESTING_DB_URL"
 
   migrate-prod-and-personal:
     if: github.ref == 'refs/heads/main'
@@ -26,6 +26,134 @@ jobs:
       - uses: actions/checkout@v5
       - uses: supabase/setup-cli@v3
       - name: Push migrations to Production DB
-        run: supabase db push --yes --remote="${{ secrets.PROD_DB_URL }}"
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: supabase db push --yes --remote="$PROD_DB_URL"
+
       - name: Push migrations to Personal DB
-        run: supabase db push --yes --remote="${{ secrets.PERSONAL_DB_URL }}"
+        env:
+          PERSONAL_DB_URL: ${{ secrets.PERSONAL_DB_URL }}
+        run: supabase db push --yes --remote="$PERSONAL_DB_URL"
+
+  build-docker-bundle:
+    needs: migrate-prod-and-personal
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Dump fresh public schema & data from Production DB
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: |
+          docker run --rm --entrypoint pg_dump \
+            -v "${{ github.workspace }}/local-db:/out" \
+            postgres:17-alpine \
+            --schema=public \
+            --no-owner \
+            --no-privileges \
+            -f /out/backup.sql \
+            "$PROD_DB_URL"
+          head -n 5 local-db/backup.sql
+          test -s local-db/backup.sql
+
+      - name: Build App, Local DB, and Nginx API images
+        run: |
+          docker build \
+            --build-arg NEXT_PUBLIC_SUPABASE_URL=http://local-api:8000 \
+            --build-arg NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=local_publishable_key \
+            -t neco-prod-log:latest \
+            -f Dockerfile .
+          docker build --no-cache -t neco-local-db:latest -f local-db/Dockerfile.db local-db
+          docker build --no-cache -t neco-local-api:latest -f local-db/Dockerfile.api local-db
+          docker pull postgrest/postgrest:latest
+
+      - name: Zero-state smoke test (abort if DB init or API fails)
+        run: |
+          docker network create neco-smoke-net
+          docker run -d --name neco-smoke-db --network neco-smoke-net \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=local_postgres_password \
+            -e POSTGRES_DB=postgres \
+            -e TZ=Asia/Kolkata \
+            neco-local-db:latest
+
+          READY=0
+          for i in $(seq 1 25); do
+            if docker exec neco-smoke-db pg_isready -h 127.0.0.1 -U postgres -d postgres; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$READY" -ne 1 ]; then
+            docker logs neco-smoke-db
+            exit 1
+          fi
+
+          if docker logs neco-smoke-db 2>&1 | grep -E "ERROR:|FATAL:"; then
+            echo "Database init failed!"
+            exit 1
+          fi
+
+          docker run -d --name local-postgrest --network neco-smoke-net \
+            -e PGRST_DB_URI=postgres://authenticator:local_auth_pass@neco-smoke-db:5432/postgres \
+            -e PGRST_DB_SCHEMAS=public \
+            -e PGRST_DB_ANON_ROLE=service_role \
+            postgrest/postgrest:latest
+
+          docker run -d --name neco-smoke-api --network neco-smoke-net \
+            -p 18000:8000 \
+            neco-local-api:latest
+
+          API_OK=0
+          for i in $(seq 1 10); do
+            if curl -f -s "http://127.0.0.1:18000/rest/v1/items?limit=1" | head -c 300; then
+              echo ""
+              API_OK=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$API_OK" -ne 1 ]; then
+            docker logs neco-smoke-api
+            docker logs local-postgrest
+            exit 1
+          fi
+
+          docker rm -f neco-smoke-api local-postgrest neco-smoke-db
+          docker network rm neco-smoke-net
+
+      - name: Export neco-stack.tar and SHA-256 checksum
+        run: |
+          docker save \
+            neco-prod-log:latest \
+            neco-local-db:latest \
+            neco-local-api:latest \
+            postgrest/postgrest:latest > neco-stack.tar
+          sha256sum neco-stack.tar > neco-stack.tar.sha256
+          ls -lh neco-stack.tar
+          cat neco-stack.tar.sha256
+
+      - name: Publish neco-stack.tar to rolling GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(cat neco-stack.tar.sha256)
+          NOTES="Auto-built from commit \`${GITHUB_SHA}\` on $(date -u +'%Y-%m-%d %H:%M UTC').
+
+          **SHA-256 Checksum:**
+          \`\`\`
+          ${SHA}
+          \`\`\`"
+
+          if gh release view latest-stack >/dev/null 2>&1; then
+            gh release edit latest-stack --target main --title "Latest Local Docker Stack" --notes "$NOTES"
+          else
+            gh release create latest-stack --target main --title "Latest Local Docker Stack" --notes "$NOTES"
+          fi
+
+          gh release upload latest-stack neco-stack.tar neco-stack.tar.sha256 --clobber

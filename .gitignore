@@ -49,3 +49,14 @@ supabase_public_backup.sql
 local-db/backup.sql
 *.tar
 *.tar.sha256
+cat << 'EOF' >> .gitignore
+
+# Local Docker build artifacts & secrets (generated fresh in CI)
+local-db/backup.sql
+neco-stack.tar
+neco-stack.tar.sha256
+neco-audit-windows.txt
+.env.localdb
+EOF
+
+git rm --cached --ignore-unmatch local-db/backup.sql neco-stack.tar neco-stack.tar.sha256 neco-audit-windows.txt .env.localdb
