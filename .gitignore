@@ -44,3 +44,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 /tmp
+
+supabase_public_backup.sql
+*.tar

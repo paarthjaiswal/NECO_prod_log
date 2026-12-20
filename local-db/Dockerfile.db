@@ -1,0 +1,4 @@
+FROM postgres:17-alpine
+COPY --chmod=644 init.sql /docker-entrypoint-initdb.d/01-init.sql
+COPY --chmod=644 backup.sql /docker-entrypoint-initdb.d/02-backup.sql
+COPY --chmod=644 grants.sql /docker-entrypoint-initdb.d/03-grants.sql
