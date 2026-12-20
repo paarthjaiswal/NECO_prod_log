@@ -1,4 +1,3 @@
-sudo docker exec -i neco-local-db psql -U postgres -d postgres <<'EOF'
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 DO $$
@@ -11,9 +10,13 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     CREATE ROLE service_role NOLOGIN BYPASSRLS;
+  ELSE
+    ALTER ROLE service_role WITH NOLOGIN BYPASSRLS;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticator') THEN
     CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD 'local_auth_pass';
+  ELSE
+    ALTER ROLE authenticator WITH LOGIN NOINHERIT PASSWORD 'local_auth_pass';
   END IF;
 END $$;
 
@@ -27,4 +30,3 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authen
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';
-EOF

@@ -1,0 +1,57 @@
+services:
+  local-db:
+    container_name: neco-local-db
+    image: neco-local-db:latest
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: local_postgres_password
+      POSTGRES_DB: postgres
+      TZ: Asia/Kolkata
+    ports:
+      - "54322:5432"
+    volumes:
+      - neco_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  local-postgrest:
+    container_name: neco-local-postgrest
+    image: postgrest/postgrest:latest
+    depends_on:
+      local-db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:local_auth_pass@local-db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: service_role
+    restart: unless-stopped
+
+  local-api:
+    container_name: neco-local-api
+    image: neco-local-api:latest
+    depends_on:
+      - local-postgrest
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  app:
+    container_name: neco-prod-log
+    image: neco-prod-log:latest
+    depends_on:
+      - local-api
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_SUPABASE_URL: http://local-api:8000
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: local_publishable_key
+      SUPABASE_SECRET_KEY: local_secret_key
+      UNIT_HEAD_EMAIL: your_unit_head_email@example.com
+    restart: unless-stopped
+
+volumes:
+  neco_pg_data:

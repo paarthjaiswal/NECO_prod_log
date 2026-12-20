@@ -46,4 +46,6 @@ next-env.d.ts
 /tmp
 
 supabase_public_backup.sql
+local-db/backup.sql
 *.tar
+*.tar.sha256
