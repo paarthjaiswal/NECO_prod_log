@@ -1,6 +1,6 @@
 "use client";
 import React, { useMemo } from "react";
-import { ExternalLink, Package, Clock, UserCheck } from "lucide-react";
+import { ExternalLink, Package, Clock, UserCheck, Layers } from "lucide-react";
 import { ShiftItemProductionRow, QcBatchInspection } from "@/types";
 import { calculateTotalBreakdown, buildCanonicalItemKey } from "@/services/storageService";
 import {
@@ -67,7 +67,10 @@ function sortSheetRows(list: EnrichedAnalyticsRow[]): EnrichedAnalyticsRow[] {
     if (dCmp !== 0) return dCmp;
     const sCmp = compareShiftsCanonically(a.shift || "", b.shift || "");
     if (sCmp !== 0) return sCmp;
-    const lCmp = (a.line || "").localeCompare(b.line || "");
+    const lCmp = (a.line || "").localeCompare(b.line || "", undefined, {
+      numeric: true,
+      sensitivity: "base",
+    });
     if (lCmp !== 0) return lCmp;
     const srDiff = (Number(a.srNo) || 0) - (Number(b.srNo) || 0);
     if (srDiff !== 0) return srDiff;
@@ -189,7 +192,9 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
           ? Number(((sMetrics.downtimeMinutes / sMetrics.plannedMinutes) * 100).toFixed(1))
           : 0;
       const sWorkingMins = computeUniqueShiftMinutes(sRows, getDefaultWorkingMinutes(shiftName));
-      const sLines = Array.from(new Set(sRows.map((r) => r.line).filter(Boolean))).sort();
+      const sLines = Array.from(new Set(sRows.map((r) => r.line).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+      );
       const shiftDate = sRows[0]?.date || "";
       const sInchargeSet = new Set<string>();
       for (const sr of sRows) {
@@ -238,11 +243,22 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
         const sCmp = compareShiftsCanonically(a.shift || "", b.shift || "");
         if (sCmp !== 0) return sCmp;
       }
-      const lCmp = (a.line || "").localeCompare(b.line || "");
+      const lCmp = (a.line || "").localeCompare(b.line || "", undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
       if (lCmp !== 0) return lCmp;
       return (a.itemName || a.itemCode || "").localeCompare(b.itemName || b.itemCode || "");
     });
   }, [itemProdRows, groupByShift]);
+
+  const distinctProdLinesCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of sortedProdRows) {
+      if (p.line) set.add(p.line.trim().toLowerCase());
+    }
+    return set.size;
+  }, [sortedProdRows]);
 
   interface MergedGroupRenderContext {
     rowSpan: number;
@@ -258,9 +274,88 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
 
   const renderSectionRows = (rowsList: EnrichedAnalyticsRow[]) => {
     const elements: React.ReactNode[] = [];
+    const showLineSeparators = distinctLinesCount > 1;
+    let lastRenderedLineKey: string | null = null;
+
     let i = 0;
     while (i < rowsList.length) {
       const r = rowsList[i];
+      const currentLineName = (r.line || "").trim() || "Unassigned Line";
+      const currentLineKey = currentLineName.toLowerCase();
+
+      if (showLineSeparators && currentLineKey !== lastRenderedLineKey) {
+        lastRenderedLineKey = currentLineKey;
+        const lineRows = rowsList.filter(
+          (lr) => ((lr.line || "").trim() || "Unassigned Line").toLowerCase() === currentLineKey
+        );
+        const lineMetrics = calculateOeeMetrics(lineRows);
+        const lineMachineSet = new Set<string>();
+        let lineIncharge = "";
+        for (const lr of lineRows) {
+          lineMachineSet.add(lr.machineId || lr.machineName || "unknown");
+          if (!lineIncharge) {
+            const direct = (lr.inchargeName || "").trim();
+            const lookedUp =
+              direct ||
+              (inchargeLookup && lr.date
+                ? inchargeLookup.get(
+                    buildShiftLineInchargeKey(lr.date, lr.shift || "", lr.line || "")
+                  ) || ""
+                : "");
+            if (lookedUp) lineIncharge = lookedUp;
+          }
+        }
+
+        elements.push(
+          <tr
+            key={`line_sep_${r.shift || "sh"}_${currentLineKey}_${i}`}
+            className="bg-indigo-50/75 border-t-2 border-b border-indigo-200"
+          >
+            <td
+              colSpan={22}
+              className="px-3 py-1.5 border-l-4 border-l-indigo-600 font-sans"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-extrabold uppercase tracking-wider shadow-2xs">
+                    <Layers className="w-3 h-3" />
+                    <span>{currentLineName}</span>
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    {lineMachineSet.size} M/c · {lineRows.length}{" "}
+                    {lineRows.length === 1 ? "run" : "runs"}
+                  </span>
+                  {lineIncharge && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-semibold text-indigo-900">
+                      <span className="text-slate-500">Incharge:</span>
+                      <span>{lineIncharge}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-700">
+                  <span>
+                    Act:{" "}
+                    <strong className="text-slate-900">
+                      {lineMetrics.totalActual.toLocaleString()}
+                    </strong>{" "}
+                    <span className="text-slate-400">
+                      / {lineMetrics.totalStd.toLocaleString()}
+                    </span>
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold border ${getOeeBadgeClass(
+                      lineMetrics.oeePct
+                    )}`}
+                  >
+                    OEE {lineMetrics.oeePct}%
+                  </span>
+                </div>
+              </div>
+            </td>
+          </tr>
+        );
+      }
+
       const isTemp = Boolean(r.isTempMachine || r.machineId?.startsWith("temp_"));
       const gKey = `${r.date || ""}__${(r.shift || "").toLowerCase()}__${(r.line || "").toLowerCase()}__${r.machineId || r.machineName || ""}__${isTemp}`;
       let j = i + 1;
@@ -766,11 +861,38 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                 (k) => (Number(bd[k]) || 0) > 0
               );
 
+              const prevRow = idx > 0 ? sortedRows[idx - 1] : null;
+              const shiftChanged =
+                groupByShift &&
+                (!prevRow ||
+                  (prevRow.shift || "").trim().toLowerCase() !==
+                    (row.shift || "").trim().toLowerCase());
+              const lineChanged =
+                distinctLinesCount > 1 &&
+                (!prevRow ||
+                  shiftChanged ||
+                  (prevRow.line || "").trim().toLowerCase() !==
+                    (row.line || "").trim().toLowerCase());
+
               return (
-                <div
+                <React.Fragment
                   key={`mob_sr_${row.id || `${row.shift}_${row.line}_${row.machineId}_${idx}`}`}
-                  className={`p-3 space-y-2 ${rowOt > 0 ? "bg-amber-50/35" : ""}`}
                 >
+                  {shiftChanged && (
+                    <div className="px-3 py-1.5 bg-sky-50 border-y border-slate-300 flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                      <Clock className="w-3.5 h-3.5 text-blue-700" />
+                      <span>{row.shift}</span>
+                    </div>
+                  )}
+                  {lineChanged && (
+                    <div className="px-3 py-1.5 bg-indigo-50/80 border-l-4 border-l-indigo-600 border-y border-indigo-200 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                        <Layers className="w-3 h-3" />
+                        <span>{(row.line || "").trim() || "Unassigned Line"}</span>
+                      </span>
+                    </div>
+                  )}
+                  <div className={`p-3 space-y-2 ${rowOt > 0 ? "bg-amber-50/35" : ""}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -868,7 +990,8 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                       Note: {row.remarks}
                     </div>
                   )}
-                </div>
+                  </div>
+                </React.Fragment>
               );
             })
           )}
@@ -1131,8 +1254,34 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                     return iKey === pKey || (Boolean(p.id) && insp.batchId === p.id);
                   });
                   const qc = resolveProductQcMetrics(Number(p.totalProduction) || 0, true, matchedInsps);
+                  const prevProd = idx > 0 ? sortedProdRows[idx - 1] : null;
+                  const prodShiftChanged =
+                    groupByShift &&
+                    (!prevProd ||
+                      (prevProd.shift || "").trim().toLowerCase() !==
+                        (p.shift || "").trim().toLowerCase());
+                  const prodLineChanged =
+                    distinctProdLinesCount > 1 &&
+                    (!prevProd ||
+                      prodShiftChanged ||
+                      (prevProd.line || "").trim().toLowerCase() !==
+                        (p.line || "").trim().toLowerCase());
                   return (
-                    <tr key={p.id || `${p.shift}_${p.line}_${p.itemKey}_${idx}`} className="hover:bg-slate-50">
+                    <React.Fragment key={p.id || `${p.shift}_${p.line}_${p.itemKey}_${idx}`}>
+                      {prodLineChanged && (
+                        <tr className="bg-indigo-50/70 border-t border-b border-indigo-200">
+                          <td
+                            colSpan={groupByShift ? 5 : 4}
+                            className="px-3 py-1 border-l-4 border-l-indigo-600 font-sans"
+                          >
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                              <Layers className="w-3 h-3" />
+                              <span>{(p.line || "").trim() || "Unassigned Line"}</span>
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                      <tr className="hover:bg-slate-50">
                       <td className="px-3 py-2 font-sans">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {p.itemCode && (
@@ -1169,7 +1318,8 @@ export const ShiftSheetReadOnlyContent: React.FC<ShiftSheetReadOnlyContentProps>
                       <td className="px-3 py-2 text-slate-600">
                         {(p.remarks || "").trim() || <span className="text-slate-300">—</span>}
                       </td>
-                    </tr>
+                      </tr>
+                    </React.Fragment>
                   );
                 })}
               </tbody>
