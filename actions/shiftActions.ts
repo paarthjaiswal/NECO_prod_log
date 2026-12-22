@@ -28,6 +28,7 @@ import {
   ShiftLineInchargeRecord,
   QcBatchInspection,
   QcDefectAttribution,
+  SalesCategory,
 } from "@/types";
 
 // ============================================================================
@@ -124,6 +125,11 @@ export interface DbItemRow {
   operation: string;
   std_output: number;
   item_group_id?: number | null;
+  sales_category?: string | null;
+  sales_plan_label?: string | null;
+  machining_rate?: number | null;
+  selling_rate?: number | null;
+  sales_remarks?: string | null;
   created_at?: string | null;
 }
 
@@ -470,6 +476,14 @@ function mapDbItemToUi(
     itemGroupId: rawGroupId,
     itemGroupName:
       rawGroupId !== null ? groupNameById?.get(rawGroupId) ?? null : null,
+    salesCategory:
+      dbItem.sales_category === "domestic" || dbItem.sales_category === "export"
+        ? dbItem.sales_category
+        : null,
+    salesPlanLabel: dbItem.sales_plan_label?.trim() || null,
+    machiningRate: Number(dbItem.machining_rate ?? 0),
+    sellingRate: Number(dbItem.selling_rate ?? 0),
+    salesRemarks: dbItem.sales_remarks?.trim() || null,
   };
 }
 
@@ -2136,10 +2150,10 @@ export async function upsertItemMaster(
     item.id ||
     `item_${cleanCode.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${Date.now()}`;
 
-  // Sync group consistently across all sibling rows sharing the canonical item name/code
+  // Sync group & rates consistently across all sibling rows sharing the canonical item name/code
   const { data: siblingRows } = await supabase
     .from("items")
-    .select("id, item_name, item_code, item_group_id");
+    .select("*");
   const normName = normalizeItemText(cleanName);
   const normCode = normalizeItemText(cleanCode);
   const matchedSiblings = ((siblingRows as DbItemRow[]) || []).filter((r) => {
@@ -2166,6 +2180,54 @@ export async function upsertItemMaster(
     }
   }
 
+  let resolvedCategory: SalesCategory | null | undefined =
+    item.salesCategory === undefined
+      ? undefined
+      : item.salesCategory === "domestic" || item.salesCategory === "export"
+      ? item.salesCategory
+      : null;
+  let resolvedPlanLabel: string | null | undefined =
+    item.salesPlanLabel === undefined
+      ? undefined
+      : item.salesPlanLabel?.trim() || null;
+  let resolvedRemarks: string | null | undefined =
+    item.salesRemarks === undefined
+      ? undefined
+      : item.salesRemarks?.trim() || null;
+
+  if (resolvedCategory === undefined) {
+    const sibCat = matchedSiblings.find(
+      (s) => s.sales_category === "domestic" || s.sales_category === "export"
+    );
+    if (sibCat) resolvedCategory = sibCat.sales_category as SalesCategory;
+  }
+  if (resolvedPlanLabel === undefined) {
+    const sibLabel = matchedSiblings.find((s) => Boolean(s.sales_plan_label?.trim()));
+    if (sibLabel) resolvedPlanLabel = sibLabel.sales_plan_label?.trim() || null;
+  }
+  if (resolvedRemarks === undefined) {
+    const sibRem = matchedSiblings.find((s) => Boolean(s.sales_remarks?.trim()));
+    if (sibRem) resolvedRemarks = sibRem.sales_remarks?.trim() || null;
+  }
+
+  let resolvedMachiningRate: number | undefined =
+    typeof item.machiningRate === "number" && Number.isFinite(item.machiningRate)
+      ? Math.max(0, Number(item.machiningRate.toFixed(2)))
+      : undefined;
+  let resolvedSellingRate: number | undefined =
+    typeof item.sellingRate === "number" && Number.isFinite(item.sellingRate)
+      ? Math.max(0, Number(item.sellingRate.toFixed(2)))
+      : undefined;
+
+  if (resolvedMachiningRate === undefined) {
+    const sibRate = matchedSiblings.find((s) => Number(s.machining_rate ?? 0) > 0);
+    if (sibRate) resolvedMachiningRate = Number(sibRate.machining_rate);
+  }
+  if (resolvedSellingRate === undefined) {
+    const sibRate = matchedSiblings.find((s) => Number(s.selling_rate ?? 0) > 0);
+    if (sibRate) resolvedSellingRate = Number(sibRate.selling_rate);
+  }
+
   const upsertPayload: Record<string, unknown> = {
     id: itemId,
     item_code: cleanCode,
@@ -2174,6 +2236,21 @@ export async function upsertItemMaster(
   };
   if (resolvedGroupId !== undefined) {
     upsertPayload.item_group_id = resolvedGroupId;
+  }
+  if (resolvedCategory !== undefined) {
+    upsertPayload.sales_category = resolvedCategory;
+  }
+  if (resolvedPlanLabel !== undefined) {
+    upsertPayload.sales_plan_label = resolvedPlanLabel;
+  }
+  if (resolvedMachiningRate !== undefined) {
+    upsertPayload.machining_rate = resolvedMachiningRate;
+  }
+  if (resolvedSellingRate !== undefined) {
+    upsertPayload.selling_rate = resolvedSellingRate;
+  }
+  if (resolvedRemarks !== undefined) {
+    upsertPayload.sales_remarks = resolvedRemarks;
   }
 
   const { data, error } = await supabase
@@ -2789,11 +2866,70 @@ async function reconcileConsolidatedItemRows(
     itemGroupId: number | null;
     operations: string[];
     preferredIdByOpLower?: Map<string, string>;
+    salesCategory?: SalesCategory | null;
+    salesPlanLabel?: string | null;
+    machiningRate?: number;
+    sellingRate?: number;
+    salesRemarks?: string | null;
   }
 ): Promise<string[]> {
-  const { name, code, itemGroupId, operations, preferredIdByOpLower } = target;
+  const {
+    name,
+    code,
+    itemGroupId,
+    operations,
+    preferredIdByOpLower,
+    salesCategory,
+    salesPlanLabel,
+    machiningRate,
+    sellingRate,
+    salesRemarks,
+  } = target;
   const resolvedGroupId =
     typeof itemGroupId === "number" && itemGroupId > 0 ? itemGroupId : null;
+
+  const inheritedCat = existingRows.find(
+    (r) => r.sales_category === "domestic" || r.sales_category === "export"
+  )?.sales_category as SalesCategory | undefined;
+  const resolvedSalesCategory: SalesCategory | null | undefined =
+    salesCategory !== undefined
+      ? salesCategory === "domestic" || salesCategory === "export"
+        ? salesCategory
+        : null
+      : inheritedCat;
+
+  const inheritedLabel = existingRows.find((r) => Boolean(r.sales_plan_label?.trim()))?.sales_plan_label?.trim();
+  const resolvedSalesPlanLabel: string | null | undefined =
+    salesPlanLabel !== undefined
+      ? salesPlanLabel?.trim() || null
+      : inheritedLabel;
+
+  const inheritedRemarks = existingRows.find((r) => Boolean(r.sales_remarks?.trim()))?.sales_remarks?.trim();
+  const resolvedSalesRemarks: string | null | undefined =
+    salesRemarks !== undefined
+      ? salesRemarks?.trim() || null
+      : inheritedRemarks;
+
+  const inheritedMachining = existingRows.reduce(
+    (max, r) => Math.max(max, Number(r.machining_rate ?? 0) || 0),
+    0
+  );
+  const inheritedSelling = existingRows.reduce(
+    (max, r) => Math.max(max, Number(r.selling_rate ?? 0) || 0),
+    0
+  );
+  const resolvedMachiningRate =
+    typeof machiningRate === "number" && Number.isFinite(machiningRate)
+      ? Math.max(0, Number(machiningRate.toFixed(2)))
+      : inheritedMachining > 0
+      ? inheritedMachining
+      : undefined;
+  const resolvedSellingRate =
+    typeof sellingRate === "number" && Number.isFinite(sellingRate)
+      ? Math.max(0, Number(sellingRate.toFixed(2)))
+      : inheritedSelling > 0
+      ? inheritedSelling
+      : undefined;
 
   const finalOps = operations.length > 0 ? operations : [""];
   const unclaimed = [...existingRows];
@@ -2855,14 +2991,30 @@ async function reconcileConsolidatedItemRows(
   for (const u of rowsToUpdate) {
     const id = u.rowId!;
     finalIds.push(id);
+    const updatePayload: Record<string, unknown> = {
+      item_name: name,
+      item_code: code,
+      item_group_id: resolvedGroupId,
+      operation: u.operation,
+    };
+    if (resolvedSalesCategory !== undefined) {
+      updatePayload.sales_category = resolvedSalesCategory;
+    }
+    if (resolvedSalesPlanLabel !== undefined) {
+      updatePayload.sales_plan_label = resolvedSalesPlanLabel;
+    }
+    if (resolvedMachiningRate !== undefined) {
+      updatePayload.machining_rate = resolvedMachiningRate;
+    }
+    if (resolvedSellingRate !== undefined) {
+      updatePayload.selling_rate = resolvedSellingRate;
+    }
+    if (resolvedSalesRemarks !== undefined) {
+      updatePayload.sales_remarks = resolvedSalesRemarks;
+    }
     const { error } = await supabase
       .from("items")
-      .update({
-        item_name: name,
-        item_code: code,
-        item_group_id: resolvedGroupId,
-        operation: u.operation,
-      })
+      .update(updatePayload)
       .eq("id", id);
     if (error) throw new Error(error.message);
   }
@@ -2871,13 +3023,29 @@ async function reconcileConsolidatedItemRows(
     const insertPayloads = rowsToInsert.map((ins, i) => {
       const newId = makeMasterItemId(code || name, i);
       finalIds.push(newId);
-      return {
+      const insertRow: Record<string, unknown> = {
         id: newId,
         item_name: name,
         item_code: code,
         item_group_id: resolvedGroupId,
         operation: ins.operation,
       };
+      if (resolvedSalesCategory !== undefined) {
+        insertRow.sales_category = resolvedSalesCategory;
+      }
+      if (resolvedSalesPlanLabel !== undefined) {
+        insertRow.sales_plan_label = resolvedSalesPlanLabel;
+      }
+      if (resolvedMachiningRate !== undefined) {
+        insertRow.machining_rate = resolvedMachiningRate;
+      }
+      if (resolvedSellingRate !== undefined) {
+        insertRow.selling_rate = resolvedSellingRate;
+      }
+      if (resolvedSalesRemarks !== undefined) {
+        insertRow.sales_remarks = resolvedSalesRemarks;
+      }
+      return insertRow;
     });
     const { error } = await supabase.from("items").insert(insertPayloads);
     if (error) throw new Error(error.message);
@@ -2900,6 +3068,11 @@ export async function saveConsolidatedItem(payload: {
   code: string;
   itemGroupId: number | null;
   operations: string[];
+  salesCategory?: SalesCategory | null;
+  salesPlanLabel?: string | null;
+  machiningRate?: number;
+  sellingRate?: number;
+  salesRemarks?: string | null;
 }): Promise<{ success: true; itemIds: string[] }> {
   const supabase = createAdminClient();
   const cleanName = String(payload.name || "").trim().replace(/\s+/g, " ");
@@ -2911,7 +3084,7 @@ export async function saveConsolidatedItem(payload: {
 
   const { data: allItemsRaw, error: fetchErr } = await supabase
     .from("items")
-    .select("id, item_code, item_name, operation, item_group_id");
+    .select("*");
   if (fetchErr) throw new Error(fetchErr.message);
   const allItems = (allItemsRaw as DbItemRow[]) || [];
 
@@ -2951,6 +3124,11 @@ export async function saveConsolidatedItem(payload: {
     code: finalCode,
     itemGroupId: payload.itemGroupId,
     operations: cleanOps,
+    salesCategory: payload.salesCategory,
+    salesPlanLabel: payload.salesPlanLabel,
+    machiningRate: payload.machiningRate,
+    sellingRate: payload.sellingRate,
+    salesRemarks: payload.salesRemarks,
   });
 
   if (existingRows.length > 0 && finalIds.length > 0) {

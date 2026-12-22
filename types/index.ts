@@ -49,6 +49,8 @@ export interface ItemGroup {
   updatedAt?: string;
 }
 
+export type SalesCategory = "domestic" | "export";
+
 export interface ItemMaster {
   id: string;
   itemCode: string;
@@ -57,6 +59,26 @@ export interface ItemMaster {
   stdOutput?: number;
   itemGroupId?: number | null;
   itemGroupName?: string | null;
+  salesCategory?: SalesCategory | null;
+  salesPlanLabel?: string | null;
+  machiningRate?: number;
+  sellingRate?: number;
+  salesRemarks?: string | null;
+}
+
+export interface SalesPlanSummaryRow {
+  itemId: string;
+  itemCode?: string;
+  itemName: string;
+  salesPlanLabel?: string | null;
+  salesCategory?: SalesCategory | null;
+  salesRemarks?: string | null;
+  itemGroupName?: string | null;
+  preQcQty: number;
+  machiningRate: number;
+  sellingRate: number;
+  totalRevenue: number;
+  totalSaleValue: number;
 }
 
 export interface ShiftItemProductionRow {

@@ -1,4 +1,4 @@
-import { ItemGroup, ItemMaster } from "@/types";
+import { ItemGroup, ItemMaster, SalesCategory } from "@/types";
 import { normalizeItemText, sanitizeDisplayItemCode } from "@/lib/itemKey";
 
 export interface GroupedMasterItemOperation {
@@ -14,6 +14,11 @@ export interface GroupedMasterItem {
   code: string;
   itemGroupId: number | null;
   itemGroupName: string | null;
+  salesCategory: SalesCategory | null;
+  salesPlanLabel: string | null;
+  machiningRate: number;
+  sellingRate: number;
+  salesRemarks: string | null;
   rowIds: string[];
   operations: GroupedMasterItemOperation[];
 }
@@ -69,6 +74,11 @@ export function groupMasterItems(
     code: string;
     itemGroupId: number | null;
     itemGroupName: string | null;
+    salesCategory: SalesCategory | null;
+    salesPlanLabel: string | null;
+    machiningRate: number;
+    sellingRate: number;
+    salesRemarks: string | null;
     rowIds: string[];
     rowIdSet: Set<string>;
     opSeen: Set<string>;
@@ -101,6 +111,14 @@ export function groupMasterItems(
       rowGroupId !== null
         ? groupNameById.get(rowGroupId) || it.itemGroupName || null
         : null;
+    const rowCategory: SalesCategory | null =
+      it.salesCategory === "domestic" || it.salesCategory === "export"
+        ? it.salesCategory
+        : null;
+    const rowSalesLabel = (it.salesPlanLabel || "").trim() || null;
+    const rowSalesRemarks = (it.salesRemarks || "").trim() || null;
+    const rowMachiningRate = Math.max(0, Number(it.machiningRate ?? 0) || 0);
+    const rowSellingRate = Math.max(0, Number(it.sellingRate ?? 0) || 0);
 
     let bucket = buckets.get(bucketKey);
     if (!bucket) {
@@ -110,6 +128,11 @@ export function groupMasterItems(
         code: cleanCode,
         itemGroupId: rowGroupId,
         itemGroupName: rowGroupName,
+        salesCategory: rowCategory,
+        salesPlanLabel: rowSalesLabel,
+        machiningRate: rowMachiningRate,
+        sellingRate: rowSellingRate,
+        salesRemarks: rowSalesRemarks,
         rowIds: [],
         rowIdSet: new Set<string>(),
         opSeen: new Set<string>(),
@@ -126,6 +149,21 @@ export function groupMasterItems(
       if (bucket.itemGroupId === null && rowGroupId !== null) {
         bucket.itemGroupId = rowGroupId;
         bucket.itemGroupName = rowGroupName;
+      }
+      if (!bucket.salesCategory && rowCategory) {
+        bucket.salesCategory = rowCategory;
+      }
+      if (!bucket.salesPlanLabel && rowSalesLabel) {
+        bucket.salesPlanLabel = rowSalesLabel;
+      }
+      if (!bucket.salesRemarks && rowSalesRemarks) {
+        bucket.salesRemarks = rowSalesRemarks;
+      }
+      if (rowMachiningRate > bucket.machiningRate) {
+        bucket.machiningRate = rowMachiningRate;
+      }
+      if (rowSellingRate > bucket.sellingRate) {
+        bucket.sellingRate = rowSellingRate;
       }
     }
 
@@ -165,6 +203,11 @@ export function groupMasterItems(
       code: b.code,
       itemGroupId: b.itemGroupId,
       itemGroupName: b.itemGroupName,
+      salesCategory: b.salesCategory,
+      salesPlanLabel: b.salesPlanLabel,
+      machiningRate: b.machiningRate,
+      sellingRate: b.sellingRate,
+      salesRemarks: b.salesRemarks,
       rowIds: b.rowIds,
       operations: b.operations,
     }))

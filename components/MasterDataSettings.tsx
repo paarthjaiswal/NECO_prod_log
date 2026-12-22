@@ -28,6 +28,7 @@ import {
   ShiftType,
   OpenMachineParams,
   ShiftIncharge,
+  SalesCategory,
 } from "@/types";
 import {
   upsertMachineMaster,
@@ -281,8 +282,15 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
   const [itemModalName, setItemModalName] = useState<string>("");
   const [itemModalCode, setItemModalCode] = useState<string>("");
   const [itemModalGroupId, setItemModalGroupId] = useState<number | null>(null);
+  const [itemModalCategory, setItemModalCategory] = useState<SalesCategory | "">("");
+  const [itemModalSalesLabel, setItemModalSalesLabel] = useState<string>("");
+  const [itemModalMachiningRate, setItemModalMachiningRate] = useState<string>("0");
+  const [itemModalSellingRate, setItemModalSellingRate] = useState<string>("0");
+  const [itemModalSalesRemarks, setItemModalSalesRemarks] = useState<string>("");
   const [itemModalOps, setItemModalOps] = useState<string[]>([""]);
   const [isSavingItemModal, setIsSavingItemModal] = useState<boolean>(false);
+  const isRateReadOnly =
+    isReadOnly || process.env.NEXT_PUBLIC_READ_ONLY === "true";
 
   // Item Group Management Modal state
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
@@ -698,6 +706,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
         ? Number(itemGroupFilter) || null
         : null
     );
+    setItemModalCategory("");
+    setItemModalSalesLabel("");
+    setItemModalMachiningRate("0");
+    setItemModalSellingRate("0");
+    setItemModalSalesRemarks("");
     setItemModalOps([""]);
     setIsItemModalOpen(true);
   };
@@ -707,6 +720,11 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     setItemModalName(item.name);
     setItemModalCode(item.code || "");
     setItemModalGroupId(item.itemGroupId ?? null);
+    setItemModalCategory(item.salesCategory ?? "");
+    setItemModalSalesLabel(item.salesPlanLabel ?? "");
+    setItemModalMachiningRate(String(item.machiningRate ?? 0));
+    setItemModalSellingRate(String(item.sellingRate ?? 0));
+    setItemModalSalesRemarks(item.salesRemarks ?? "");
     setItemModalOps(
       item.operations.length > 0 ? item.operations.map((o) => o.name) : [""]
     );
@@ -719,6 +737,18 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
     const cleanCode = itemModalCode.trim().toUpperCase();
     if (!cleanName) {
       alert("Item / Part Name is required.");
+      return;
+    }
+    const parsedMachiningRate =
+      itemModalMachiningRate.trim() === "" ? 0 : Number(itemModalMachiningRate);
+    const parsedSellingRate =
+      itemModalSellingRate.trim() === "" ? 0 : Number(itemModalSellingRate);
+    if (!Number.isFinite(parsedMachiningRate) || parsedMachiningRate < 0) {
+      alert("Machining Rate must be a valid non-negative number.");
+      return;
+    }
+    if (!Number.isFinite(parsedSellingRate) || parsedSellingRate < 0) {
+      alert("Selling Rate must be a valid non-negative number.");
       return;
     }
     const cleanOps = parseOperationsList(itemModalOps.join("\n"));
@@ -735,6 +765,18 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
             code: cleanCode,
             itemGroupId: itemModalGroupId,
             operations: cleanOps,
+            ...(isRateReadOnly
+              ? {}
+              : {
+                  salesCategory:
+                    itemModalCategory === "domestic" || itemModalCategory === "export"
+                      ? itemModalCategory
+                      : null,
+                  salesPlanLabel: itemModalSalesLabel.trim() || null,
+                  machiningRate: Number(parsedMachiningRate.toFixed(2)),
+                  sellingRate: Number(parsedSellingRate.toFixed(2)),
+                  salesRemarks: itemModalSalesRemarks.trim() || null,
+                }),
           });
           if (
             isEditing &&
@@ -2106,6 +2148,23 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                             Ungrouped
                           </span>
                         )}
+                        {item.salesCategory && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[11px] font-bold uppercase ${
+                              item.salesCategory === "domestic"
+                                ? "bg-sky-50 border-sky-200 text-sky-800"
+                                : "bg-amber-50 border-amber-200 text-amber-800"
+                            }`}
+                          >
+                            {item.salesCategory}
+                          </span>
+                        )}
+                        {(item.machiningRate > 0 || item.sellingRate > 0) && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-mono font-bold text-emerald-800">
+                            Mach: ₹{item.machiningRate.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Sell: ₹{item.sellingRate.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            {item.salesRemarks ? ` · ${item.salesRemarks}` : ""}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -3222,6 +3281,129 @@ export const MasterDataSettings: React.FC<MasterDataSettingsProps> = ({
                   ))}
                   {!isReadOnly && <option value="__NEW__">+ Create New Group...</option>}
                 </select>
+              </div>
+
+              <div className="pt-1 border-t border-slate-100 space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Sales Plan Pricing &amp; Classification
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Category (Domestic / Export)
+                    </label>
+                    {isRateReadOnly ? (
+                      <div className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-700 capitalize">
+                        {itemModalCategory || "Unassigned"}
+                      </div>
+                    ) : (
+                      <select
+                        value={itemModalCategory}
+                        onChange={(e) =>
+                          setItemModalCategory(e.target.value as SalesCategory | "")
+                        }
+                        disabled={isSavingItemModal}
+                        className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg bg-white focus:border-slate-800 focus:outline-none"
+                      >
+                        <option value="">Unassigned</option>
+                        <option value="domestic">Domestic Item</option>
+                        <option value="export">Export Item</option>
+                      </select>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Remarks (e.g. JOB WORK, SALE, SCRAP)
+                    </label>
+                    {isRateReadOnly ? (
+                      <div className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-700">
+                        {itemModalSalesRemarks || "—"}
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        inputMode="text"
+                        value={itemModalSalesRemarks}
+                        onChange={(e) => setItemModalSalesRemarks(e.target.value)}
+                        placeholder="e.g. JOB WORK or SALE"
+                        disabled={isSavingItemModal}
+                        className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm uppercase border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Sales Plan Display Label{" "}
+                    <span className="font-normal text-slate-400">(optional formal name)</span>
+                  </label>
+                  {isRateReadOnly ? (
+                    <div className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-700">
+                      {itemModalSalesLabel || itemModalName || "—"}
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      inputMode="text"
+                      value={itemModalSalesLabel}
+                      onChange={(e) => setItemModalSalesLabel(e.target.value)}
+                      placeholder="Defaults to Item Name if blank"
+                      disabled={isSavingItemModal}
+                      className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none"
+                    />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Machining Rate (₹ / unit)
+                    </label>
+                    {isRateReadOnly ? (
+                      <div className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-700">
+                        ₹{Number(itemModalMachiningRate || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        value={itemModalMachiningRate}
+                        onChange={(e) => setItemModalMachiningRate(e.target.value)}
+                        placeholder="0.00"
+                        disabled={isSavingItemModal}
+                        className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm font-mono border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Selling Rate (₹ / unit)
+                    </label>
+                    {isRateReadOnly ? (
+                      <div className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-700">
+                        ₹{Number(itemModalSellingRate || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        value={itemModalSellingRate}
+                        onChange={(e) => setItemModalSellingRate(e.target.value)}
+                        placeholder="0.00"
+                        disabled={isSavingItemModal}
+                        className="w-full min-h-[44px] md:min-h-0 px-3 py-1.5 text-base md:text-sm font-mono border border-slate-300 rounded-lg focus:border-slate-800 focus:outline-none"
+                      />
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-2 pt-1 border-t border-slate-100">

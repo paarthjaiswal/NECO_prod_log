@@ -186,6 +186,7 @@ export function AnalyticsStateProvider({
   const isAnalyticsRoute = Boolean(
     pathname?.startsWith("/analytics") &&
       !pathname?.startsWith("/analytics/run-sheet") &&
+      !pathname?.startsWith("/analytics/sales-plan") &&
       !pathname?.startsWith("/analytics/yesterday")
   );
   const { runWithFeedback, cancelLoadingKey, setSourceLoading } = useFeedback();

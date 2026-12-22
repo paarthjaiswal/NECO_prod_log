@@ -84,6 +84,7 @@ export const ROUTES = {
   ANALYTICS: "/analytics",
   ANALYTICS_TAB: (tab: AnalyticsTabKey) => `/analytics/${tab}`,
   ANALYTICS_RUN_SHEET: "/analytics/run-sheet",
+  ANALYTICS_SALES_PLAN: "/analytics/sales-plan",
   ANALYTICS_YESTERDAY: "/analytics/yesterday",
   ANALYTICS_MACHINE_DETAIL: (id: string) =>
     `/analytics/machine/${encodeURIComponent(id)}`,

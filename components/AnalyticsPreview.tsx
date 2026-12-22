@@ -18,6 +18,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   X,
+  IndianRupee,
 } from "lucide-react";
 import {
   MachineShiftRow,
@@ -1818,6 +1819,16 @@ export const AnalyticsPreview: React.FC<AnalyticsPreviewProps> = ({
             >
               <Calendar className="w-3.5 h-3.5 shrink-0" />
               <span>Run Sheet</span>
+            </Link>
+
+            <Link
+              href={ROUTES.ANALYTICS_SALES_PLAN}
+              prefetch={true}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+              title="Open NSSL Sales Plan"
+            >
+              <IndianRupee className="w-3.5 h-3.5 shrink-0" />
+              <span>Sales Plan</span>
             </Link>
 
             <button
